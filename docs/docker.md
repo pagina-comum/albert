@@ -66,16 +66,27 @@ If the runner starts without any credentials, it does not crash. It keeps the bo
 schedules and webhooks alive, launches nothing, and the board shows **NOT LAUNCHING** with
 the reason.
 
-## 3. Create a customer, a project and a card
+## 3. Put work on the board
 
-The workspace lives in the `albert-workspace` volume. Edit it through the runner:
+The runner has an `albert` command on its PATH. The quickest start:
 
 ```bash
-alias albert-ws='docker compose exec runner node /home/albert/.claude/agent-runs/_workspace.mjs'
+docker compose exec runner albert run "GET /health returns 200 with build info" --project shop
+docker compose exec runner albert status
+```
 
-albert-ws customer add acme --name "Acme Corp" --timezone Europe/Lisbon --allowed-hours 08:00-20:00 --days 1-5
-albert-ws project add acme shop --path shop            # = /projects/shop = $ALBERT_PROJECTS_HOST_DIR/shop
-albert-ws card add acme shop --title "Add a health endpoint" --goal "GET /health returns 200 with build info" --column ready
+`--project` is a folder inside `ALBERT_PROJECTS_HOST_DIR`. On first use this creates a `local`
+customer and a project for that folder, then puts a READY card on its board.
+
+For real organization, set up customers and projects explicitly (`albert ws` is the full
+workspace CLI):
+
+```bash
+alias albert='docker compose exec runner albert'
+
+albert ws customer add acme --name "Acme Corp" --timezone Europe/Lisbon --allowed-hours 08:00-20:00 --days 1-5
+albert ws project add acme shop --path shop            # = /projects/shop = $ALBERT_PROJECTS_HOST_DIR/shop
+albert ws card add acme shop --title "Add a health endpoint" --goal "GET /health returns 200 with build info" --column ready
 ```
 
 The runner picks the card up on its next tick (60 s by default). Follow it on the console's
@@ -85,7 +96,7 @@ be added from the BOARD tab itself (into BACKLOG or READY), or from the chat.
 Recurring work:
 
 ```bash
-albert-ws schedule add acme shop --cron "30 7 * * 1-5" --title "Morning dependency audit" --goal "Run the audit, open a PR for safe bumps"
+albert ws schedule add acme shop --cron "30 7 * * 1-5" --title "Morning dependency audit" --goal "Run the audit, open a PR for safe bumps"
 ```
 
 The full workspace model (roles, WIP limits, budgets, triggers) is described in
@@ -94,7 +105,7 @@ The full workspace model (roles, WIP limits, budgets, triggers) is described in
 ## 4. Webhooks from CI
 
 ```bash
-albert-ws trigger add acme shop --kind webhook --title "CI failed on main" --goal "Find and fix the failing test"
+albert ws trigger add acme shop --kind webhook --title "CI failed on main" --goal "Find and fix the failing test"
 # prints the trigger id and a secret, shown once
 curl -X POST -H "X-Albert-Secret: <secret>" -H "Content-Type: application/json" \
      -d '{"run":"https://ci.example/run/123"}' http://127.0.0.1:4402/hook/acme/shop/T-1
@@ -133,8 +144,9 @@ spans without Grafana. See [tracing.md](tracing.md).
 | Task | Command |
 |---|---|
 | Stop launching new runs, keep everything else | set `ALBERT_DISPATCH_PAUSED=1`, then `docker compose up -d runner` |
-| Resume a run paused at a checkpoint | `docker compose exec runner node /home/albert/.claude/agent-runs/_dispatch.mjs resume <run-id>` |
-| Dispatcher state | `docker compose exec runner node /home/albert/.claude/agent-runs/_dispatch.mjs status` |
+| What is running, what waits on me | `docker compose exec runner albert status` |
+| Resume a run paused at a checkpoint | `docker compose exec runner albert dispatch resume <run-id>` |
+| A run's trace as OTLP | `docker compose exec runner albert trace <run-id> --otlp` |
 | Back up the store and workspace | `docker run --rm -v albert_albert-store:/s -v albert_albert-workspace:/w -v "$PWD":/b alpine tar czf /b/albert-backup.tgz /s /w` |
 | Upgrade | `git pull && docker compose build && docker compose up -d` (volumes are kept) |
 | Start over | `docker compose down -v` (deletes every run, board and transcript) |

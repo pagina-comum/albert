@@ -9,12 +9,29 @@
   const W = { config: null, frame: null };
   const root = () => document.getElementById('view-world');
 
+  // The Godot web export needs WebGL 2. Without it the engine shows a blank canvas, so say why
+  // and point at the views that still work instead.
+  function hasWebGL2() {
+    try {
+      return !!document.createElement('canvas').getContext('webgl2');
+    } catch (e) {
+      return false;
+    }
+  }
+
   async function show() {
     if (!W.config) {
       try { W.config = await fetchJSON('/api/config'); } catch (e) { W.config = { world: false }; }
     }
     const r = root();
     if (!r) return;
+    if (W.config.world && !hasWebGL2()) {
+      const p = el('div', 'panel board-empty world-empty');
+      p.append(el('i', 'c4'), el('div', 'section-title', '// WORLD NEEDS WEBGL 2'));
+      p.append(el('p', 'board-empty-body', 'This browser has WebGL 2 turned off or unavailable, so the Godot world cannot start here. The GRAPH and TRACE tabs show the same run. Turning on hardware acceleration in the browser settings usually fixes it.'));
+      r.replaceChildren(p);
+      return;
+    }
     if (W.config.world) {
       // Keep one iframe alive across tab switches: reloading the engine costs seconds.
       if (!W.frame) {
@@ -29,6 +46,7 @@
     const p = el('div', 'panel board-empty world-empty');
     p.append(el('i', 'c4'), el('div', 'section-title', '// WORLD NOT BUILT'));
     p.append(el('p', 'board-empty-body', 'The world view is a Godot 4 web export of the project in world/. The Docker console image builds it by default. Without Docker:'));
+    p.append(el('code', 'board-code', 'python3 tools/fetch-godot-web-template.py --out <godot export_templates>/4.8.stable'));
     p.append(el('code', 'board-code', 'godot --headless --path world --export-release "Web" ../console/world/index.html'));
     p.append(el('p', 'board-hint', 'or open world/ in the Godot editor and run it directly: on desktop it connects to http://127.0.0.1:4400 by itself.'));
     r.replaceChildren(p);

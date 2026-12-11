@@ -105,7 +105,7 @@ $ownedPaths = @(
   (Join-Path $ClaudeDir 'agent-runs\_emit.mjs'),
   (Join-Path $ClaudeDir 'agent-runs\_inbox.mjs')
 ) + ($loopAgents | ForEach-Object { Join-Path $ClaudeDir "agents\$_.md" }) `
-  + (@('_store','_limits','_cron','_workspace','_dispatch','_hook') | ForEach-Object { Join-Path $ClaudeDir "agent-runs\$_.mjs" })
+  + (@('_store','_limits','_cron','_workspace','_dispatch','_hook','_trace','_cli') | ForEach-Object { Join-Path $ClaudeDir "agent-runs\$_.mjs" })
 
 # Tracing hooks (only present if installed with -WithHooks). Removes our entries only.
 $settings = Join-Path $ClaudeDir 'settings.json'

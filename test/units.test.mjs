@@ -137,3 +137,23 @@ test("workspace CLI --json keeps flag-shaped text verbatim", () => {
     sb.restore();
   }
 });
+
+test("albert run: creates customer and project on first use, reuses them after", async () => {
+  const sb = sandbox();
+  try {
+    const { mkdirSync } = await import("node:fs");
+    const { join } = await import("node:path");
+    mkdirSync(join(sb.ALBERT_PROJECTS_DIR, "My Shop"), { recursive: true });
+    const CLI = await import("../harness/runtime/_cli.mjs");
+    const a = await CLI.quickRun("Add a health endpoint", { project: "My Shop" });
+    assert.equal(a.customer, "local");
+    assert.equal(a.project, "my-shop");
+    assert.equal(a.card.column, "ready");
+    const b = await CLI.quickRun("Write tests", { project: "My Shop" });
+    assert.equal(b.project, "my-shop");
+    assert.equal(W.loadWorkspace().projects.length, 1);
+    await assert.rejects(CLI.quickRun("x", { project: "missing" }), /not found/);
+  } finally {
+    sb.restore();
+  }
+});

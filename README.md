@@ -115,13 +115,11 @@ cp .env.example .env                         # set ALBERT_PROJECTS_HOST_DIR and 
 docker compose up -d                         # console on http://127.0.0.1:4400, runner dispatching cards
 ```
 
-Then put work on a board, either from the BOARD tab or like this:
+Then put work on a board, from the BOARD tab, the chat, or the runner's `albert` command:
 
 ```bash
-docker compose exec runner node /home/albert/.claude/agent-runs/_workspace.mjs customer add acme
-docker compose exec runner node /home/albert/.claude/agent-runs/_workspace.mjs project add acme shop --path shop
-docker compose exec runner node /home/albert/.claude/agent-runs/_workspace.mjs card add acme shop \
-  --title "Add a health endpoint" --goal "GET /health returns 200 with build info" --column ready
+docker compose exec runner albert run "Add a health endpoint with build info" --project shop
+docker compose exec runner albert status
 ```
 
 Everything about credentials, platforms, webhooks and Grafana is in [docs/docker.md](docs/docker.md).
@@ -132,6 +130,7 @@ Everything about credentials, platforms, webhooks and Grafana is in [docs/docker
 ./install.sh --with-hooks                    # skill, agents, workflow, runtime and tracing hooks
 node console/server.mjs                      # http://127.0.0.1:4400
 node ~/.claude/agent-runs/_dispatch.mjs run  # optional: the dispatcher for boards and schedules
+node ~/.claude/agent-runs/_cli.mjs run "<goal>" --project <folder>   # a READY card for it
 ```
 
 Or run `/albert "<goal>"` in any Claude Code session, exactly as on Windows.
