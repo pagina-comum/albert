@@ -21,8 +21,15 @@
     dispatcher: null,
     dragId: null,
     formCol: null,
+    editId: null, // card whose planning editor is open
+    setup: null, // { kind: 'customer' } or { kind: 'project', customer }
+    folders: null, // /api/project-folders, fetched when the project form opens
     error: '',
   };
+  const ROLE_LIST = ['worker', 'designer', 'data-scientist', 'researcher', 'devops'];
+  const TIER_LIST = ['haiku', 'sonnet', 'opus'];
+  // Who planned a card, as the history records it; shown on the card in their words.
+  const PLANNERS = { 'product-owner': 'PO', 'project-manager': 'PM', chat: 'CHAT', console: 'YOU', user: 'YOU' };
 
   const root = () => document.getElementById('view-board');
 
@@ -119,16 +126,41 @@
     const side = el('aside', 'panel board-side');
     side.append(el('i', 'c4'), el('div', 'section-title', '// WORKSPACE'));
     side.append(renderDispatcher());
+    if (B.ws.board_writes) {
+      const addCust = el('button', 'board-setup-btn', '+ CUSTOMER');
+      addCust.type = 'button';
+      addCust.addEventListener('click', () => { B.setup = B.setup && B.setup.kind === 'customer' ? null : { kind: 'customer' }; render(); });
+      side.append(addCust);
+      if (B.setup && B.setup.kind === 'customer') side.append(renderCustomerForm());
+      if (B.setup && B.error) side.append(el('div', 'board-error', B.error));
+    }
     if (!B.ws.customers.length) {
-      side.append(el('p', 'board-hint', 'No customers yet. Create one with:'),
-        el('code', 'board-code', 'node _workspace.mjs customer add <id> --name "<name>"'));
+      side.append(el('p', 'board-hint', B.ws.board_writes
+        ? 'No customers yet. Add one above, or ask the Project Manager in chat ("@pm set up a customer").'
+        : 'No customers yet. Create one with:'));
+      if (!B.ws.board_writes) side.append(el('code', 'board-code', 'node _workspace.mjs customer add <id> --name "<name>"'));
     }
     for (const c of B.ws.customers) {
       const block = el('div', 'board-cust');
       const head = el('div', 'board-cust-head');
       head.append(el('span', 'board-cust-name', c.name || c.id));
       if (c.allowed_hours) head.append(el('span', 'board-chip', `${c.allowed_hours.start}-${c.allowed_hours.end}`));
+      if (B.ws.board_writes) {
+        const addProj = el('button', 'board-add', '+');
+        addProj.type = 'button';
+        addProj.title = `Add a project to ${c.name || c.id}`;
+        addProj.addEventListener('click', async () => {
+          const open = B.setup && B.setup.kind === 'project' && B.setup.customer === c.id;
+          B.setup = open ? null : { kind: 'project', customer: c.id };
+          if (!open) {
+            try { B.folders = await fetchJSON('/api/project-folders'); } catch (e) { B.folders = { available: false, folders: [] }; }
+          }
+          render();
+        });
+        head.append(addProj);
+      }
       block.append(head);
+      if (B.setup && B.setup.kind === 'project' && B.setup.customer === c.id) block.append(renderProjectForm(c));
       for (const p of B.ws.projects.filter((x) => x.customer === c.id)) {
         const b = el('button', 'board-proj' + (key(p) === B.sel ? ' active' : ''));
         b.type = 'button';
@@ -153,6 +185,119 @@
       side.append(block);
     }
     return side;
+  }
+
+  function field(label, input, hint) {
+    const w = el('label', 'board-field');
+    w.append(el('span', 'board-field-label', label), input);
+    if (hint) w.append(el('span', 'board-hint', hint));
+    return w;
+  }
+
+  function input(placeholder, value) {
+    const i = el('input');
+    i.placeholder = placeholder || '';
+    if (value) i.value = value;
+    return i;
+  }
+
+  function renderCustomerForm() {
+    const f = el('form', 'board-form board-setup');
+    const id = input('acme');
+    id.required = true;
+    id.pattern = '[a-z0-9][a-z0-9\\-]{0,39}';
+    const name = input('Acme Retail');
+    let tzGuess = '';
+    try { tzGuess = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) { /* no Intl zone */ }
+    const tz = input('Europe/Lisbon', tzGuess);
+    const hours = input('08:00-20:00');
+    const days = input('1-5');
+    const tokens = input('20000000');
+    tokens.inputMode = 'numeric';
+    const conv = el('textarea');
+    conv.rows = 2;
+    conv.placeholder = 'Conventions every run follows (optional)';
+    const btn = el('button', 'board-form-go', 'CREATE CUSTOMER');
+    btn.type = 'submit';
+    f.append(
+      field('ID', id, 'short lowercase word'), field('NAME', name), field('TIME ZONE', tz),
+      field('ALLOWED HOURS', hours, 'when runs may start; empty = any time'), field('DAYS', days, '1-5 = Mon to Fri'),
+      field('TOKENS / WEEK', tokens, 'empty = no cap'), conv, btn,
+    );
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await post('/api/customers', {
+          id: id.value.trim(), name: name.value.trim(), timezone: tz.value.trim(), allowed_hours: hours.value.trim(),
+          days: days.value.trim(), week_tokens: Number(tokens.value) || 0, conventions: conv.value.trim(),
+        });
+        B.setup = null;
+        B.error = '';
+      } catch (err) {
+        B.error = err.message;
+      }
+      await loadWorkspace();
+      render();
+    });
+    setTimeout(() => id.focus(), 0);
+    return f;
+  }
+
+  function renderProjectForm(c) {
+    const f = el('form', 'board-form board-setup');
+    const id = input('shop');
+    id.required = true;
+    id.pattern = '[a-z0-9][a-z0-9\\-]{0,39}';
+    const name = input('Online shop');
+    const fl = B.folders || { available: false, folders: [] };
+    let folder;
+    if (fl.available && fl.folders.length) {
+      folder = select([''].concat(fl.folders), 'folder');
+      folder.firstChild.textContent = 'pick a folder';
+      folder.required = true;
+      folder.addEventListener('change', () => { if (!id.value) id.value = folder.value.toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40); });
+    } else {
+      folder = input('folder name');
+      folder.required = true;
+    }
+    const branch = input('main');
+    const roles = el('div', 'board-roles-pick');
+    for (const r of ROLE_LIST) {
+      const lab = el('label', 'board-role-opt');
+      const cb = el('input');
+      cb.type = 'checkbox';
+      cb.value = r;
+      cb.checked = true;
+      lab.append(cb, el('span', '', r));
+      roles.append(lab);
+    }
+    const cap = select(['opus', 'sonnet', 'haiku'], 'model cap');
+    const btn = el('button', 'board-form-go', 'CREATE PROJECT');
+    btn.type = 'submit';
+    const where = fl.available ? `under ${fl.root}` : `the projects folder (${fl.root || 'ALBERT_PROJECTS_DIR'}) is not visible to the console; use the CLI`;
+    f.append(
+      field('FOLDER', folder, where), field('ID', id), field('NAME', name), field('BASE BRANCH', branch, 'empty = the repo default'),
+      field('AGENTS', roles, 'roles this project may use'), field('MODEL CAP', cap), btn,
+    );
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        const out = await post(`/api/customers/${encodeURIComponent(c.id)}/projects`, {
+          id: id.value.trim(), path: folder.value.trim(), name: name.value.trim(), base_branch: branch.value.trim(),
+          allowed_roles: [...roles.querySelectorAll('input:checked')].map((x) => x.value), model_cap: cap.value,
+        });
+        B.setup = null;
+        B.error = '';
+        B.sel = `${c.id}/${out.project.id}`;
+        saveSel(B.sel);
+      } catch (err) {
+        B.error = err.message;
+      }
+      await loadWorkspace();
+      await loadBoard();
+      render();
+    });
+    return f;
   }
 
   function renderDispatcher() {
@@ -185,7 +330,9 @@
   function renderMain() {
     const main = el('section', 'board-main');
     if (!B.data) {
-      main.append(emptyPanel('NO PROJECT', 'Pick a project on the left, or add one with node _workspace.mjs project add.'));
+      main.append(emptyPanel('NO PROJECT', B.ws.board_writes
+        ? 'Pick a project on the left, or add one with the + next to a customer. A project is a folder under your projects folder plus the agents it may use.'
+        : 'Pick a project on the left, or add one with node _workspace.mjs project add.'));
       return main;
     }
     const { project, roles, board, schedules, customer, background } = B.data;
@@ -199,6 +346,9 @@
     chips.append(el('span', 'board-chip', `model cap: ${roles.model_cap}`));
     chips.append(el('span', 'board-chip', `wip: ${(roles.wip && roles.wip.in_progress) || 1}`));
     chips.append(el('span', 'board-chip', `telemetry: ${roles.telemetry}`));
+    const plan = el('span', 'board-chip board-chip-plan', 'plan in chat: @po backlog, @pm assign');
+    plan.title = 'In Albert Chat, the Product Owner (@po) turns ideas into backlog cards and the Project Manager (@pm) assigns them to agents and starts them. @team asks both.';
+    chips.append(plan);
     if ((roles.extra_gates || []).length) chips.append(el('span', 'board-chip', `gates: ${roles.extra_gates.join(', ')}`));
     if (background) {
       const floor = el('button', 'board-chip board-chip-btn', `floor: ${background.image || background.preset} (${background.source})`);
@@ -220,6 +370,9 @@
       head.append(team);
     }
     main.append(head);
+    if (!board.cards.length) {
+      main.append(el('p', 'board-hint board-start-hint', 'Empty board. Add a card with + in BACKLOG, or open the chat and write to the product team, for example: "@team we need a checkout page with card payments". The Product Owner writes the backlog and the Project Manager assigns it to agents.'));
+    }
     if (B.error) {
       const err = el('div', 'board-error', B.error);
       main.append(err);
@@ -277,8 +430,10 @@
     }
     const top = el('div', 'board-card-top');
     if (window.AlbertLooks && window.AlbertLooks.ready) {
-      const who = el('span', 'board-card-avatar');
-      who.append(window.AlbertLooks.avatar('loop-' + (card.role || 'worker'), { size: 26 }));
+      const who = el('span', 'board-card-avatar' + (card.role ? '' : ' unassigned'));
+      who.title = card.role ? `assigned to ${card.role}` : 'not assigned yet';
+      if (card.role) who.append(window.AlbertLooks.avatar('loop-' + card.role, { size: 26 }));
+      else who.append(el('span', 'board-card-noone', '?'));
       top.append(who);
     }
     top.append(el('span', 'board-card-id num', card.id));
@@ -292,6 +447,15 @@
       const labels = el('div', 'board-labels');
       for (const l of card.labels) labels.append(el('span', 'board-label', l));
       k.append(labels);
+    }
+    const deps = card.depends_on || [];
+    if (deps.length) {
+      const waiting = new Set(card.waiting_on || []);
+      const d = el('div', 'board-deps');
+      d.append(el('span', 'board-hint', 'after'));
+      for (const id of deps) d.append(el('span', 'board-dep num' + (waiting.has(id) ? ' waiting' : ' met'), id));
+      if (card.column === 'ready' && waiting.size) d.append(el('span', 'board-hint', 'waits'));
+      k.append(d);
     }
     if (card.column === 'needs_you' && card.ask) {
       k.append(el('div', 'board-ask', card.ask));
@@ -318,13 +482,84 @@
       if (card.last_run_status) foot.append(A.makePill(card.last_run_status));
       k.append(foot);
     }
-    if (card.notes && card.notes.length) {
-      const last = card.notes[card.notes.length - 1];
-      const n = el('div', 'board-note', `${last.by}: ${last.text}`);
+    // The latest word on the card: a planning change by the PO or PM, or the last note.
+    const hist = (card.history || []).filter((h) => h.note && h.from === h.to);
+    const lastPlan = hist[hist.length - 1];
+    const lastNote = card.notes && card.notes.length ? card.notes[card.notes.length - 1] : null;
+    const latest = lastPlan && (!lastNote || String(lastPlan.ts) >= String(lastNote.ts)) ? { by: lastPlan.by, text: lastPlan.note } : lastNote;
+    if (latest) {
+      const n = el('div', 'board-note');
+      n.append(el('span', 'board-note-by', PLANNERS[latest.by] || latest.by), document.createTextNode(' ' + latest.text));
       k.append(n);
     }
     k.title = card.goal || card.title;
+    const editable = B.ws.board_writes && human.has(card.column);
+    if (editable) {
+      k.classList.add('editable');
+      k.addEventListener('click', (e) => {
+        if (e.target.closest('.board-plan, button')) return;
+        B.editId = B.editId === card.id ? null : card.id;
+        render();
+      });
+      if (B.editId === card.id) k.append(renderPlanEditor(card));
+    }
     return k;
+  }
+
+  // Assign a card to a role and model, order it, and say what it builds on. The same change
+  // the Project Manager makes from the chat; the runtime enforces the project's roles.
+  function renderPlanEditor(card) {
+    const { roles, board } = B.data;
+    const f = el('form', 'board-plan');
+    const allowed = roles.allowed_roles || ROLE_LIST;
+    const role = select([''].concat(allowed), 'role');
+    role.firstChild.textContent = 'unassigned';
+    role.value = card.role || '';
+    const capIdx = TIER_LIST.indexOf(roles.model_cap || 'opus');
+    const model = select([''].concat(TIER_LIST.slice(0, capIdx + 1)), 'model');
+    model.firstChild.textContent = 'model: default';
+    model.value = card.model || '';
+    const prio = select(['1', '2', '3', '4', '5'], 'priority');
+    prio.value = String(card.priority || 3);
+    const deps = el('div', 'board-plan-deps');
+    const others = board.cards.filter((c) => c.id !== card.id && (c.column !== 'done' || (card.depends_on || []).includes(c.id)));
+    for (const o of others.slice(0, 40)) {
+      const lab = el('label', 'board-role-opt');
+      const cb = el('input');
+      cb.type = 'checkbox';
+      cb.value = o.id;
+      cb.checked = (card.depends_on || []).includes(o.id);
+      lab.append(cb, el('span', 'num', o.id), el('span', 'board-plan-dep-title', o.title));
+      deps.append(lab);
+    }
+    const save = el('button', 'board-form-go', 'SAVE');
+    save.type = 'submit';
+    const cancel = el('button', 'board-plan-cancel', 'CANCEL');
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => { B.editId = null; render(); });
+    const row = el('div', 'board-form-row');
+    row.append(role, model, prio);
+    f.append(row);
+    if (others.length) f.append(el('span', 'board-field-label', 'AFTER (must be done first)'), deps);
+    const btns = el('div', 'board-form-row');
+    btns.append(save, cancel);
+    f.append(btns);
+    f.addEventListener('submit', async (e) => {
+      e.preventDefault();
+      try {
+        await post(boardUrl(`cards/${encodeURIComponent(card.id)}`), {
+          role: role.value || null, model: model.value || null, priority: Number(prio.value),
+          depends_on: [...deps.querySelectorAll('input:checked')].map((x) => x.value),
+        });
+        B.editId = null;
+        B.error = '';
+      } catch (err) {
+        B.error = err.message;
+      }
+      await loadBoard();
+      render();
+    });
+    return f;
   }
 
   function renderForm(col) {

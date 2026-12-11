@@ -122,10 +122,13 @@ export function askForRun(progress) {
   return hint || null;
 }
 
-/** Best ready card: lowest priority number, then oldest. */
+/** Best ready card: lowest priority number, then oldest, skipping cards still waiting on others. */
 export function pickCard(cards) {
+  const done = new Set(cards.filter((c) => c.column === "done").map((c) => c.id));
   return cards
     .filter((c) => c.column === "ready" && !c.active_run_id)
+    // A card that builds on unfinished work would start from the wrong base; it waits.
+    .filter((c) => (c.depends_on || []).every((d) => done.has(d)))
     .sort((a, b) => (a.priority ?? 3) - (b.priority ?? 3) || String(a.created).localeCompare(String(b.created)))[0] || null;
 }
 

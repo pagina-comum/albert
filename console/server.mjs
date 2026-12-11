@@ -121,6 +121,8 @@ function sendJson(res, status, obj) {
 // ---------- roster ----------
 const CLASS_MAP = {
   'loop-planner': 'planner',
+  'loop-product-owner': 'planner',
+  'loop-project-manager': 'planner',
   'loop-worker': 'producer',
   'loop-data-scientist': 'producer',
   'loop-designer': 'producer',
@@ -467,9 +469,105 @@ function buildBoard(cust, proj) {
     customer: W.getCustomer(cust),
     project: W.getProject(cust, proj),
     roles: W.readRoles(cust, proj),
-    board: W.readBoard(cust, proj),
+    board: withWaiting(W.readBoard(cust, proj)),
     schedules: publicSchedules(W.readSchedules(cust, proj)),
   };
+}
+
+// What each card still waits on, so the board can say "after C-3" without redoing the rule.
+function withWaiting(board) {
+  return { ...board, cards: board.cards.map((c) => ({ ...c, waiting_on: W.waitingOn ? W.waitingOn(board, c) : [] })) };
+}
+
+// ---------- setup: customers and projects from the console ----------
+// Projects created here must be existing folders under the projects root (ALBERT_PROJECTS_DIR,
+// /projects in Docker): a browser form must not be able to point the runner at any folder on
+// the machine. The CLI stays the way to register a project anywhere else.
+function projectsRootDir() {
+  if (!W) return null;
+  try {
+    const r = path.resolve(W.projectsRoot());
+    return fs.statSync(r).isDirectory() ? r : null;
+  } catch {
+    return null;
+  }
+}
+
+function listProjectFolders() {
+  const root = projectsRootDir();
+  if (!root) return { root: W ? W.projectsRoot() : null, available: false, folders: [] };
+  let names = [];
+  try {
+    names = fs.readdirSync(root, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !d.name.startsWith('.'))
+      .map((d) => d.name)
+      .sort((a, b) => a.localeCompare(b))
+      .slice(0, 500);
+  } catch { /* unreadable root: offer nothing */ }
+  return { root, available: true, folders: names };
+}
+
+const SETUP_ID = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+async function handleSetupWrite(req, res, kind, cust) {
+  if (writeGuard(req, res)) return;
+  if (!W) return sendJson(res, 503, { error: 'workspace module unavailable' });
+  let body;
+  try {
+    body = await readBody(req, 16 * 1024);
+  } catch (e) {
+    return sendJson(res, e.status || 400, { error: e.message });
+  }
+  const str = (v, max) => (v === undefined || v === null ? '' : String(v).trim().slice(0, max));
+  try {
+    if (kind === 'customer') {
+      const id = str(body.id, 40);
+      if (!SETUP_ID.test(id)) return sendJson(res, 400, { error: 'id must be a short lowercase word (letters, digits, dashes)' });
+      if (W.getCustomer(id)) return sendJson(res, 409, { error: `customer ${id} already exists` });
+      const timezone = str(body.timezone, 64) || undefined;
+      if (timezone) {
+        try { new Intl.DateTimeFormat('en', { timeZone: timezone }); } catch { return sendJson(res, 400, { error: `unknown time zone ${timezone}` }); }
+      }
+      const customer = W.addCustomer(id, {
+        name: str(body.name, 80) || id,
+        timezone,
+        allowedHours: str(body.allowed_hours, 11) || undefined,
+        days: str(body.days, 20) || undefined,
+        weekTokens: Number(body.week_tokens) > 0 ? Number(body.week_tokens) : undefined,
+        conventions: str(body.conventions, 2000) || undefined,
+      });
+      broadcast('workspace', { customer: id });
+      return sendJson(res, 201, { customer });
+    }
+    // project
+    if (!W.getCustomer(cust)) return sendJson(res, 404, { error: `no such customer: ${cust}` });
+    const id = str(body.id, 40);
+    if (!SETUP_ID.test(id)) return sendJson(res, 400, { error: 'id must be a short lowercase word (letters, digits, dashes)' });
+    if (W.getProject(cust, id)) return sendJson(res, 409, { error: `project ${cust}/${id} already exists` });
+    const root = projectsRootDir();
+    if (!root) return sendJson(res, 400, { error: `the projects folder (${W.projectsRoot()}) is not available here; register the project with: node _workspace.mjs project add ${cust} ${id} --path <folder>` });
+    const rel = str(body.path, 300).replace(/\\/g, '/');
+    const folder = path.resolve(root, rel);
+    const inside = path.relative(root, folder);
+    if (!rel || !inside || inside.startsWith('..') || path.isAbsolute(inside)) return sendJson(res, 400, { error: `pick a folder under ${root}` });
+    let isDirectory = false;
+    try { isDirectory = fs.statSync(folder).isDirectory(); } catch { /* missing */ }
+    if (!isDirectory) return sendJson(res, 400, { error: `${rel} is not a folder under ${root}` });
+    const baseBranch = str(body.base_branch, 100);
+    if (baseBranch && (!/^[A-Za-z0-9._/-]+$/.test(baseBranch) || baseBranch.startsWith('-'))) return sendJson(res, 400, { error: 'base_branch must be a plain branch name' });
+    const rolesPatch = {};
+    if (Array.isArray(body.allowed_roles) && body.allowed_roles.length) rolesPatch.allowed_roles = body.allowed_roles.map(String);
+    if (body.model_cap) rolesPatch.model_cap = String(body.model_cap);
+    // Validate the roles before creating anything, so a bad form leaves no half project.
+    for (const r of rolesPatch.allowed_roles || []) if (!W.ROLES.includes(r)) return sendJson(res, 400, { error: `unknown role ${r}` });
+    if (rolesPatch.model_cap && !W.TIERS.includes(rolesPatch.model_cap)) return sendJson(res, 400, { error: `model_cap must be one of ${W.TIERS.join(', ')}` });
+    const project = W.addProject(cust, id, { path: inside.split(path.sep).join('/'), name: str(body.name, 80) || id, baseBranch: baseBranch || undefined });
+    if (Object.keys(rolesPatch).length) W.setRoles(cust, id, rolesPatch);
+    broadcast('workspace', { customer: cust, project: id });
+    return sendJson(res, 201, { project, roles: W.readRoles(cust, id) });
+  } catch (e) {
+    return sendJson(res, 400, { error: e.message });
+  }
 }
 
 async function buildDispatcher() {
@@ -520,6 +618,16 @@ async function handleBoardWrite(req, res, cust, proj, rest) {
       const card = W.addCard(cust, proj, { ...fields, initiator: 'human' }, { by: 'console' });
       broadcast('board', { customer: cust, project: proj });
       return sendJson(res, 201, { card });
+    }
+    const edit = rest.match(/^cards\/([A-Za-z0-9._@:-]+)$/);
+    if (edit) {
+      // Planning only: role, model, priority, depends_on and the text fields. The runtime
+      // refuses cards a run already owns and roles the project does not allow.
+      const patch = {};
+      for (const k of W.PLANNING_FIELDS || []) if (body[k] !== undefined) patch[k] = body[k];
+      const card = W.updateCard(cust, proj, edit[1], patch, { by: 'console', note: body.note ? String(body.note).slice(0, 2000) : undefined });
+      broadcast('board', { customer: cust, project: proj });
+      return sendJson(res, 200, { card });
     }
     const move = rest.match(/^cards\/([A-Za-z0-9._@:-]+)\/move$/);
     if (move) {
@@ -738,21 +846,48 @@ async function pollOnce() {
     await check(path.join(e.name, 'events.jsonl'));
     await check(path.join(e.name, 'progress.json'));
   }
-  if (W) {
-    for (const p of W.loadWorkspace().projects || []) {
-      try {
-        const st = await fsp.stat(path.join(WORKSPACE_ROOT, 'customers', p.customer, 'projects', p.id, 'board.json'));
-        const key = `board:${p.customer}/${p.id}`;
-        const sig = `${st.size}:${st.mtimeMs}`;
-        if (polled.get(key) !== sig) {
-          if (polled.has(key)) pendingBoards.add(`${p.customer}/${p.id}`);
-          polled.set(key, sig);
-        }
-      } catch { /* no board yet */ }
-    }
-    if (pendingBoards.size) flushBoards();
-  }
+  // the workspace has its own always-on poll (pollWorkspace)
   if (pendingChanges.size) await processPendingChanges();
+}
+
+// The workspace is always polled as well as watched. Node's recursive fs.watch on Linux stops
+// reporting changes in existing project folders once new folders appear under the root (a new
+// customer or project), so boards edited by the chat or the dispatcher would go quiet in the
+// console until a restart. A stat of a handful of small files every couple of seconds is
+// cheap, and it feeds the same pipeline as the watcher.
+async function pollWorkspace() {
+  if (!W) return;
+  const sigOf = async (rel) => {
+    try {
+      const st = await fsp.stat(path.join(WORKSPACE_ROOT, rel));
+      return `${st.size}:${st.mtimeMs}`;
+    } catch {
+      return null;
+    }
+  };
+  const seen = async (key, rel, pending) => {
+    const sig = await sigOf(rel);
+    if (sig === null) return;
+    if (polled.get(key) !== sig) {
+      if (polled.has(key)) pendingBoards.add(pending);
+      polled.set(key, sig);
+    }
+  };
+  let ws;
+  try {
+    ws = W.loadWorkspace();
+  } catch {
+    return;
+  }
+  await seen('ws:workspace', 'workspace.json', '*');
+  await seen('ws:looks', 'looks.json', 'looks');
+  for (const c of ws.customers || []) await seen(`ws:cust:${c.id}`, path.join('customers', c.id, 'customer.json'), '*');
+  for (const p of ws.projects || []) {
+    for (const f of ['board.json', 'schedules.json', 'roles.json']) {
+      await seen(`ws:${p.customer}/${p.id}/${f}`, path.join('customers', p.customer, 'projects', p.id, f), `${p.customer}/${p.id}`);
+    }
+  }
+  if (pendingBoards.size) flushBoards();
 }
 
 function startWatcher() {
@@ -897,6 +1032,17 @@ const server = http.createServer(async (req, res) => {
       if (!W) return sendJson(res, 503, { error: 'workspace module unavailable' });
       return await serveBackground(res, bgImage[1]);
     }
+    if (pathname === '/api/project-folders') return sendJson(res, 200, listProjectFolders());
+    if (pathname === '/api/customers') {
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'POST a customer; GET /api/workspace lists them' });
+      return await handleSetupWrite(req, res, 'customer');
+    }
+    const newProject = pathname.match(/^\/api\/customers\/([^/]+)\/projects$/);
+    if (newProject) {
+      if (isUnsafeSegment(newProject[1])) return sendJson(res, 400, { error: 'invalid path' });
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'POST a project' });
+      return await handleSetupWrite(req, res, 'project', decodeURIComponent(newProject[1]));
+    }
     const custBg = pathname.match(/^\/api\/customers\/([^/]+)\/background$/);
     if (custBg) {
       if (!W) return sendJson(res, 503, { error: 'workspace module unavailable' });
@@ -1008,6 +1154,10 @@ const server = http.createServer(async (req, res) => {
 await initEventsOffsets();
 startWatcher();
 startWorkspaceWatcher();
+if (W) {
+  pollWorkspace().catch(() => {});
+  setInterval(() => pollWorkspace().catch(() => {}), Math.max(POLL_MS || 2000, 1000)).unref();
+}
 if (POLL_MS > 0) {
   pollOnce().catch(() => {});
   setInterval(() => pollOnce().catch(() => {}), POLL_MS).unref();

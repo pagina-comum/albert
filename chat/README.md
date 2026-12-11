@@ -12,6 +12,24 @@ A Chainlit chat UI for the Albert harness. It gives you a conversation with two 
   `chat.reply` lands back in this chat and in the console Comms feed. Expect minutes, not
   seconds.
 
+## The product team
+
+Pick a chat profile in the header, or start a message with an @mention:
+
+| Profile | @mention | Who answers | What it may change |
+|---|---|---|---|
+| Concierge (default) | `@albert` | the concierge | inbox messages, single cards, schedules, resumes |
+| Product team | `@team` | the Product Owner, then the Project Manager with the PO's reply | both of theirs |
+| Product owner | `@po` | `loop-product-owner` | adds BACKLOG cards (`add_backlog`) |
+| Project manager | `@pm` | `loop-project-manager` | assigns, orders and releases cards (`update_card`, `move_card`), creates customers and projects |
+
+Each voice is its own headless Claude Code session, and its MCP server carries only its own
+tools (`TOOLSETS` in `albert_tools.py`). So the Product Owner cannot release work or assign
+it, whatever it is told, and only the Project Manager can create projects. Projects must be
+existing folders under `ALBERT_PROJECTS_DIR`. The two personas take their instructions
+from their roster files in `harness/agents/`, so the console and the chat agree on who they
+are. See `docs/workspace.md` for the whole flow.
+
 It can also **start new work**, in one of two modes (`ALBERT_DISPATCH_MODE`):
 
 - **cards** (the default once a workspace exists, and always in Docker): "start a run on shop

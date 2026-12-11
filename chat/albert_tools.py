@@ -134,17 +134,50 @@ async def _find_project(project_ref: str):
     return None, f"no workspace project matches {project_ref!r}; known projects: {names}"
 
 
-def make_albert_server(state: SessionState):
-    """Build the in-process MCP server for one chat session."""
-    return create_sdk_mcp_server(name="albert", version="2.0.0", tools=make_albert_tools(state))
+# Which tools each voice in the chat gets. The MCP server for a persona carries only these,
+# so a persona cannot reach another's write path even if its prompt is talked around: the
+# product owner can only add backlog, and only the project manager can assign, release
+# work to READY or create customers and projects.
+TOOLSETS = {
+    "concierge": [
+        "send_to_albert", "start_albert_run", "add_card", "move_card", "add_schedule",
+        "pause_schedule", "resume_run", "get_board",
+    ],
+    "product-owner": ["get_board", "add_backlog"],
+    "project-manager": ["get_board", "update_card", "move_card", "create_customer", "create_project"],
+}
+
+# Card history records who planned what; the concierge writes as "chat".
+AUTHOR_OF = {"concierge": "chat", "product-owner": "product-owner", "project-manager": "project-manager"}
+
+ROLE_NAMES = ("worker", "designer", "data-scientist", "researcher", "devops")
+MODEL_TIERS = ("haiku", "sonnet", "opus")
+HOURS_RE = re.compile(r"^\d{1,2}:\d{2}-\d{1,2}:\d{2}$")
+DAYS_RE = re.compile(r"^[0-7](-[0-7])?(,[0-7](-[0-7])?)*$")
+TZ_RE = re.compile(r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}$|^UTC$")
 
 
-def make_albert_tools(state: SessionState) -> list:
-    """The concierge's tools for one chat session (separate so tests can call them).
+def _arg(value: str) -> str:
+    """A free-text value for a --flag: the CLI would read a leading "--" as another flag."""
+    value = str(value)
+    return " " + value if value.startswith("-") else value
+
+
+def make_albert_server(state: SessionState, persona: str = "concierge"):
+    """Build the in-process MCP server for one voice in one chat session."""
+    names = set(TOOLSETS[persona])
+    tools = [t for t in make_albert_tools(state, persona) if t.name in names]
+    return create_sdk_mcp_server(name="albert", version="2.1.0", tools=tools)
+
+
+def make_albert_tools(state: SessionState, persona: str = "concierge") -> list:
+    """Every chat tool for one session and voice (separate so tests can call them).
 
     Built per session (not module level) so the tools close over the session id and its
-    sent_runs set without any cross-session shared state.
+    sent_runs set without any cross-session shared state. `persona` only decides the author
+    recorded on cards; make_albert_server decides which tools the voice may call.
     """
+    author = AUTHOR_OF.get(persona, "chat")
 
     @tool(
         "send_to_albert",
@@ -361,7 +394,7 @@ def make_albert_tools(state: SessionState) -> list:
             return _text("customer, project and card_id must be plain ids.", is_error=True)
         if to not in CHAT_COLUMNS:
             return _text(f"to must be one of {sorted(CHAT_COLUMNS)}.", is_error=True)
-        argv = ["card", "move", customer, project, card_id, to, "--by", "chat"]
+        argv = ["card", "move", customer, project, card_id, to, "--by", author]
         if note:
             # "--note" takes the next argv entry verbatim; a leading dash would read as a flag.
             argv += ["--note", note if not note.startswith("-") else " " + note]
@@ -440,6 +473,288 @@ def make_albert_tools(state: SessionState) -> list:
             return _text(f"resume failed: {proc.stderr.strip()}", is_error=True)
         return _text(f"{run_id} resumes on the dispatcher's next tick.")
 
+    @tool(
+        "get_board",
+        "Read one project for planning: the customer's time zone, allowed hours and weekly "
+        "token budget, the project's allowed_roles, model_cap and WIP limit, and every card "
+        "with its column, role, model, priority, depends_on and what it is still waiting on. "
+        "customer and project are workspace ids; call with both empty to list the projects.",
+        {"customer": str, "project": str},
+    )
+    async def get_board(args):
+        customer = str(args.get("customer", "") or "").strip()
+        project = str(args.get("project", "") or "").strip()
+        if not customer and not project:
+            ok, out = await _workspace("project", "list")
+            if not ok:
+                return _text(f"could not list projects: {out}", is_error=True)
+            projects = json.loads(out)
+            if not projects:
+                return _text("The workspace has no projects yet. The project manager can create a customer and a project.")
+            return _text(json.dumps([{"customer": p.get("customer"), "project": p.get("id"), "name": p.get("name"), "path": p.get("path")} for p in projects], indent=1))
+        if not _ids_ok(customer, project):
+            return _text("customer and project must be plain workspace ids.", is_error=True)
+        ok, out = await _workspace("project", "brief", customer, project)
+        if not ok:
+            return _text(f"could not read {customer}/{project}: {out}", is_error=True)
+        return _text(out)
+
+    @tool(
+        "add_backlog",
+        "Add several cards to a project's BACKLOG at once (at most 15). Each card needs a "
+        "title and a goal; success_criteria is a bullet list of checks, priority 1 (urgent) to "
+        "5 (someday), labels are area words. Cards land unassigned in BACKLOG; the project "
+        "manager assigns and releases them.",
+        {
+            "type": "object",
+            "properties": {
+                "customer": {"type": "string"},
+                "project": {"type": "string"},
+                "cards": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 15,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "title": {"type": "string"},
+                            "goal": {"type": "string"},
+                            "success_criteria": {"type": "string"},
+                            "priority": {"type": "integer", "minimum": 1, "maximum": 5},
+                            "labels": {"type": "array", "items": {"type": "string"}, "maxItems": 3},
+                        },
+                        "required": ["title", "goal"],
+                    },
+                },
+            },
+            "required": ["customer", "project", "cards"],
+        },
+    )
+    async def add_backlog(args):
+        customer = str(args.get("customer", "")).strip()
+        project = str(args.get("project", "")).strip()
+        cards = args.get("cards") or []
+        if not _ids_ok(customer, project):
+            return _text("customer and project must be plain workspace ids.", is_error=True)
+        if not isinstance(cards, list) or not cards:
+            return _text("cards must be a non-empty list.", is_error=True)
+        if len(cards) > 15:
+            return _text("at most 15 cards per call; split the backlog.", is_error=True)
+        added, failed = [], []
+        for raw in cards:
+            if not isinstance(raw, dict) or not str(raw.get("title", "")).strip():
+                failed.append("(a card without a title)")
+                continue
+            # Only backlog fields: roles, models, dependencies and policy are not the
+            # product owner's to set, whatever the model put in the object.
+            payload = {
+                "title": str(raw.get("title")).strip()[:120],
+                "goal": str(raw.get("goal") or raw.get("title")).strip(),
+                "success_criteria": str(raw.get("success_criteria") or "").strip(),
+                "priority": raw.get("priority") or 3,
+                "labels": [str(x)[:24] for x in (raw.get("labels") or [])][:3],
+                "column": "backlog",
+            }
+            ok, out = await _workspace("card", "add", customer, project, "--json", json.dumps(payload), "--by", author)
+            if ok:
+                card = json.loads(out)
+                added.append(f"{card.get('id')} (P{card.get('priority')}) {card.get('title')}")
+            else:
+                failed.append(f"{payload['title']}: {out}")
+        lines = [f"Added {len(added)} card(s) to BACKLOG on {customer}/{project}:"] + [f"- {a}" for a in added]
+        if failed:
+            lines += ["Not added:"] + [f"- {f}" for f in failed]
+        return _text("\n".join(lines), is_error=not added)
+
+    @tool(
+        "update_card",
+        "Assign and order a card in BACKLOG, READY or BLOCKED. role is one of worker, "
+        "designer, data-scientist, researcher, devops (must be in the project's "
+        "allowed_roles), or 'none' to unassign. model is haiku, sonnet or opus (at most the "
+        "project's model_cap). priority 1 to 5. depends_on lists card ids that must be DONE "
+        "first; an empty list clears it. Only the fields you pass change; note explains why.",
+        {
+            "type": "object",
+            "properties": {
+                "customer": {"type": "string"},
+                "project": {"type": "string"},
+                "card_id": {"type": "string"},
+                "role": {"type": "string"},
+                "model": {"type": "string"},
+                "priority": {"type": "integer", "minimum": 1, "maximum": 5},
+                "depends_on": {"type": "array", "items": {"type": "string"}},
+                "title": {"type": "string"},
+                "success_criteria": {"type": "string"},
+                "note": {"type": "string"},
+            },
+            "required": ["customer", "project", "card_id"],
+        },
+    )
+    async def update_card(args):
+        customer = str(args.get("customer", "")).strip()
+        project = str(args.get("project", "")).strip()
+        card_id = str(args.get("card_id", "")).strip()
+        if not _ids_ok(customer, project) or not _safe_card_id(card_id):
+            return _text("customer, project and card_id must be plain ids.", is_error=True)
+        patch = {}
+        if args.get("role") not in (None, ""):
+            role = str(args["role"]).strip()
+            if role.lower() in ("none", "unassigned", "null"):
+                patch["role"] = None
+            elif role in ROLE_NAMES:
+                patch["role"] = role
+            else:
+                return _text(f"role must be one of {', '.join(ROLE_NAMES)} or none.", is_error=True)
+        if args.get("model") not in (None, ""):
+            model = str(args["model"]).strip()
+            if model not in MODEL_TIERS:
+                return _text(f"model must be one of {', '.join(MODEL_TIERS)}.", is_error=True)
+            patch["model"] = model
+        if args.get("priority") is not None:
+            patch["priority"] = int(args["priority"])
+        if args.get("depends_on") is not None:
+            deps = [str(d).strip() for d in (args.get("depends_on") or []) if str(d).strip()]
+            if not all(_safe_card_id(d) for d in deps):
+                return _text("depends_on must list plain card ids.", is_error=True)
+            patch["depends_on"] = deps
+        for key in ("title", "success_criteria"):
+            if args.get(key):
+                patch[key] = str(args[key]).strip()
+        if not patch:
+            return _text("nothing to change: pass role, model, priority, depends_on, title or success_criteria.", is_error=True)
+        argv = ["card", "update", customer, project, card_id, "--json", json.dumps(patch), "--by", author]
+        note = str(args.get("note", "") or "").strip()
+        if note:
+            argv += ["--note", _arg(note)]
+        ok, out = await _workspace(*argv)
+        if not ok:
+            return _text(f"could not update {card_id}: {out}", is_error=True)
+        card = json.loads(out)
+        after = ", ".join(card.get("depends_on") or []) or "nothing"
+        return _text(
+            f"{card_id} on {customer}/{project}: role {card.get('role') or 'unassigned'}, "
+            f"model {card.get('model') or 'default'}, priority {card.get('priority')}, after {after}."
+        )
+
+    @tool(
+        "create_customer",
+        "Create (or update) a customer. id is a short lowercase word. timezone is an IANA "
+        "name like Europe/Lisbon. allowed_hours like 08:00-20:00 and days like 1-5 limit when "
+        "the dispatcher may start runs (leave both empty for any time). week_tokens caps the "
+        "customer's tokens per ISO week (0 for no cap). Only call after the person confirmed.",
+        {
+            "type": "object",
+            "properties": {
+                "id": {"type": "string"},
+                "name": {"type": "string"},
+                "timezone": {"type": "string"},
+                "allowed_hours": {"type": "string"},
+                "days": {"type": "string"},
+                "week_tokens": {"type": "integer", "minimum": 0},
+                "conventions": {"type": "string"},
+            },
+            "required": ["id", "name"],
+        },
+    )
+    async def create_customer(args):
+        cid = str(args.get("id", "")).strip()
+        if not re.match(r"^[a-z0-9][a-z0-9-]{0,39}$", cid):
+            return _text("id must be a short lowercase word (letters, digits, dashes).", is_error=True)
+        argv = ["customer", "add", cid, "--name", _arg(str(args.get("name") or cid).strip()[:80])]
+        tz = str(args.get("timezone", "") or "").strip()
+        if tz:
+            if not TZ_RE.match(tz):
+                return _text("timezone must be an IANA name such as Europe/Lisbon, or UTC.", is_error=True)
+            argv += ["--timezone", tz]
+        hours = str(args.get("allowed_hours", "") or "").strip()
+        days = str(args.get("days", "") or "").strip()
+        if hours:
+            if not HOURS_RE.match(hours):
+                return _text("allowed_hours must look like 08:00-20:00.", is_error=True)
+            argv += ["--allowed-hours", hours]
+            if days:
+                if not DAYS_RE.match(days):
+                    return _text("days must look like 1-5 (Monday to Friday) or 1,3,5.", is_error=True)
+                argv += ["--days", days]
+        if args.get("week_tokens"):
+            argv += ["--week-tokens", str(int(args["week_tokens"]))]
+        conventions = str(args.get("conventions", "") or "").strip()
+        if conventions:
+            argv += ["--conventions", _arg(conventions[:2000])]
+        ok, out = await _workspace(*argv)
+        if not ok:
+            return _text(f"could not create the customer: {out}", is_error=True)
+        c = json.loads(out)
+        return _text(f"Customer {c.get('id')} ({c.get('name')}) is set up, time zone {c.get('timezone')}.")
+
+    @tool(
+        "create_project",
+        "Create a project under a customer. path is the project's folder: a name under the "
+        f"projects folder ({PROJECTS_DIR}) or an absolute path inside it, and it must exist. "
+        "allowed_roles limits which agents may work on it (default: all five); model_cap "
+        "caps the tier. Only call after the person confirmed.",
+        {
+            "type": "object",
+            "properties": {
+                "customer": {"type": "string"},
+                "id": {"type": "string"},
+                "path": {"type": "string"},
+                "name": {"type": "string"},
+                "base_branch": {"type": "string"},
+                "allowed_roles": {"type": "array", "items": {"type": "string"}},
+                "model_cap": {"type": "string"},
+            },
+            "required": ["customer", "id", "path"],
+        },
+    )
+    async def create_project(args):
+        customer = str(args.get("customer", "")).strip()
+        pid = str(args.get("id", "")).strip()
+        raw_path = str(args.get("path", "")).strip()
+        if not _safe_run_id(customer) or not re.match(r"^[a-z0-9][a-z0-9-]{0,39}$", pid):
+            return _text("customer must be a workspace id and id a short lowercase word.", is_error=True)
+        # Same containment as window-mode launches: a project is a folder under the
+        # projects root, so a chat cannot point the runner at ~/.ssh or a UNC share.
+        if not raw_path or raw_path.startswith("\\\\") or raw_path.startswith("//"):
+            return _text("path must be a local folder under the projects folder.", is_error=True)
+        folder = Path(raw_path)
+        if not folder.is_absolute():
+            folder = PROJECTS_DIR / raw_path
+        try:
+            folder = folder.resolve(strict=True)
+            rel = folder.relative_to(PROJECTS_DIR.resolve())
+        except (OSError, ValueError):
+            return _text(f"{raw_path} is not an existing folder under {PROJECTS_DIR}.", is_error=True)
+        if not folder.is_dir() or not rel.parts:
+            return _text(f"{raw_path} is not a project folder under {PROJECTS_DIR}.", is_error=True)
+        argv = ["project", "add", customer, pid, "--path", rel.as_posix()]
+        if args.get("name"):
+            argv += ["--name", _arg(str(args["name"]).strip()[:80])]
+        branch = str(args.get("base_branch", "") or "").strip()
+        if branch:
+            if not re.match(r"^[A-Za-z0-9._/-]{1,100}$", branch) or branch.startswith("-"):
+                return _text("base_branch must be a plain branch name.", is_error=True)
+            argv += ["--base-branch", branch]
+        roles_patch = {}
+        if args.get("allowed_roles"):
+            roles = [str(r).strip() for r in args["allowed_roles"]]
+            bad = [r for r in roles if r not in ROLE_NAMES]
+            if bad or not roles:
+                return _text(f"allowed_roles must come from {', '.join(ROLE_NAMES)}.", is_error=True)
+            roles_patch["allowed_roles"] = roles
+        if args.get("model_cap"):
+            if args["model_cap"] not in MODEL_TIERS:
+                return _text(f"model_cap must be one of {', '.join(MODEL_TIERS)}.", is_error=True)
+            roles_patch["model_cap"] = args["model_cap"]
+        ok, out = await _workspace(*argv)
+        if not ok:
+            return _text(f"could not create the project: {out}", is_error=True)
+        if roles_patch:
+            ok, rout = await _workspace("roles", "set", customer, pid, "--json", json.dumps(roles_patch))
+            if not ok:
+                return _text(f"project created, but its roles were not set: {rout}", is_error=True)
+        return _text(f"Project {customer}/{pid} is set up on {rel.as_posix()}. Its board is empty and ready for a backlog.")
+
     return [
         send_to_albert,
         start_albert_run,
@@ -448,4 +763,9 @@ def make_albert_tools(state: SessionState) -> list:
         add_schedule,
         pause_schedule,
         resume_run,
+        get_board,
+        add_backlog,
+        update_card,
+        create_customer,
+        create_project,
     ]

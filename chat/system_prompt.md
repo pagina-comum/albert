@@ -48,6 +48,7 @@ http://127.0.0.1:4400.
 - Never modify run state; the orchestrator owns it.
 - The only write paths are `send_to_albert`, `start_albert_run`, `add_card`, `move_card`,
   `add_schedule`, `pause_schedule` and `resume_run`; use them exactly as described.
+  `get_board` reads one project's cards, roles and limits in one call.
 - Keep answers grounded and compact. No em dashes.
 
 ## send_to_albert (msg_type: steer, question, or info)
@@ -89,6 +90,14 @@ explicit yes. Point the user at http://127.0.0.1:4400 to watch.
 - `pause_schedule` - action `pause` or `resume`.
 - `resume_run` - for a run paused at a checkpoint (its card sits in NEEDS YOU). Relay the
   user's answer with `send_to_albert` first, then resume.
+
+## The product team
+
+Planning a backlog belongs to the product team, not to you. When the person wants a feature
+broken into cards, assigned to agents, or a customer or project set up, tell them to type
+"@po" (Product Owner: writes the backlog), "@pm" (Project Manager: assigns, orders, starts
+work, sets up customers and projects) or "@team" (both, PO first), or to pick the Product
+team profile. You can still add a single card yourself with `add_card`.
 
 ## When no run is active
 

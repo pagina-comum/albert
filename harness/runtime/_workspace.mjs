@@ -38,6 +38,12 @@ export const TIERS = ["haiku", "sonnet", "opus"];
 export const MERGE_POLICIES = ["none", "auto_on_signoff"];
 export const TELEMETRY = ["summaries", "narrated", "verbose"];
 export const INITIATORS = ["human", "schedule", "event"];
+// Who may write a card besides people and the dispatcher: the chat concierge and the two
+// planning personas. Recorded in history so the board shows who planned what.
+export const AUTHORS = ["user", "console", "chat", "product-owner", "project-manager", "dispatcher"];
+// Fields planning may change after a card exists. Policy (merge, deploy) is deliberately
+// not here: loosening it is a person's call at card creation, never a persona's afterthought.
+export const PLANNING_FIELDS = ["title", "goal", "success_criteria", "role", "model", "priority", "labels", "depends_on"];
 
 export const DEFAULT_ROLES = {
   allowed_roles: ROLES.slice(),
@@ -344,12 +350,81 @@ export function cardFields(input = {}) {
     recurring,
     ends_when_met: endsWhenMet,
     labels: Array.isArray(input.labels) ? input.labels : String(input.labels || "").split(",").map((s) => s.trim()).filter(Boolean),
+    depends_on: cardIdList(input.depends_on),
   };
+}
+
+function cardIdList(v) {
+  const list = Array.isArray(v) ? v : String(v || "").split(",");
+  const ids = [...new Set(list.map((x) => String(x).trim()).filter(Boolean))];
+  for (const id of ids) if (!/^[A-Za-z0-9._@:-]+$/.test(id)) throw new Error(`invalid card id in depends_on: ${id}`);
+  return ids;
+}
+
+function authorOf(by) {
+  return AUTHORS.includes(by) ? by : "user";
+}
+
+// A role the project does not allow would make the planner write a task chunk-exec then
+// blocks; refusing it at planning time tells the person (or persona) straight away.
+function checkRoleAllowed(cust, proj, role) {
+  if (!role) return;
+  const allowed = readRoles(cust, proj).allowed_roles || ROLES;
+  if (!allowed.includes(role)) throw new Error(`role ${role} is not allowed in ${cust}/${proj}; allowed: ${allowed.join(", ")}`);
+}
+
+// Dependencies must name cards on the same board and must not loop, or the dispatcher would
+// wait forever on a card that waits on it.
+function checkDependencies(board, id, deps) {
+  for (const d of deps) {
+    if (d === id) throw new Error(`${id} cannot depend on itself`);
+    if (!board.cards.some((c) => c.id === d)) throw new Error(`depends_on names no card on this board: ${d}`);
+  }
+  const edges = new Map(board.cards.map((c) => [c.id, c.id === id ? deps : c.depends_on || []]));
+  const seen = new Set();
+  const reaches = (n) => {
+    if (n === id) return true;
+    if (seen.has(n)) return false;
+    seen.add(n);
+    return (edges.get(n) || []).some(reaches);
+  };
+  if (deps.some(reaches)) throw new Error(`depends_on would make a loop back to ${id}`);
+}
+
+/**
+ * Everything a planner needs about one project in one read: the customer's limits, the
+ * project's role policy, and every card with who it is assigned to and what it waits on.
+ * The chat's product team reads this instead of four files.
+ */
+export function projectBrief(cust, proj) {
+  const project = getProject(cust, proj);
+  if (!project) throw new Error(`no such project: ${cust}/${proj}`);
+  const customer = getCustomer(cust) || { id: cust };
+  const roles = readRoles(cust, proj);
+  const board = readBoard(cust, proj);
+  const counts = Object.fromEntries(COLUMNS.map((c) => [c, board.cards.filter((x) => x.column === c).length]));
+  return {
+    customer: { id: cust, name: customer.name || cust, timezone: customer.timezone || null, allowed_hours: customer.allowed_hours || null, week_token_budget: customer.week_token_budget || null, conventions: customer.conventions || null },
+    project: { id: proj, name: project.name || proj, path: project.path || null, base_branch: project.base_branch || null },
+    roles: { allowed_roles: roles.allowed_roles, model_cap: roles.model_cap, wip: roles.wip },
+    counts,
+    cards: board.cards.map((c) => ({
+      id: c.id, title: c.title, column: c.column, role: c.role || null, model: c.model || null, priority: c.priority,
+      depends_on: c.depends_on || [], waiting_on: waitingOn(board, c), labels: c.labels || [], ask: c.ask || null,
+      success_criteria: c.success_criteria || "",
+    })),
+  };
+}
+
+/** Cards a card still waits on: its dependencies that are not done. */
+export function waitingOn(board, card) {
+  return (card.depends_on || []).filter((d) => board.cards.find((c) => c.id === d)?.column !== "done");
 }
 
 export function addCard(cust, proj, input = {}, { by = "user" } = {}) {
   if (!getProject(cust, proj)) throw new Error(`no such project: ${cust}/${proj}`);
   const fields = cardFields(input);
+  if (by !== "dispatcher") checkRoleAllowed(cust, proj, fields.role);
   const column = input.column || "backlog";
   if (!HUMAN_COLUMNS.has(column) && by !== "dispatcher") throw new Error(`a new card starts in backlog, ready or blocked, not ${column}`);
   const initiator = input.initiator || "human";
@@ -362,6 +437,7 @@ export function addCard(cust, proj, input = {}, { by = "user" } = {}) {
       card = board.cards.find((c) => c.id === id);
       return board; // idempotent: a recurring firing materialized twice is one card
     }
+    if (fields.depends_on.length) checkDependencies(board, id, fields.depends_on);
     if (!input.id) board.next_seq += 1;
     const now = new Date().toISOString();
     card = {
@@ -373,13 +449,13 @@ export function addCard(cust, proj, input = {}, { by = "user" } = {}) {
       trigger_id: input.trigger_id || null,
       parent_card: input.parent_card || null,
       ask: null,
-      notes: input.note ? [{ ts: now, by, text: String(input.note) }] : [],
+      notes: input.note ? [{ ts: now, by: authorOf(by), text: String(input.note) }] : [],
       run_ids: [],
       active_run_id: null,
       attempts: 0,
       created: now,
       updated: now,
-      history: [historyEntry(null, column, by, input.note)],
+      history: [historyEntry(null, column, authorOf(by), input.note)],
     };
     board.cards.push(card);
     return board;
@@ -389,6 +465,54 @@ export function addCard(cust, proj, input = {}, { by = "user" } = {}) {
 
 export function getCard(cust, proj, id) {
   return readBoard(cust, proj).cards.find((c) => c.id === id) || null;
+}
+
+/**
+ * Change a card's planning fields (title, goal, criteria, role, model, priority, labels,
+ * depends_on). Only while the card is in backlog, ready or blocked: once a run owns it, the
+ * goal.md it was launched with is the contract, and editing the card would make the board
+ * disagree with what the run is doing. `role: null` unassigns.
+ */
+export function updateCard(cust, proj, id, patch = {}, { by = "user", note } = {}) {
+  const keys = Object.keys(patch).filter((k) => patch[k] !== undefined);
+  const unknown = keys.filter((k) => !PLANNING_FIELDS.includes(k));
+  if (unknown.length) throw new Error(`cannot change ${unknown.join(", ")}; planning fields are ${PLANNING_FIELDS.join(", ")}`);
+  if (!keys.length) throw new Error("nothing to change");
+  let updated;
+  updateBoard(cust, proj, (board) => {
+    const card = board.cards.find((c) => c.id === id);
+    if (!card) throw new Error(`no such card ${id}`);
+    if (!HUMAN_COLUMNS.has(card.column)) throw new Error(`${id} is ${card.column}; only backlog, ready and blocked cards can be replanned`);
+    const merged = { ...card, policy: card.policy };
+    for (const k of keys) merged[k] = patch[k] === "" ? null : patch[k];
+    const f = cardFields(merged);
+    if (keys.includes("role")) checkRoleAllowed(cust, proj, f.role);
+    if (keys.includes("depends_on") && f.depends_on.length) checkDependencies(board, id, f.depends_on);
+    const changes = [];
+    for (const k of keys) {
+      const before = JSON.stringify(card[k] ?? null);
+      const after = JSON.stringify(f[k] ?? null);
+      if (before === after) continue;
+      card[k] = f[k];
+      changes.push(changeText(k, f));
+    }
+    const now = new Date().toISOString();
+    if (changes.length) card.history.push({ ts: now, from: card.column, to: card.column, by: authorOf(by), note: changes.join("; ") + (note ? `: ${note}` : "") });
+    if (note) card.notes.push({ ts: now, by: authorOf(by), text: String(note) });
+    card.updated = now;
+    updated = card;
+    return board;
+  });
+  return updated;
+}
+
+// How a planning change reads in the card's history (and in the world's speech bubbles).
+function changeText(k, f) {
+  if (k === "role") return f.role ? `assigned to ${f.role}` : "unassigned";
+  if (k === "model") return f.model ? `model ${f.model}` : "default model";
+  if (k === "priority") return `priority ${f.priority}`;
+  if (k === "depends_on") return f.depends_on.length ? `after ${f.depends_on.join(", ")}` : "no dependencies";
+  return `${k.replace(/_/g, " ")} changed`;
 }
 
 /** Move a card. People and chat: backlog/ready/blocked only, plus reopening done -> ready. */
@@ -407,8 +531,8 @@ export function moveCard(cust, proj, id, to, { by = "user", note, ask, patch } =
       if (reopen && !note) throw new Error("reopening a done card needs a note saying what is not done yet");
     }
     const now = new Date().toISOString();
-    if (from !== to) card.history.push(historyEntry(from, to, by, note));
-    if (note) card.notes.push({ ts: now, by, text: String(note) });
+    if (from !== to) card.history.push(historyEntry(from, to, authorOf(by), note));
+    if (note) card.notes.push({ ts: now, by: authorOf(by), text: String(note) });
     card.column = to;
     card.ask = ask !== undefined ? ask : to === "needs_you" ? card.ask : null;
     if (patch) Object.assign(card, patch);
@@ -539,6 +663,7 @@ export function renderGoalMd(card, { customer, project, roles, now = new Date() 
   );
   if (card.model) lines.push(`preferred_model: ${card.model}`);
   if (card.role) lines.push(`preferred_role: ${card.role}`);
+  if ((card.depends_on || []).length) lines.push(`builds_on: ${card.depends_on.join(", ")} (done cards on this board; their merged work is the starting point)`);
   if ((r.extra_gates || []).length) lines.push(`extra_gates: ${r.extra_gates.join(", ")}`);
   if ((r.tool_denylist || []).length) lines.push(`tool_denylist: ${r.tool_denylist.join(", ")}`);
   if (customer?.conventions) lines.push("", "## Customer conventions", customer.conventions);
@@ -586,12 +711,15 @@ const HELP = `usage: node _workspace.mjs <command> ...
   customer list
   project add <cust> <id> --path P [--name N] [--platform linux|windows] [--base-branch B]
   project list [<cust>]
+  project brief <cust> <proj>                         customer limits, role policy and every card, for planning
   roles get <cust> <proj>
   roles set <cust> <proj> --json '{"model_cap":"sonnet"}'
   card add <cust> <proj> --title T [--goal G] [--criteria C] [--role R] [--model M] [--priority 1-5]
            [--column backlog|ready|blocked] [--merge-policy none|auto_on_signoff] [--allow-deploy true]
            [--stop-after X] [--base-branch B] [--labels a,b] [--telemetry summaries|narrated|verbose] [--note N]
-  card move <cust> <proj> <card-id> <column> [--note N] [--by user|chat]
+  card update <cust> <proj> <card-id> --json '{"role":"worker","priority":2,"depends_on":["C-3"]}' [--note N] [--by B]
+           planning fields only, and only in backlog, ready or blocked; "role": null unassigns
+  card move <cust> <proj> <card-id> <column> [--note N] [--by user|chat|product-owner|project-manager]
   card reopen <cust> <proj> <card-id> --note N
   card get <cust> <proj> <card-id>
   card list <cust> <proj> [--column C]
@@ -634,12 +762,17 @@ function cardInput(flags) {
     return j;
   }
   return {
-    title: flags.title, goal: flags.goal, criteria: flags.criteria, role: flags.role, model: flags.model,
+    title: flags.title, goal: flags.goal, criteria: flags.criteria, role: flags.role, model: flags.model, depends_on: flags.depends_on,
     priority: flags.priority, column: flags.column, merge_policy: flags.merge_policy, allow_deploy: flags.allow_deploy,
     stop_after: flags.stop_after, base_branch: flags.base_branch, labels: flags.labels, telemetry: flags.telemetry,
     note: flags.note, recurring: flags.recurring, ends_when_met: flags.ends_when_met, cron: flags.cron,
     kind: flags.kind, repository: flags.repository, events: flags.events,
   };
+}
+
+// The CLI never acts as the dispatcher: that author bypasses the column rules.
+function cliAuthor(by) {
+  return AUTHORS.includes(by) && by !== "dispatcher" ? by : "user";
 }
 
 export function cli(argv, out = (o) => process.stdout.write((typeof o === "string" ? o : JSON.stringify(o, null, 2)) + "\n")) {
@@ -652,12 +785,14 @@ export function cli(argv, out = (o) => process.stdout.write((typeof o === "strin
     case "customer add": need(1); return out(addCustomer(pos[0], { name: flags.name, timezone: flags.timezone, allowedHours: flags.allowed_hours, days: flags.days, weekTokens: flags.week_tokens, conventions: flags.conventions }));
     case "customer list": return out(loadWorkspace().customers);
     case "project add": need(2); return out(addProject(pos[0], pos[1], { path: flags.path, name: flags.name, platform: flags.platform, baseBranch: flags.base_branch }));
+    case "project brief": need(2); return out(projectBrief(pos[0], pos[1]));
     case "project list": return out(loadWorkspace().projects.filter((p) => !pos[0] || p.customer === pos[0]));
     case "roles get": need(2); return out(readRoles(pos[0], pos[1]));
     case "roles set": need(2); return out(setRoles(pos[0], pos[1], JSON.parse(flags.json || "{}")));
-    case "card add": need(2); return out(addCard(pos[0], pos[1], cardInput(flags), { by: flags.by || "user" }));
-    case "card move": need(4); return out(moveCard(pos[0], pos[1], pos[2], pos[3], { by: flags.by === "chat" ? "chat" : "user", note: flags.note }));
-    case "card reopen": need(3); return out(moveCard(pos[0], pos[1], pos[2], "ready", { by: flags.by === "chat" ? "chat" : "user", note: flags.note }));
+    case "card add": need(2); return out(addCard(pos[0], pos[1], cardInput(flags), { by: cliAuthor(flags.by) }));
+    case "card update": need(3); return out(updateCard(pos[0], pos[1], pos[2], JSON.parse(flags.json || "{}"), { by: cliAuthor(flags.by), note: flags.note }));
+    case "card move": need(4); return out(moveCard(pos[0], pos[1], pos[2], pos[3], { by: cliAuthor(flags.by), note: flags.note }));
+    case "card reopen": need(3); return out(moveCard(pos[0], pos[1], pos[2], "ready", { by: cliAuthor(flags.by), note: flags.note }));
     case "card get": need(3); return out(getCard(pos[0], pos[1], pos[2]) || {});
     case "card list": need(2); return out(readBoard(pos[0], pos[1]).cards.filter((c) => !flags.column || c.column === flags.column));
     case "card goal": {

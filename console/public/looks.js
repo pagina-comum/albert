@@ -22,7 +22,7 @@
   };
   // Agents the roster may not list (it only carries loop-*), classed like the world does.
   const CLASS_OF = {
-    'loop-planner': 'planner',
+    'loop-planner': 'planner', 'loop-product-owner': 'planner', 'loop-project-manager': 'planner',
     'loop-verifier-dev': 'critic', 'loop-qa': 'critic', 'loop-skeptic-research': 'critic',
     'code-reviewer': 'critic', 'security-reviewer': 'critic', 'performance-reviewer': 'critic',
     'loop-cleanup': 'maintainer', 'loop-scribe': 'maintainer', 'doc-writer': 'maintainer', 'codebase-locator': 'maintainer',

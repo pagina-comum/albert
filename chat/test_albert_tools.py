@@ -122,5 +122,79 @@ class BoardTools(unittest.TestCase):
         self.assertTrue(res.get("is_error"))
 
 
+@unittest.skipIf(albert_tools is None, "claude_agent_sdk not installed")
+class ProductTeam(unittest.TestCase):
+    """The product owner writes backlog, the project manager assigns, orders and releases."""
+
+    @classmethod
+    def setUpClass(cls):
+        (TMP / "projects" / "app").mkdir(parents=True, exist_ok=True)
+        state = albert_tools.SessionState(chat_session_id="team")
+        cls.po = {t.name: t.handler for t in albert_tools.make_albert_tools(state, "product-owner")}
+        cls.pm = {t.name: t.handler for t in albert_tools.make_albert_tools(state, "project-manager")}
+
+    def call(self, who, tool_name, **args):
+        return asyncio.run(who[tool_name](args))
+
+    def text(self, res):
+        return res["content"][0]["text"]
+
+    def test_1_pm_sets_up_customer_and_project(self):
+        res = self.call(self.pm, "create_customer", id="globex", name="Globex", timezone="Europe/Lisbon", allowed_hours="08:00-20:00", days="1-5", week_tokens=5000000)
+        self.assertNotIn("is_error", res, self.text(res))
+        res = self.call(self.pm, "create_project", customer="globex", id="app", path="app", name="Globex app", allowed_roles=["worker", "designer"], model_cap="sonnet")
+        self.assertNotIn("is_error", res, self.text(res))
+        self.assertEqual(ws("roles", "get", "globex", "app")["allowed_roles"], ["worker", "designer"])
+        brief = json.loads(self.text(self.call(self.pm, "get_board", customer="globex", project="app")))
+        self.assertEqual(brief["roles"]["model_cap"], "sonnet")
+        self.assertEqual(brief["customer"]["timezone"], "Europe/Lisbon")
+
+    def test_2_project_folder_must_stay_under_projects_root(self):
+        for bad in ("../..", "/etc", "//host/share", "missing-folder"):
+            res = self.call(self.pm, "create_project", customer="globex", id="evil", path=bad)
+            self.assertTrue(res.get("is_error"), bad)
+        res = self.call(self.pm, "create_customer", id="Bad Id", name="x")
+        self.assertTrue(res.get("is_error"))
+
+    def test_3_po_adds_backlog_without_assignments(self):
+        res = self.call(self.po, "add_backlog", customer="globex", project="app", cards=[
+            {"title": "Orders API", "goal": "Expose orders", "success_criteria": "- GET /orders returns 200", "priority": 1, "labels": ["api"], "role": "devops", "column": "ready"},
+            {"title": "Orders page", "goal": "List orders", "priority": 2, "labels": ["ui"]},
+            {"title": "Export CSV", "goal": "Download orders as CSV", "priority": 3},
+        ])
+        self.assertNotIn("is_error", res, self.text(res))
+        cards = ws("card", "list", "globex", "app")
+        self.assertEqual([c["column"] for c in cards], ["backlog"] * 3)
+        # the PO cannot assign or release, whatever the model puts in a card object
+        self.assertTrue(all(c["role"] is None for c in cards))
+        self.assertTrue(all(c["history"][0]["by"] == "product-owner" for c in cards))
+
+    def test_4_pm_assigns_orders_and_releases(self):
+        res = self.call(self.pm, "update_card", customer="globex", project="app", card_id="C-1", role="worker", model="sonnet")
+        self.assertNotIn("is_error", res, self.text(res))
+        res = self.call(self.pm, "update_card", customer="globex", project="app", card_id="C-2", role="designer", depends_on=["C-1"], note="needs the API")
+        self.assertNotIn("is_error", res, self.text(res))
+        card = ws("card", "get", "globex", "app", "C-2")
+        self.assertEqual((card["role"], card["depends_on"]), ("designer", ["C-1"]))
+        self.assertEqual(card["history"][-1]["by"], "project-manager")
+        self.assertIn("assigned to designer", card["history"][-1]["note"])
+        # a role the project does not allow, a model above the cap's vocabulary, a loop
+        self.assertTrue(self.call(self.pm, "update_card", customer="globex", project="app", card_id="C-3", role="devops").get("is_error"))
+        self.assertTrue(self.call(self.pm, "update_card", customer="globex", project="app", card_id="C-3", model="gpt").get("is_error"))
+        self.assertTrue(self.call(self.pm, "update_card", customer="globex", project="app", card_id="C-1", depends_on=["C-2"]).get("is_error"))
+        res = self.call(self.pm, "move_card", customer="globex", project="app", card_id="C-2", to="ready", note="")
+        self.assertNotIn("is_error", res, self.text(res))
+        brief = json.loads(self.text(self.call(self.pm, "get_board", customer="globex", project="app")))
+        c2 = next(c for c in brief["cards"] if c["id"] == "C-2")
+        self.assertEqual((c2["column"], c2["waiting_on"]), ("ready", ["C-1"]))
+        self.assertEqual(ws("card", "get", "globex", "app", "C-2")["history"][-1]["by"], "project-manager")
+
+    def test_5_toolsets_keep_voices_apart(self):
+        self.assertEqual(set(albert_tools.TOOLSETS["product-owner"]), {"get_board", "add_backlog"})
+        self.assertNotIn("move_card", albert_tools.TOOLSETS["product-owner"])
+        self.assertNotIn("add_backlog", albert_tools.TOOLSETS["project-manager"])
+        self.assertNotIn("create_project", albert_tools.TOOLSETS["concierge"])
+
+
 if __name__ == "__main__":
     unittest.main()

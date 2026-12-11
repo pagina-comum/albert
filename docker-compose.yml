@@ -33,11 +33,14 @@ services:
     environment:
       ALBERT_CONSOLE_POLL_MS: "2000"
       ALBERT_CONSOLE_ALLOWED_HOSTS: ${ALBERT_CONSOLE_ALLOWED_HOSTS:-}
+      ALBERT_PROJECTS_DIR: /projects
     volumes:
       - albert-store:/data/agent-runs:ro
       # Writable only for board edits made in the console (cards into backlog/ready/blocked).
       - albert-workspace:/data/workspace
       - albert-transcripts:/data/transcripts:ro
+      # Read-only: the console lists these folders when you add a project, nothing more.
+      - ${ALBERT_PROJECTS_HOST_DIR:?set ALBERT_PROJECTS_HOST_DIR in .env}:/projects:ro
     depends_on:
       - runner
 
@@ -96,6 +99,8 @@ services:
       # Read-write: the chat queues inbox messages and adds cards. It never edits run state.
       - albert-store:/data/agent-runs
       - albert-workspace:/data/workspace
+      # Read-only: the project manager checks a project's folder exists before registering it.
+      - ${ALBERT_PROJECTS_HOST_DIR:?set ALBERT_PROJECTS_HOST_DIR in .env}:/projects:ro
     depends_on:
       - runner
 

@@ -28,6 +28,8 @@ const CLASS_COLORS := {
 const PRODUCERS := ["loop-worker", "loop-designer", "loop-data-scientist", "loop-researcher", "loop-devops", "refactor-worker"]
 const CRITICS := ["loop-verifier-dev", "loop-qa", "loop-skeptic-research", "code-reviewer", "security-reviewer", "performance-reviewer"]
 const MAINTAINERS := ["loop-cleanup", "loop-scribe", "doc-writer", "codebase-locator"]
+## The product team plans in the chat; their desks sit by YOU because they talk to you.
+const PRODUCT := ["loop-product-owner", "loop-project-manager"]
 const STRUCTURAL := ["wake", "chunk.run"]
 ## Your seat: chat messages travel from here to the core, replies and PRs come back here.
 const YOU := Vector2(180, 650)
@@ -48,6 +50,9 @@ var runs: Array = []
 var focus_run: String = ""
 var progress: Dictionary = {} # run id -> progress dict
 var board_counts: Dictionary = {}
+var _board_seen: Dictionary = {} # "customer/project" -> newest history ts already shown
+## Planning older than the world itself is history, not news: never replay it on open.
+var _board_since: String = Time.get_datetime_string_from_system(true)
 var dispatcher: Dictionary = {}
 var ticker: Array = []
 var _guest_slots: int = 0
@@ -342,7 +347,10 @@ func _home_for(agent_name: String, cls: String) -> Vector2:
 		return CORE
 	if agent_name == "loop-planner":
 		return Vector2(330, 250)
-	var i := PRODUCERS.find(agent_name)
+	var i := PRODUCT.find(agent_name)
+	if i >= 0:
+		return Vector2(195 + i * 160, 480)
+	i = PRODUCERS.find(agent_name)
 	if i >= 0:
 		return Vector2(510 + i * 135, 220)
 	i = CRITICS.find(agent_name)
@@ -354,13 +362,13 @@ func _home_for(agent_name: String, cls: String) -> Vector2:
 	# Unknown agents (another team's reviewers, a new role) get a guest desk instead of vanishing.
 	var slot := _guest_slots
 	_guest_slots += 1
-	return Vector2(200 + (slot % 2) * 150, 460 + slot / 2 * 110)
+	return Vector2(1300 + (slot % 2) * 160, 760 + slot / 2 * 110)
 
 
 func _class_of(agent_name: String, fallback: String) -> String:
 	if agent_name == "albert":
 		return "orchestrator"
-	if agent_name == "loop-planner":
+	if agent_name == "loop-planner" or PRODUCT.has(agent_name):
 		return "planner"
 	if PRODUCERS.has(agent_name):
 		return "producer"
@@ -489,6 +497,8 @@ func _on_event(kind: String, data: Variant) -> void:
 				_load_runs()
 		"board":
 			_load_workspace()
+			if data is Dictionary:
+				_board_activity(String(data.get("customer", "")), String(data.get("project", "")))
 		"workspace":
 			# a background may have changed: refresh the runs (they carry it) and the floor
 			_load_workspace()
@@ -609,6 +619,57 @@ func _walk_target_for(actor: String, ev: Dictionary) -> Variant:
 	return null
 
 
+## The product team works on boards, not in runs: show their planning as it lands. The
+## Product Owner says what it added; the Project Manager says who got what and sends a packet
+## to that agent's desk. Only changes made after the world opened are shown, so opening it
+## never replays old history.
+func _board_activity(cust: String, proj: String) -> void:
+	if cust == "" or proj == "":
+		return
+	var b: Variant = await api.get_json("/api/customers/%s/projects/%s/board" % [cust.uri_encode(), proj.uri_encode()])
+	if not (b is Dictionary) or not (b.get("board") is Dictionary):
+		return
+	var key := cust + "/" + proj
+	var newest := String(_board_seen.get(key, _board_since))
+	var fresh: Array = []
+	var top := newest
+	for c in b["board"].get("cards", []):
+		if not (c is Dictionary):
+			continue
+		for h in c.get("history", []):
+			if not (h is Dictionary):
+				continue
+			var ts := String(h.get("ts", ""))
+			if ts > top:
+				top = ts
+			if ts > newest and PRODUCT.has("loop-" + String(h.get("by", ""))):
+				fresh.append({"ts": ts, "h": h, "card": c})
+	_board_seen[key] = top
+	fresh.sort_custom(func(a: Dictionary, z: Dictionary) -> bool: return String(a["ts"]) < String(z["ts"]))
+	var said := {} # bot -> [latest line, how many changes]
+	for f in fresh:
+		var h: Dictionary = f["h"]
+		var c: Dictionary = f["card"]
+		var who := _agent("loop-" + String(h.get("by", "")))
+		var id := String(c.get("id", ""))
+		var text := ""
+		if h.get("from") == null:
+			text = "%s added: %s" % [id, String(c.get("title", ""))]
+		elif h.get("from") == h.get("to"):
+			text = "%s: %s" % [id, String(h.get("note", ""))]
+		else:
+			text = "%s to %s" % [id, String(h.get("to", "")).to_upper().replace("_", " ")]
+		said[who] = [text, int(said[who][1]) + 1 if said.has(who) else 1]
+		var role := String(c.get("role", "")) if c.get("role") != null else ""
+		if role != "" and (text.contains("assigned to") or String(h.get("to", "")) == "ready"):
+			var target := _agent("loop-" + role)
+			_packet(who.home, target.home, CLASS_COLORS["planner"])
+	for w in said:
+		var n := int(said[w][1])
+		(w as AgentBot).say(String(said[w][0]) + ("  (+%d more)" % (n - 1) if n > 1 else ""))
+		(w as AgentBot).stamp("PLAN", CLASS_COLORS["planner"])
+
+
 func _packet(from: Vector2, to: Vector2, col: Color) -> void:
 	var p: Packet = PacketScript.new()
 	add_child(p)
@@ -665,11 +726,13 @@ func _draw() -> void:
 		draw_string(font, Vector2(60, 74), "Every agent is a body, eyes, something to wear and a color. Click an agent in the world to restyle it.", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, WorldPalette.dim())
 		return
 	_zone(font, Rect2(250, 140, 160, 190), "PLANNING", CLASS_COLORS["planner"])
+	if agents.has("loop-product-owner") or agents.has("loop-project-manager"):
+		_zone(font, Rect2(110, 375, 330, 190), "PRODUCT TEAM", CLASS_COLORS["planner"])
 	_zone(font, Rect2(430, 140, 820, 190), "PRODUCERS", CLASS_COLORS["producer"])
 	_zone(font, Rect2(1215, 110, 330, 545), "CRITICS", CLASS_COLORS["critic"])
 	_zone(font, Rect2(600, 660, 600, 150), "MAINTENANCE", CLASS_COLORS["maintainer"])
 	if _guest_slots > 0:
-		_zone(font, Rect2(110, 380, 330, 120 + (_guest_slots - 1) / 2 * 110), "GUESTS", CLASS_COLORS["guest"])
+		_zone(font, Rect2(1215, 680, 330, 160 + (_guest_slots - 1) / 2 * 110), "GUESTS", CLASS_COLORS["guest"])
 	_draw_you(font)
 	# links from the core to every busy agent
 	for a in agents.values():

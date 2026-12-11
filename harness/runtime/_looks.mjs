@@ -49,6 +49,8 @@ export const CATALOG = Object.freeze({
 // glance before anyone customizes anything.
 export const DEFAULT_LOOKS = Object.freeze({
   "loop-planner": { body: "slim", eyes: "visor", accessory: "glasses", color: "class" },
+  "loop-product-owner": { body: "round", eyes: "happy", accessory: "crown", color: "rose" },
+  "loop-project-manager": { body: "classic", eyes: "wide", accessory: "headset", color: "sky" },
   "loop-worker": { body: "classic", eyes: "dots", accessory: "cap", color: "class" },
   "loop-designer": { body: "round", eyes: "happy", accessory: "beret", color: "class" },
   "loop-data-scientist": { body: "boxy", eyes: "wide", accessory: "glasses", color: "class" },

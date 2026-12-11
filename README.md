@@ -73,6 +73,20 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
   The floor sits behind the project's board and under the office in the world.
 - **Board avatars.** Cards and the project's team strip wear each role's look.
 
+### New in 2.2
+
+- **A product team in the chat.** Tell the **Product Owner** what you want and it writes a
+  prioritized backlog with acceptance criteria. The **Project Manager** assigns each card to
+  an agent role and model, orders the cards with dependencies, and starts them when you say
+  go. Use the Product team profile or `@po`, `@pm` and `@team`. See
+  [docs/workspace.md](docs/workspace.md).
+- **Set up customers and projects in the console.** + CUSTOMER and + PROJECT forms on the
+  board, or ask the Project Manager in chat.
+- **Plan cards by hand.** Click a card to set its role, model, priority and what it runs
+  after; the dispatcher never starts a card before its dependencies are done.
+- **The product team in the world.** Their desks sit by YOU, and their planning shows as
+  speech bubbles and packets to the agents they assign.
+
 ---
 
 ## See it
@@ -111,6 +125,11 @@ Widgetworks, a garden for Globex):
 
 | ![Board on a project image floor](previews/kanban-image-floor.png) | ![Board on a garden floor, light theme](previews/kanban-garden-floor.png) |
 |---|---|
+
+**Planning**: the Product Owner's backlog after the Project Manager assigned it. Each card
+shows its agent, its model, what it runs after (gold while it waits) and the PM's note.
+
+![Board planned by the product team: cards assigned to worker, designer and researcher, with dependencies](previews/kanban-planned.png)
 
 **Looks**: restyle any agent and set customer and project floors.
 
@@ -258,6 +277,7 @@ setting.
 |---|---|---|
 | Orchestrator | `A.L.B.E.R.T.` | Decomposes the goal, assigns model tiers, routes results |
 | Planner | `loop-planner` | Writes and re-writes the dependency-ordered task list |
+| Product team | `loop-product-owner`, `loop-project-manager` | Chat personas: the PO writes the backlog, the PM assigns roles, orders the cards and starts the work |
 | Producers | `loop-worker`, `loop-data-scientist`, `loop-designer`, `loop-researcher`, `loop-devops` | Do the actual work, one task at a time, in a fresh context |
 | Critics | `loop-verifier-dev`, `loop-qa`, `loop-skeptic-research` | Independently verify, QA, and try to refute |
 | Maintainers | `loop-cleanup`, `loop-scribe` | Keep the tree merge-ready; own the human-readable report |

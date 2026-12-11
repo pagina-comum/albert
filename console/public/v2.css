@@ -352,3 +352,47 @@
 /* narrow columns: let the run link and its status stack instead of squeezing the id to one letter */
 .board-card-foot { flex-wrap: wrap; }
 .board-card-foot .board-run { flex: 1 1 100%; min-width: 0; }
+
+/* ---------------- setup, planning and the product team (2.2) ---------------- */
+.board-setup-btn {
+  font: inherit; font-size: var(--fs-xs); letter-spacing: var(--track); cursor: pointer;
+  padding: var(--s1) var(--s2); margin: var(--s2) 0; width: 100%;
+  color: var(--cyan-hi); background: var(--cyan-10); border: 1px dashed var(--cyan-45); border-radius: var(--radius);
+}
+.board-cust-head .board-add { margin-left: auto; }
+.board-setup { margin: var(--s2) 0 var(--s3); padding: var(--s2); border: 1px solid var(--cyan-16); border-radius: var(--radius); }
+.board-field { display: flex; flex-direction: column; gap: 2px; }
+.board-field-label { font-size: var(--fs-xs); color: var(--dim); letter-spacing: var(--track); }
+.board-roles-pick, .board-plan-deps { display: flex; flex-wrap: wrap; gap: var(--s1) var(--s3); }
+.board-plan-deps { flex-direction: column; max-height: 140px; overflow-y: auto; }
+.board-role-opt { display: inline-flex; gap: var(--s1); align-items: center; font-size: var(--fs-xs); cursor: pointer; }
+.board-plan-dep-title { color: var(--dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 14em; }
+.board-card.editable { cursor: pointer; }
+.board-card.editable:hover { border-color: var(--cyan-45); }
+.board-plan {
+  display: flex; flex-direction: column; gap: var(--s1); margin-top: var(--s2); padding-top: var(--s2);
+  border-top: 1px dashed var(--cyan-25); cursor: default;
+}
+.board-plan select { font: inherit; font-size: var(--fs-xs); color: var(--text); background: var(--bg-page); border: 1px solid var(--cyan-25); border-radius: var(--radius); }
+.board-plan .board-form-row:last-child { grid-template-columns: 1fr 1fr; }
+.board-plan-cancel {
+  font: inherit; font-size: var(--fs-xs); letter-spacing: var(--track); cursor: pointer; padding: var(--s1);
+  color: var(--dim); background: transparent; border: 1px solid var(--cyan-16); border-radius: var(--radius);
+}
+.board-card-avatar.unassigned { width: 26px; height: 26px; align-items: center; justify-content: center; border: 1px dashed var(--cyan-25); border-radius: 50%; }
+.board-card-noone { font-size: var(--fs-xs); color: var(--dim); }
+.board-deps { display: flex; flex-wrap: wrap; gap: var(--s1); align-items: center; margin: 2px 0; }
+.board-dep { font-size: var(--fs-xs); padding: 0 4px; border-radius: var(--radius); border: 1px solid var(--cyan-25); }
+.board-dep.waiting { color: var(--gold); border-color: currentColor; }
+.board-dep.met { color: var(--green); border-color: currentColor; }
+.board-note-by {
+  font-style: normal; font-size: 9px; letter-spacing: var(--track); padding: 0 3px; margin-right: 2px;
+  border: 1px solid var(--cyan-25); border-radius: var(--radius); color: var(--cyan);
+}
+.board-chip-plan { color: var(--cyan); border-style: dashed; cursor: help; }
+.board-start-hint { margin: var(--s2) 0; }
+/* the planning editor lives inside a narrow card: one control per row */
+.board-plan .board-form-row { grid-template-columns: 1fr; }
+.board-plan .board-form-row:last-child { grid-template-columns: 1fr 1fr; }
+.board-plan-deps .board-role-opt { align-items: baseline; }
+.board-plan-deps .num { white-space: nowrap; }

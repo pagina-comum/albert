@@ -9,6 +9,51 @@ The model borrows from open.bot (bots with job descriptions and separate grants,
 goals with success criteria, a "needs you" task list), from Paperclip (an execution lock per
 issue) and from Hermes (heartbeat reclaim of dead workers).
 
+## Quick start: from nothing to an assigned backlog
+
+Three ways to set up a customer and a project. They write the same files, so mix them freely.
+
+1. **Console (BOARD tab).** Click **+ CUSTOMER**: id, name, time zone, allowed hours, days and
+   a weekly token budget. Then click **+** next to the customer: pick the project's folder
+   from your projects folder, give it an id, a base branch, the agents it may use, and a
+   model cap. Needs `--allow-board-writes` (on in Docker) and, for projects, the projects
+   folder visible to the console (`ALBERT_PROJECTS_DIR`; Docker mounts it read-only).
+2. **Chat.** Write to the Project Manager: "@pm set up a customer Acme, Lisbon time, weekdays
+   8 to 8, 20M tokens a week, with a project shop in the shop folder, workers and designers
+   only". It echoes the details back and creates them once you confirm.
+3. **CLI.** `node _workspace.mjs customer add ...` and `project add ...`, below. The only
+   option for a project folder outside the projects folder.
+
+Then fill the board. Pick the **Product team** profile in Albert Chat (or start a message
+with `@team`) and say what you want:
+
+> We need a checkout: shoppers save a cart, pay by card on one page, and get an email.
+> Also compare two fraud-check providers. Start the work.
+
+- The **Product Owner** (`loop-product-owner`) reads the board, writes 3 to 8 small cards
+  with goals, acceptance criteria and priorities, and puts them in BACKLOG. It never assigns
+  or starts anything.
+- The **Project Manager** (`loop-project-manager`) sees the PO's reply, gives each card a
+  role from the project's `allowed_roles` and a model tier within `model_cap`, and sets
+  dependencies (the API before the page that calls it). Because you said "start", it moves
+  the cards to READY. Without that word, it stops and asks.
+- The **dispatcher** launches READY cards one at a time per the project's WIP limit, inside
+  the customer's allowed hours, lowest priority number first, and never before a card's
+  dependencies are DONE. Each card becomes an `/albert` run with the card's role as the
+  planner's `preferred_role`.
+
+![Adding a project: folder, id, base branch, the agents it may use and a model cap](../previews/setup-project.png)
+
+![The board after the product team planned it: assigned cards, dependencies, the PM's notes](../previews/kanban-planned.png)
+
+`@po` or `@pm` addresses one of them alone in any profile, and `@albert` the concierge. You
+can do the PM's part by hand too: click a card in BACKLOG, READY or BLOCKED to set its role,
+model, priority and what it runs after. In the World view the two sit in the PRODUCT TEAM
+corner; their changes show as speech bubbles, and every assignment sends a packet to that
+agent's desk.
+
+![The product team in the world: the PO's backlog and the PM's assignments as speech bubbles](../previews/world-product-team.png)
+
 ## Layout
 
 ```
@@ -62,6 +107,22 @@ open.bot, a role grants nothing by itself; these fields do:
 | `telemetry` | `summaries` (default), `narrated` (agents emit short thought lines for the console and the World view), `verbose` (adds tool events). |
 | `wip.in_progress` | How many of this project's cards may run at once. |
 | `budget` | Per-run caps written into goal.md: iterations, tokens, wall hours. |
+
+## Planning a card
+
+```bash
+node _workspace.mjs card update acme shop C-2 --json '{"role":"designer","model":"sonnet","priority":2,"depends_on":["C-1"]}' --note "needs the API" --by project-manager
+node _workspace.mjs project brief acme shop      # limits, role policy and every card, in one read
+```
+
+Only planning fields change after a card exists: `title`, `goal`, `success_criteria`,
+`role`, `model`, `priority`, `labels` and `depends_on`. Merge and deploy policy are set when
+the card is created and are never a planner's to loosen. Planning is allowed while the card
+is in BACKLOG, READY or BLOCKED; once a run owns it, the goal.md it was launched with is the
+contract. A role outside the project's `allowed_roles` is refused, and so is a dependency
+that names a missing card or would make a loop. Every change lands in the card's history
+with who made it (`user`, `console`, `chat`, `product-owner`, `project-manager`), and the
+board shows the latest one on the card.
 
 ## The board
 

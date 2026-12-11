@@ -3,7 +3,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -16,11 +16,12 @@ let proc;
 
 before(async () => {
   execFileSync(process.execPath, [join(repo, "tools/make-demo-data.mjs"), out], { stdio: "pipe" });
+  mkdirSync(join(out, "code", "shop"), { recursive: true });
   proc = spawn(process.execPath, [
     join(repo, "console/server.mjs"), "--port", String(port), "--store", join(out, "agent-runs"),
     "--projects", join(out, "projects"), "--workspace", join(out, "workspace"),
     "--agents", join(repo, "harness/agents"), "--world", join(out, "no-world"), "--allow-board-writes",
-  ], { stdio: "pipe" });
+  ], { stdio: "pipe", env: { ...process.env, ALBERT_PROJECTS_DIR: join(out, "code") } });
   for (let i = 0; i < 50; i++) {
     try {
       await fetch(base + "/api/config");
@@ -152,4 +153,81 @@ test("floors: runs carry their project's floor, images are served safely", async
   assert.equal(ws2.projects.find((p) => p.id === "site").effective_background.preset, "night", "falls back to globex's night");
   const badImg = await fetch(base + "/api/customers/acme/background", { method: "POST", headers: { "X-Albert-Board": "1" }, body: JSON.stringify({ image: "../../etc/passwd.png" }) });
   assert.equal(badImg.status, 400);
+});
+
+const postJson = async (p, body, headers = { "X-Albert-Board": "1" }) => {
+  const r = await fetch(base + p, { method: "POST", headers, body: JSON.stringify(body) });
+  return { status: r.status, body: await r.json().catch(() => null) };
+};
+
+test("setup: customers and projects from the console, folders under the projects root only", async () => {
+  assert.equal((await postJson("/api/customers", { id: "initech", name: "Initech" }, {})).status, 403);
+  assert.equal((await postJson("/api/customers", { id: "Bad Id" })).status, 400);
+  assert.equal((await postJson("/api/customers", { id: "initech", name: "Initech", timezone: "Mars/Olympus" })).status, 400);
+  const c = await postJson("/api/customers", { id: "initech", name: "Initech", timezone: "Europe/Lisbon", allowed_hours: "08:00-20:00", days: "1-5", week_tokens: 1000000 });
+  assert.equal(c.status, 201);
+  assert.equal(c.body.customer.allowed_hours.start, "08:00");
+  assert.equal((await postJson("/api/customers", { id: "initech" })).status, 409);
+  const folders = await get("/api/project-folders");
+  assert.deepEqual(folders.body.folders, ["shop"]);
+  for (const bad of ["../agent-runs", "/etc", "missing"]) {
+    assert.equal((await postJson("/api/customers/initech/projects", { id: "evil", path: bad })).status, 400, bad);
+  }
+  assert.equal((await postJson("/api/customers/initech/projects", { id: "shop", path: "shop", allowed_roles: ["wizard"] })).status, 400);
+  const p = await postJson("/api/customers/initech/projects", { id: "shop", path: "shop", name: "Shop", allowed_roles: ["worker", "designer"], model_cap: "sonnet" });
+  assert.equal(p.status, 201, JSON.stringify(p.body));
+  assert.equal(p.body.project.path, "shop");
+  assert.deepEqual(p.body.roles.allowed_roles, ["worker", "designer"]);
+  const ws = await get("/api/workspace");
+  assert.ok(ws.body.projects.some((x) => x.customer === "initech" && x.id === "shop"));
+});
+
+test("planning a card from the console: assign, depend, and the board says what waits", async () => {
+  const url = "/api/customers/initech/projects/shop";
+  const a = (await postJson(url + "/cards", { title: "API" })).body.card;
+  const b = (await postJson(url + "/cards", { title: "Page" })).body.card;
+  const r = await postJson(`${url}/cards/${b.id}`, { role: "designer", priority: 1, depends_on: [a.id], merge_policy: "auto_on_signoff" });
+  assert.equal(r.status, 200, JSON.stringify(r.body));
+  assert.equal(r.body.card.role, "designer");
+  assert.equal(r.body.card.policy.merge_policy, "none", "policy is not a planning field");
+  assert.equal(r.body.card.history.at(-1).by, "console");
+  assert.equal((await postJson(`${url}/cards/${a.id}`, { role: "devops" })).status, 400);
+  assert.equal((await postJson(`${url}/cards/${a.id}`, { depends_on: [b.id] })).status, 400);
+  const board = await get(url + "/board");
+  assert.deepEqual(board.body.board.cards.find((c) => c.id === b.id).waiting_on, [a.id]);
+});
+
+test("the product team is on the roster as planners", async () => {
+  const roster = await get("/api/roster");
+  const names = (roster.body.agents || roster.body).map((x) => x.name);
+  assert.ok(names.includes("loop-product-owner") && names.includes("loop-project-manager"));
+  const looks = await get("/api/looks");
+  assert.equal(looks.body.looks["loop-product-owner"].accessory, "crown");
+});
+
+test("board changes made outside the console still stream after new projects appear", async () => {
+  // Regression: Node's recursive fs.watch on Linux went quiet for existing project folders
+  // once a new customer or project folder was created; the workspace poll covers it.
+  const ctrl = new AbortController();
+  const res = await fetch(base + "/events", { signal: ctrl.signal });
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let text = "";
+  const done = (async () => {
+    const until = Date.now() + 8000;
+    while (Date.now() < until) {
+      const { value, done: end } = await reader.read();
+      if (end) break;
+      text += dec.decode(value);
+      if (/event: board\ndata: \{"customer":"acme","project":"store"\}/.test(text)) return true;
+    }
+    return false;
+  })();
+  await new Promise((r) => setTimeout(r, 300));
+  execFileSync(process.execPath, [join(repo, "harness/runtime/_workspace.mjs"), "card", "add", "acme", "store", "--title", "from the CLI"], {
+    env: { ...process.env, ALBERT_WORKSPACE_ROOT: join(out, "workspace") }, stdio: "pipe",
+  });
+  const seen = await done;
+  ctrl.abort();
+  assert.ok(seen, "a board event for acme/store arrived");
 });
