@@ -1,0 +1,97 @@
+// Pure-function tests: limits parsing, cron, workspace rules and goal rendering.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { sandbox } from "./_helpers.mjs";
+
+const L = await import("../harness/runtime/_limits.mjs");
+const C = await import("../harness/runtime/_cron.mjs");
+const W = await import("../harness/runtime/_workspace.mjs");
+
+const at = (s) => new Date(s);
+
+test("parseReset: clock times, rollover, zones, relative and epoch", () => {
+  assert.equal(L.parseReset("resets 7pm (UTC)", at("2026-12-11T15:00:00Z")).toISOString(), "2026-12-11T19:00:00.000Z");
+  assert.equal(L.parseReset("resets 2pm (UTC)", at("2026-12-11T15:00:00Z")).toISOString(), "2026-12-12T14:00:00.000Z");
+  assert.equal(L.parseReset("resets 3:50pm (Asia/Tokyo)", at("2026-12-11T01:00:00Z")).toISOString(), "2026-12-11T06:50:00.000Z");
+  assert.equal(L.parseReset("try again in 2h 15m", at("2026-12-11T15:00:00Z")).toISOString(), "2026-12-11T17:15:00.000Z");
+  assert.equal(L.parseReset("Claude AI usage limit reached|1765465200", at("2026-12-11T00:00:00Z")).getTime(), 1765465200000);
+  assert.equal(L.parseReset("resets 5", at("2026-12-11T15:00:00Z")), null);
+});
+
+test("detectLimit: specific phrases only, successful long output is never a limit", () => {
+  assert.ok(L.detectLimit("You've hit your limit · resets 7pm"));
+  assert.ok(L.detectLimit("Claude usage limit reached."));
+  assert.equal(L.detectLimit("Implement rate limiting middleware for the API"), null);
+  assert.equal(L.detectLimit("usage limit reached", { exitOk: true, outputBytes: 10000 }), null);
+});
+
+test("detectFromStreamEvent covers the stream-json shapes", () => {
+  const r = L.detectFromStreamEvent({ type: "rate_limit_event", rate_limit_info: { status: "rejected", resetsAt: 1765465200, rateLimitType: "five_hour" } });
+  assert.ok(r);
+  assert.equal(r.resets_at, new Date(1765465200000).toISOString());
+  assert.equal(L.detectFromStreamEvent({ type: "rate_limit_event", rate_limit_info: { status: "allowed" } }), null);
+  assert.equal(L.detectFromStreamEvent({ type: "assistant", message: { content: [{ type: "text", text: "rate limiting is done" }] } }), null);
+});
+
+test("wakeAt adds jitter after the reset and falls back when unknown", () => {
+  const now = Date.parse("2026-12-11T15:00:00Z");
+  const w = Date.parse(L.wakeAt("2026-12-11T19:00:00Z", { now }));
+  assert.ok(w > Date.parse("2026-12-11T19:00:00Z") && w <= Date.parse("2026-12-11T19:01:31Z"));
+  const f = Date.parse(L.wakeAt(null, { now }));
+  assert.ok(f >= now + 30 * 60000);
+});
+
+test("cron: next run, weekday ranges, CRON_TZ, refusal of names", () => {
+  const fri = Date.parse("2026-12-11T12:00:00Z");
+  assert.equal(new Date(C.nextRun("*/15 * * * *", fri)).toISOString(), "2026-12-11T12:15:00.000Z");
+  assert.equal(new Date(C.nextRun("30 7 * * 1-5", fri)).toISOString(), "2026-12-14T07:30:00.000Z");
+  assert.equal(new Date(C.nextRun("CRON_TZ=America/New_York 0 9 * * *", fri)).toISOString(), "2026-12-11T14:00:00.000Z");
+  assert.throws(() => C.parseCron("0 9 * * MON"));
+  assert.equal(C.minIntervalMinutes("*/15 * * * *", fri), 15);
+});
+
+test("workspace: card rules, people cannot move into dispatcher columns, reopen needs a note", () => {
+  const sb = sandbox();
+  try {
+    W.addCustomer("c1", {});
+    W.addProject("c1", "p1", { path: "p1" });
+    const card = W.addCard("c1", "p1", { title: "x", column: "ready" });
+    assert.throws(() => W.moveCard("c1", "p1", card.id, "in_progress"), /only the dispatcher/);
+    W.moveCard("c1", "p1", card.id, "done", { by: "dispatcher" });
+    assert.throws(() => W.moveCard("c1", "p1", card.id, "ready"), /needs a note/);
+    const reopened = W.moveCard("c1", "p1", card.id, "ready", { note: "the empty page still crashes" });
+    assert.match(reopened.goal, /empty page still crashes/);
+    assert.throws(() => W.addCard("c1", "p1", { title: "y", recurring: true, ends_when_met: true }));
+    assert.throws(() => W.addCard("c1", "p1", { title: "z", role: "loop-worker" }));
+    assert.throws(() => W.addProject("c1", "../evil", { path: "x" }));
+  } finally {
+    sb.restore();
+  }
+});
+
+test("workspace: schedule floor and cap", () => {
+  const sb = sandbox();
+  try {
+    W.addCustomer("c1", {});
+    W.addProject("c1", "p1", { path: "p1" });
+    assert.throws(() => W.addSchedule("c1", "p1", { cron: "*/15 * * * *", title: "too often" }), /60/);
+    const s = W.addSchedule("c1", "p1", { cron: "0 3 * * *", title: "nightly" });
+    assert.equal(s.enabled, true);
+    assert.ok(Date.parse(s.next_run_at) > Date.now());
+  } finally {
+    sb.restore();
+  }
+});
+
+test("goal.md: scheduled and event runs never merge or deploy unless relaxed", () => {
+  const card = { id: "S-1@x", title: "t", goal: "g", policy: { merge_policy: "auto_on_signoff", allow_deploy: true }, initiator: "schedule" };
+  const project = { id: "p1", customer: "c1" };
+  const strict = W.renderGoalMd(card, { customer: { id: "c1" }, project, roles: W.DEFAULT_ROLES });
+  assert.match(strict, /merge_policy: none/);
+  assert.match(strict, /allow_deploy: false/);
+  assert.match(strict, /initiator: schedule/);
+  const relaxed = W.renderGoalMd(card, { customer: { id: "c1" }, project, roles: { ...W.DEFAULT_ROLES, relax_for_schedule: true } });
+  assert.match(relaxed, /merge_policy: auto_on_signoff/);
+  const human = W.renderGoalMd({ ...card, initiator: "human" }, { customer: { id: "c1" }, project, roles: W.DEFAULT_ROLES });
+  assert.match(human, /allow_deploy: true/);
+});

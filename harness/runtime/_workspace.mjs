@@ -1,0 +1,602 @@
+#!/usr/bin/env node
+// _workspace.mjs - customers, projects, roles, Kanban boards, schedules and triggers.
+// The ONLY module that writes the workspace. Zero dependencies; library and CLI.
+//
+// Model (borrowed from open.bot's Organization -> Bot -> Routine/Goal, Paperclip's
+// company -> project -> issue with execution locks, and Hermes's dispatcher board):
+//
+//   <workspace>/workspace.json                       customers[], projects[]
+//   <workspace>/customers/<cust>/customer.json       name, timezone, allowed_hours, week_token_budget
+//   <workspace>/customers/<cust>/projects/<proj>/
+//       roles.json      which producers may run, model cap, extra gates, budgets, wip, telemetry
+//       board.json      columns, wip, cards[]
+//       schedules.json  recurring card templates (cron) and event triggers
+//
+// Column rules: people and the chat move cards among backlog, ready and blocked, and may
+// reopen a done card into ready with a note. Only the dispatcher moves a card into
+// in_progress, review, needs_you or done, so the board can never claim work that no run did.
+//
+// ALBERT_WORKSPACE_ROOT overrides the root (tests, Docker). CLI: `node _workspace.mjs help`.
+
+import { createHash, randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { isAbsolute, join } from "node:path";
+import { pathToFileURL } from "node:url";
+import { parseCron, minIntervalMinutes, nextRun } from "./_cron.mjs";
+import { childDir, isDir, isSafeSegment, readJsonOr, updateJson, workspaceRoot, writeJsonAtomic } from "./_store.mjs";
+
+export const COLUMNS = ["backlog", "ready", "in_progress", "review", "needs_you", "done", "blocked"];
+export const HUMAN_COLUMNS = new Set(["backlog", "ready", "blocked"]);
+export const ROLES = ["worker", "designer", "data-scientist", "researcher", "devops"];
+export const TIERS = ["haiku", "sonnet", "opus"];
+export const MERGE_POLICIES = ["none", "auto_on_signoff"];
+export const TELEMETRY = ["summaries", "narrated", "verbose"];
+export const INITIATORS = ["human", "schedule", "event"];
+
+export const DEFAULT_ROLES = {
+  allowed_roles: ROLES.slice(),
+  model_cap: "opus",
+  extra_gates: [],
+  tool_denylist: [],
+  relax_for_schedule: false,
+  telemetry: "summaries",
+  wip: { in_progress: 1 },
+  budget: { max_iterations_per_run: 30, max_tokens_per_run: 3000000, week_tokens: null, wall_hours_per_run: 24 },
+};
+
+export const DEFAULT_SCHEDULES = {
+  min_interval_minutes: 60,
+  max_enabled: 10,
+  auto_pause_after_failures: 3,
+  schedules: [],
+  triggers: [],
+};
+
+// --- paths -------------------------------------------------------------------------------
+
+export function root() {
+  return workspaceRoot();
+}
+function wsFile() {
+  return join(root(), "workspace.json");
+}
+export function customerDir(cust) {
+  return childDir(join(root(), "customers"), cust, "customer id");
+}
+export function projectDir(cust, proj) {
+  return childDir(join(customerDir(cust), "projects"), proj, "project id");
+}
+const file = (cust, proj, name) => join(projectDir(cust, proj), name);
+
+export function projectsRoot() {
+  return process.env.ALBERT_PROJECTS_DIR || "/projects";
+}
+
+/** The project's code directory on this machine (absolute path stored, or relative to projectsRoot). */
+export function projectPath(p) {
+  if (!p || typeof p.path !== "string" || !p.path) return null;
+  return isAbsolute(p.path) || /^[A-Za-z]:[\\/]/.test(p.path) ? p.path : join(projectsRoot(), p.path);
+}
+
+// --- reads ---------------------------------------------------------------------------------
+
+export function loadWorkspace() {
+  const ws = readJsonOr(wsFile(), null);
+  return {
+    version: 1,
+    customers: Array.isArray(ws?.customers) ? ws.customers : [],
+    projects: Array.isArray(ws?.projects) ? ws.projects : [],
+  };
+}
+
+export function getCustomer(cust) {
+  return readJsonOr(join(customerDir(cust), "customer.json"), null);
+}
+
+export function getProject(cust, proj) {
+  return loadWorkspace().projects.find((p) => p.customer === cust && p.id === proj) || null;
+}
+
+export function readRoles(cust, proj) {
+  const r = readJsonOr(file(cust, proj, "roles.json"), {});
+  return {
+    ...DEFAULT_ROLES,
+    ...r,
+    wip: { ...DEFAULT_ROLES.wip, ...(r.wip || {}) },
+    budget: { ...DEFAULT_ROLES.budget, ...(r.budget || {}) },
+  };
+}
+
+export function readBoard(cust, proj) {
+  const b = readJsonOr(file(cust, proj, "board.json"), null);
+  return normalizeBoard(b);
+}
+
+function normalizeBoard(b) {
+  return {
+    columns: COLUMNS.slice(),
+    wip: { in_progress: 1, ...(b?.wip || {}) },
+    next_seq: Number(b?.next_seq) > 0 ? Number(b.next_seq) : 1,
+    cards: Array.isArray(b?.cards) ? b.cards : [],
+  };
+}
+
+export function readSchedules(cust, proj) {
+  const s = readJsonOr(file(cust, proj, "schedules.json"), {});
+  return {
+    ...DEFAULT_SCHEDULES,
+    ...s,
+    schedules: Array.isArray(s.schedules) ? s.schedules : [],
+    triggers: Array.isArray(s.triggers) ? s.triggers : [],
+  };
+}
+
+// --- writes -------------------------------------------------------------------------------
+
+export function updateBoard(cust, proj, fn) {
+  return updateJson(file(cust, proj, "board.json"), null, (b) => {
+    const board = normalizeBoard(b);
+    const out = fn(board);
+    return out === undefined ? board : out;
+  });
+}
+
+export function updateSchedules(cust, proj, fn) {
+  return updateJson(file(cust, proj, "schedules.json"), {}, (s) => {
+    const cur = { ...DEFAULT_SCHEDULES, ...s, schedules: s.schedules || [], triggers: s.triggers || [] };
+    const out = fn(cur);
+    return out === undefined ? cur : out;
+  });
+}
+
+function slug(s) {
+  return String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40);
+}
+
+function parseHours(spec) {
+  if (!spec) return null;
+  const m = String(spec).match(/^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$/);
+  if (!m) throw new Error(`allowed hours must look like 07:00-23:00, got ${spec}`);
+  return { start: `${m[1].padStart(2, "0")}:${m[2]}`, end: `${m[3].padStart(2, "0")}:${m[4]}` };
+}
+
+function parseDays(spec) {
+  if (!spec) return [0, 1, 2, 3, 4, 5, 6];
+  const out = new Set();
+  for (const part of String(spec).split(",")) {
+    const [a, b] = part.split("-").map(Number);
+    for (let d = a; d <= (b ?? a); d++) if (d >= 0 && d <= 6) out.add(d);
+  }
+  return [...out].sort();
+}
+
+export function addCustomer(id, { name, timezone, allowedHours, days, weekTokens, conventions } = {}) {
+  if (!isSafeSegment(id)) throw new Error(`invalid customer id: ${id}`);
+  mkdirSync(join(customerDir(id), "projects"), { recursive: true });
+  const customer = {
+    id,
+    name: name || id,
+    timezone: timezone || process.env.TZ || Intl.DateTimeFormat().resolvedOptions().timeZone,
+    allowed_hours: allowedHours ? { ...parseHours(allowedHours), days: parseDays(days) } : null,
+    week_token_budget: weekTokens ? Number(weekTokens) : null,
+    conventions: conventions || "",
+    created: new Date().toISOString(),
+  };
+  writeJsonAtomic(join(customerDir(id), "customer.json"), customer);
+  updateJson(wsFile(), {}, (ws) => {
+    const customers = (ws.customers || []).filter((c) => c.id !== id);
+    customers.push({ id, name: customer.name });
+    return { version: 1, customers, projects: ws.projects || [] };
+  });
+  return customer;
+}
+
+export function addProject(cust, id, { path, name, platform, baseBranch } = {}) {
+  if (!getCustomer(cust)) throw new Error(`no such customer: ${cust}`);
+  if (!isSafeSegment(id)) throw new Error(`invalid project id: ${id}`);
+  if (!path) throw new Error("project needs --path (absolute, or relative to the projects folder)");
+  const dir = projectDir(cust, id);
+  mkdirSync(dir, { recursive: true });
+  const project = {
+    id,
+    customer: cust,
+    name: name || id,
+    path,
+    platform: platform || (process.platform === "win32" ? "windows" : "linux"),
+    base_branch: baseBranch || null,
+    created: new Date().toISOString(),
+  };
+  updateJson(wsFile(), {}, (ws) => {
+    const projects = (ws.projects || []).filter((p) => !(p.customer === cust && p.id === id));
+    projects.push(project);
+    return { version: 1, customers: ws.customers || [], projects };
+  });
+  updateJson(join(dir, "roles.json"), {}, (r) => (Object.keys(r).length ? r : { ...DEFAULT_ROLES }));
+  updateJson(join(dir, "board.json"), null, (b) => normalizeBoard(b));
+  updateJson(join(dir, "schedules.json"), {}, (s) => (Object.keys(s).length ? s : { ...DEFAULT_SCHEDULES }));
+  return project;
+}
+
+export function setRoles(cust, proj, patch) {
+  const roles = readRoles(cust, proj);
+  const next = { ...roles, ...patch };
+  if (patch.wip) next.wip = { ...roles.wip, ...patch.wip };
+  if (patch.budget) next.budget = { ...roles.budget, ...patch.budget };
+  for (const r of next.allowed_roles) if (!ROLES.includes(r)) throw new Error(`unknown role ${r}; allowed: ${ROLES.join(", ")}`);
+  if (!TIERS.includes(next.model_cap)) throw new Error(`model_cap must be one of ${TIERS.join(", ")}`);
+  if (!TELEMETRY.includes(next.telemetry)) throw new Error(`telemetry must be one of ${TELEMETRY.join(", ")}`);
+  writeJsonAtomic(file(cust, proj, "roles.json"), next);
+  return next;
+}
+
+function historyEntry(from, to, by, note) {
+  const h = { ts: new Date().toISOString(), from, to, by };
+  if (note) h.note = note;
+  return h;
+}
+
+/** Validate and normalize card fields shared by cards, schedule templates and trigger templates. */
+export function cardFields(input = {}) {
+  const policy = {
+    merge_policy: input.merge_policy || input.policy?.merge_policy || "none",
+    allow_deploy: input.allow_deploy === true || input.allow_deploy === "true" || input.policy?.allow_deploy === true,
+    stop_after: input.stop_after || input.policy?.stop_after || "none",
+  };
+  if (input.base_branch || input.policy?.base_branch) policy.base_branch = input.base_branch || input.policy.base_branch;
+  if (!MERGE_POLICIES.includes(policy.merge_policy)) throw new Error(`merge_policy must be one of ${MERGE_POLICIES.join(", ")}`);
+  const role = input.role || null;
+  if (role && !ROLES.includes(role)) throw new Error(`role must be one of ${ROLES.join(", ")} (bare noun, not the agent name)`);
+  const model = input.model || null;
+  if (model && !TIERS.includes(model)) throw new Error(`model must be one of ${TIERS.join(", ")}`);
+  const telemetry = input.telemetry || null;
+  if (telemetry && !TELEMETRY.includes(telemetry)) throw new Error(`telemetry must be one of ${TELEMETRY.join(", ")}`);
+  const title = String(input.title || "").trim();
+  if (!title) throw new Error("a card needs a title");
+  const recurring = input.recurring === true || input.recurring === "true";
+  const endsWhenMet = input.ends_when_met === undefined ? !recurring : input.ends_when_met === true || input.ends_when_met === "true";
+  // open.bot refuses a goal that both repeats and ends when met; so do we.
+  if (recurring && endsWhenMet) throw new Error("a card cannot be both recurring and ends_when_met");
+  const priority = Math.min(5, Math.max(1, Number(input.priority) || 3));
+  return {
+    title,
+    goal: String(input.goal || title),
+    success_criteria: String(input.success_criteria || input.criteria || ""),
+    role,
+    model,
+    priority,
+    telemetry,
+    policy,
+    recurring,
+    ends_when_met: endsWhenMet,
+    labels: Array.isArray(input.labels) ? input.labels : String(input.labels || "").split(",").map((s) => s.trim()).filter(Boolean),
+  };
+}
+
+export function addCard(cust, proj, input = {}, { by = "user" } = {}) {
+  if (!getProject(cust, proj)) throw new Error(`no such project: ${cust}/${proj}`);
+  const fields = cardFields(input);
+  const column = input.column || "backlog";
+  if (!HUMAN_COLUMNS.has(column) && by !== "dispatcher") throw new Error(`a new card starts in backlog, ready or blocked, not ${column}`);
+  const initiator = input.initiator || "human";
+  if (!INITIATORS.includes(initiator)) throw new Error(`initiator must be one of ${INITIATORS.join(", ")}`);
+  let card;
+  updateBoard(cust, proj, (board) => {
+    const id = input.id || `C-${board.next_seq}`;
+    if (!/^[A-Za-z0-9._@:-]+$/.test(id)) throw new Error(`invalid card id ${id}`);
+    if (board.cards.some((c) => c.id === id)) {
+      card = board.cards.find((c) => c.id === id);
+      return board; // idempotent: a recurring firing materialized twice is one card
+    }
+    if (!input.id) board.next_seq += 1;
+    const now = new Date().toISOString();
+    card = {
+      id,
+      ...fields,
+      column,
+      initiator,
+      schedule_id: input.schedule_id || null,
+      trigger_id: input.trigger_id || null,
+      parent_card: input.parent_card || null,
+      ask: null,
+      notes: input.note ? [{ ts: now, by, text: String(input.note) }] : [],
+      run_ids: [],
+      active_run_id: null,
+      attempts: 0,
+      created: now,
+      updated: now,
+      history: [historyEntry(null, column, by, input.note)],
+    };
+    board.cards.push(card);
+    return board;
+  });
+  return card;
+}
+
+export function getCard(cust, proj, id) {
+  return readBoard(cust, proj).cards.find((c) => c.id === id) || null;
+}
+
+/** Move a card. People and chat: backlog/ready/blocked only, plus reopening done -> ready. */
+export function moveCard(cust, proj, id, to, { by = "user", note, ask, patch } = {}) {
+  if (!COLUMNS.includes(to)) throw new Error(`unknown column ${to}; columns: ${COLUMNS.join(", ")}`);
+  let moved;
+  updateBoard(cust, proj, (board) => {
+    const card = board.cards.find((c) => c.id === id);
+    if (!card) throw new Error(`no such card ${id}`);
+    const from = card.column;
+    if (by !== "dispatcher") {
+      const reopen = from === "done" && to === "ready";
+      if (!reopen && (!HUMAN_COLUMNS.has(to) || !HUMAN_COLUMNS.has(from))) {
+        throw new Error(`only the dispatcher moves cards into or out of ${HUMAN_COLUMNS.has(to) ? from : to}; you may move among backlog, ready and blocked, or reopen a done card`);
+      }
+      if (reopen && !note) throw new Error("reopening a done card needs a note saying what is not done yet");
+    }
+    const now = new Date().toISOString();
+    if (from !== to) card.history.push(historyEntry(from, to, by, note));
+    if (note) card.notes.push({ ts: now, by, text: String(note) });
+    card.column = to;
+    card.ask = ask !== undefined ? ask : to === "needs_you" ? card.ask : null;
+    if (patch) Object.assign(card, patch);
+    // A reopened card runs again with the note as the thing still missing (open.bot keep-open).
+    if (from === "done" && to === "ready" && by !== "dispatcher") {
+      card.goal = `${card.goal}\n\nReopened ${now.slice(0, 10)}: ${note}`;
+      card.active_run_id = null;
+    }
+    card.updated = now;
+    moved = card;
+    return board;
+  });
+  return moved;
+}
+
+// --- schedules and triggers -------------------------------------------------------------
+
+export function addSchedule(cust, proj, input) {
+  const cron = String(input.cron || "").trim();
+  parseCron(cron);
+  const template = cardFields({ ...input, recurring: input.recurring ?? false });
+  let created;
+  updateSchedules(cust, proj, (s) => {
+    const gap = minIntervalMinutes(cron);
+    if (gap < s.min_interval_minutes) throw new Error(`schedule fires every ${gap} minutes; this project's floor is ${s.min_interval_minutes}`);
+    const enabled = s.schedules.filter((x) => x.enabled).length;
+    if (enabled >= s.max_enabled) throw new Error(`this project already has ${enabled} enabled schedules (max ${s.max_enabled})`);
+    const id = `S-${s.schedules.length + 1}`;
+    created = {
+      id, cron, enabled: true, card_template: template,
+      next_run_at: new Date(nextRun(cron)).toISOString(), last_fired_at: null,
+      consecutive_failures: 0, paused_reason: null, created: new Date().toISOString(),
+    };
+    s.schedules.push(created);
+    return s;
+  });
+  return created;
+}
+
+export function setScheduleEnabled(cust, proj, id, enabled, reason = null) {
+  let out;
+  updateSchedules(cust, proj, (s) => {
+    const sch = s.schedules.find((x) => x.id === id);
+    if (!sch) throw new Error(`no such schedule ${id}`);
+    sch.enabled = enabled;
+    sch.paused_reason = enabled ? null : reason;
+    if (enabled) {
+      sch.consecutive_failures = 0;
+      sch.next_run_at = new Date(nextRun(sch.cron)).toISOString();
+    }
+    out = sch;
+    return s;
+  });
+  return out;
+}
+
+export function hashSecret(secret) {
+  return createHash("sha256").update(String(secret)).digest("hex");
+}
+
+export function addTrigger(cust, proj, input) {
+  const kind = input.kind || "webhook";
+  if (!["webhook", "github"].includes(kind)) throw new Error("trigger kind must be webhook or github");
+  const template = cardFields(input);
+  const secret = kind === "webhook" ? randomBytes(32).toString("base64url") : null;
+  let created;
+  updateSchedules(cust, proj, (s) => {
+    const id = `T-${s.triggers.length + 1}`;
+    created = {
+      id, kind, enabled: true, card_template: template,
+      repository: input.repository || null,
+      events: String(input.events || (kind === "github" ? "pull_request.opened" : "")).split(",").map((x) => x.trim()).filter(Boolean),
+      secret_sha256: secret ? hashSecret(secret) : null,
+      last_seen: null, created: new Date().toISOString(),
+    };
+    if (kind === "github" && !/^[\w.-]+\/[\w.-]+$/.test(created.repository || "")) throw new Error("a github trigger needs --repository owner/name");
+    s.triggers.push(created);
+    return s;
+  });
+  return { ...created, secret };
+}
+
+// --- goal.md rendering ---------------------------------------------------------------------
+
+/**
+ * Render a card into the goal.md the /albert skill reads. Policy precedence: project roles,
+ * then the card, then the initiator rule: a run nobody typed (schedule or event) never merges
+ * or deploys unless the project explicitly relaxes that (open.bot's `initiator` in policy).
+ */
+export function renderGoalMd(card, { customer, project, roles, now = new Date() }) {
+  const r = roles || DEFAULT_ROLES;
+  const policy = { ...card.policy };
+  const unattended = card.initiator && card.initiator !== "human";
+  if (unattended && !r.relax_for_schedule) {
+    policy.merge_policy = "none";
+    policy.allow_deploy = false;
+  }
+  const wallHours = Number(r.budget?.wall_hours_per_run) || 24;
+  const telemetry = card.telemetry || r.telemetry || "summaries";
+  const baseBranch = policy.base_branch || project?.base_branch || null;
+  const lines = [
+    `# Goal: ${card.title}`,
+    "",
+    card.goal,
+    "",
+    "## Acceptance criteria",
+    card.success_criteria || "- The goal above is met and every task's verify passes.",
+    "",
+    "## Policy",
+    "profile: dev",
+    `allow_deploy: ${policy.allow_deploy ? "true" : "false"}`,
+    `merge_policy: ${policy.merge_policy}`,
+    `stop_after: ${policy.stop_after || "none"}`,
+  ];
+  if (baseBranch) lines.push(`base_branch: ${baseBranch}`);
+  lines.push(
+    `telemetry: ${telemetry}`,
+    `initiator: ${card.initiator || "human"}`,
+    "",
+    "## Budget",
+    `max_iterations: ${r.budget?.max_iterations_per_run ?? 30}`,
+    `max_tokens: ${r.budget?.max_tokens_per_run ?? 3000000}`,
+    `wall_deadline: ${new Date(now.getTime() + wallHours * 3600000).toISOString()}`,
+    "",
+    "## Roles",
+    `allowed_roles: ${(r.allowed_roles || ROLES).join(", ")}`,
+    `model_cap: ${r.model_cap || "opus"}`,
+  );
+  if (card.model) lines.push(`preferred_model: ${card.model}`);
+  if (card.role) lines.push(`preferred_role: ${card.role}`);
+  if ((r.extra_gates || []).length) lines.push(`extra_gates: ${r.extra_gates.join(", ")}`);
+  if ((r.tool_denylist || []).length) lines.push(`tool_denylist: ${r.tool_denylist.join(", ")}`);
+  if (customer?.conventions) lines.push("", "## Customer conventions", customer.conventions);
+  lines.push(
+    "",
+    "## Card",
+    `customer: ${customer?.id || project?.customer || ""}`,
+    `project: ${project?.id || ""}`,
+    `card: ${card.id}`,
+    "",
+  );
+  return lines.join("\n");
+}
+
+export function newRunId(project, card, now = new Date()) {
+  const date = now.toISOString().slice(0, 10);
+  const stamp = now.toISOString().slice(11, 19).replace(/:/g, "");
+  return `${slug(project.id)}-${slug(card.id)}-${date}-${stamp}`.replace(/--+/g, "-");
+}
+
+// --- demo --------------------------------------------------------------------------------
+
+export function initDemo() {
+  addCustomer("acme", { name: "Acme Retail", allowedHours: "07:00-23:00", days: "1-5", weekTokens: 20000000, conventions: "Branch off develop. Conventional commits. No new runtime dependencies without a note." });
+  addProject("acme", "store", { path: "acme-store", name: "acme-store", baseBranch: "develop" });
+  setRoles("acme", "store", { allowed_roles: ["worker", "designer", "devops"], model_cap: "sonnet", extra_gates: ["security-reviewer"], telemetry: "narrated" });
+  addCard("acme", "store", { title: "Add pagination to the orders API", goal: "Paginate GET /orders with cursor and limit, default 50.", criteria: "- cursor and limit are honoured\n- tests cover the last page and an empty page", role: "worker", model: "sonnet", priority: 2, column: "ready", labels: "api" });
+  addCard("acme", "store", { title: "Empty state for the order history page", goal: "Show a friendly empty state with a link to the catalogue.", role: "designer", priority: 3, column: "backlog", labels: "ui" });
+  addCard("acme", "store", { title: "Rotate the staging database password", goal: "Rotate and update the secret store.", role: "devops", priority: 4, column: "blocked", note: "Needs a human: allow_deploy is off for this project" });
+  addSchedule("acme", "store", { cron: "30 7 * * 1-5", title: "Nightly regression sweep", goal: "Pull develop, run the full test suite, open a PR for lint autofixes, file regressions as backlog cards.", role: "worker", model: "haiku", recurring: true, ends_when_met: false });
+  addCustomer("globex", { name: "Globex", weekTokens: 8000000 });
+  addProject("globex", "site", { path: "globex-site", name: "globex-site" });
+  addCard("globex", "site", { title: "Fix the hero layout at 390px", goal: "The hero CTA overflows at narrow widths.", role: "designer", priority: 1, column: "ready", labels: "ui,mobile" });
+  return loadWorkspace();
+}
+
+// --- CLI ---------------------------------------------------------------------------------
+
+const HELP = `usage: node _workspace.mjs <command> ...
+  customer add <id> [--name N] [--timezone TZ] [--allowed-hours 07:00-23:00] [--days 1-5] [--week-tokens N] [--conventions TEXT]
+  customer list
+  project add <cust> <id> --path P [--name N] [--platform linux|windows] [--base-branch B]
+  project list [<cust>]
+  roles get <cust> <proj>
+  roles set <cust> <proj> --json '{"model_cap":"sonnet"}'
+  card add <cust> <proj> --title T [--goal G] [--criteria C] [--role R] [--model M] [--priority 1-5]
+           [--column backlog|ready|blocked] [--merge-policy none|auto_on_signoff] [--allow-deploy true]
+           [--stop-after X] [--base-branch B] [--labels a,b] [--telemetry summaries|narrated|verbose] [--note N]
+  card move <cust> <proj> <card-id> <column> [--note N] [--by user|chat]
+  card reopen <cust> <proj> <card-id> --note N
+  card get <cust> <proj> <card-id>
+  card list <cust> <proj> [--column C]
+  card goal <cust> <proj> <card-id>                 print the goal.md this card would run with
+  schedule add <cust> <proj> --cron "30 7 * * 1-5" --title T [card fields]
+  schedule pause|resume <cust> <proj> <schedule-id>
+  schedule list <cust> <proj>
+  trigger add <cust> <proj> --kind webhook|github [--repository o/r] [--events pull_request.opened] --title T [card fields]
+  board <cust> <proj>
+  init-demo`;
+
+function parseArgs(argv) {
+  const pos = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const key = a.slice(2).replace(/-/g, "_");
+      const next = argv[i + 1];
+      if (next === undefined || next.startsWith("--")) flags[key] = "true";
+      else flags[key] = argv[++i];
+    } else pos.push(a);
+  }
+  return { pos, flags };
+}
+
+function cardInput(flags) {
+  return {
+    title: flags.title, goal: flags.goal, criteria: flags.criteria, role: flags.role, model: flags.model,
+    priority: flags.priority, column: flags.column, merge_policy: flags.merge_policy, allow_deploy: flags.allow_deploy,
+    stop_after: flags.stop_after, base_branch: flags.base_branch, labels: flags.labels, telemetry: flags.telemetry,
+    note: flags.note, recurring: flags.recurring, ends_when_met: flags.ends_when_met, cron: flags.cron,
+    kind: flags.kind, repository: flags.repository, events: flags.events,
+  };
+}
+
+export function cli(argv, out = (o) => process.stdout.write((typeof o === "string" ? o : JSON.stringify(o, null, 2)) + "\n")) {
+  const [noun, verb, ...rest] = argv;
+  const { pos, flags } = parseArgs(rest);
+  const need = (n) => {
+    if (pos.length < n) throw new Error(HELP);
+  };
+  switch (`${noun} ${verb || ""}`.trim()) {
+    case "customer add": need(1); return out(addCustomer(pos[0], { name: flags.name, timezone: flags.timezone, allowedHours: flags.allowed_hours, days: flags.days, weekTokens: flags.week_tokens, conventions: flags.conventions }));
+    case "customer list": return out(loadWorkspace().customers);
+    case "project add": need(2); return out(addProject(pos[0], pos[1], { path: flags.path, name: flags.name, platform: flags.platform, baseBranch: flags.base_branch }));
+    case "project list": return out(loadWorkspace().projects.filter((p) => !pos[0] || p.customer === pos[0]));
+    case "roles get": need(2); return out(readRoles(pos[0], pos[1]));
+    case "roles set": need(2); return out(setRoles(pos[0], pos[1], JSON.parse(flags.json || "{}")));
+    case "card add": need(2); return out(addCard(pos[0], pos[1], cardInput(flags), { by: flags.by || "user" }));
+    case "card move": need(4); return out(moveCard(pos[0], pos[1], pos[2], pos[3], { by: flags.by === "chat" ? "chat" : "user", note: flags.note }));
+    case "card reopen": need(3); return out(moveCard(pos[0], pos[1], pos[2], "ready", { by: flags.by === "chat" ? "chat" : "user", note: flags.note }));
+    case "card get": need(3); return out(getCard(pos[0], pos[1], pos[2]) || {});
+    case "card list": need(2); return out(readBoard(pos[0], pos[1]).cards.filter((c) => !flags.column || c.column === flags.column));
+    case "card goal": {
+      need(3);
+      const card = getCard(pos[0], pos[1], pos[2]);
+      if (!card) throw new Error(`no such card ${pos[2]}`);
+      return out(renderGoalMd(card, { customer: getCustomer(pos[0]), project: getProject(pos[0], pos[1]), roles: readRoles(pos[0], pos[1]) }));
+    }
+    case "schedule add": need(2); return out(addSchedule(pos[0], pos[1], cardInput(flags)));
+    case "schedule pause": need(3); return out(setScheduleEnabled(pos[0], pos[1], pos[2], false, flags.reason || "paused by user"));
+    case "schedule resume": need(3); return out(setScheduleEnabled(pos[0], pos[1], pos[2], true));
+    case "schedule list": need(2); return out(readSchedules(pos[0], pos[1]));
+    case "trigger add": need(2); return out(addTrigger(pos[0], pos[1], cardInput(flags)));
+    case "board": {
+      const [c, p] = [verb, pos[0]];
+      if (!c || !p) throw new Error(HELP);
+      return out(readBoard(c, p));
+    }
+    case "init-demo": return out(initDemo());
+    default:
+      throw new Error(HELP);
+  }
+}
+
+if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
+  try {
+    cli(process.argv.slice(2));
+    process.exit(0);
+  } catch (e) {
+    process.stderr.write(e.message + "\n");
+    process.exit(1);
+  }
+}
+
+export { isDir };
