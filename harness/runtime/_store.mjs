@@ -19,18 +19,25 @@ import {
   unlinkSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { basename, dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import os from "node:os";
 import { randomBytes } from "node:crypto";
 
-/** Store root: ALBERT_STORE_ROOT wins (tests, Docker), else ~/.claude/agent-runs. */
+// Installed, these modules live IN the store folder (<claude-dir>/agent-runs), so that folder is
+// the store even when the installer was given a non-default Claude dir. Run from the repo
+// (tests, the console's dev mode), they fall back to ~/.claude.
+const HERE = dirname(fileURLToPath(import.meta.url));
+const INSTALLED_STORE = basename(HERE) === "agent-runs" ? HERE : null;
+
+/** Store root: ALBERT_STORE_ROOT wins (tests, Docker), else the installed folder, else ~/.claude/agent-runs. */
 export function storeRoot() {
-  return process.env.ALBERT_STORE_ROOT || join(os.homedir(), ".claude", "agent-runs");
+  return process.env.ALBERT_STORE_ROOT || INSTALLED_STORE || join(os.homedir(), ".claude", "agent-runs");
 }
 
-/** Workspace root (customers, projects, boards): ALBERT_WORKSPACE_ROOT, else ~/.claude/albert-workspace. */
+/** Workspace root (customers, projects, boards): ALBERT_WORKSPACE_ROOT, else <claude-dir>/albert-workspace. */
 export function workspaceRoot() {
-  return process.env.ALBERT_WORKSPACE_ROOT || join(os.homedir(), ".claude", "albert-workspace");
+  return process.env.ALBERT_WORKSPACE_ROOT || join(INSTALLED_STORE ? dirname(INSTALLED_STORE) : join(os.homedir(), ".claude"), "albert-workspace");
 }
 
 export function stripBom(s) {

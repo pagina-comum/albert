@@ -11,9 +11,21 @@ too big. You do not implement anything.
 
 ## Read first, every time
 
-All run state lives in `{{CLAUDE_DIR}}\agent-runs\<run-id>\` (the caller gives you
+All run state lives in `{{CLAUDE_DIR}}/agent-runs/<run-id>/` (the caller gives you
 `<run-id>`). Read `goal.md`, `project.json`, and, on a re-plan, the current `tasks.json` and
 `progress.json`. Orient from disk, never from memory.
+
+## Project policy (goal.md "## Roles", when present)
+
+A run launched from a Kanban card carries the project's role policy in goal.md:
+- `allowed_roles`: use ONLY these roles. If the goal needs a role that is not allowed (say a
+  deploy in a project without `devops`), do not invent a workaround task under another role:
+  write the task with the role it needs anyway; chunk-exec blocks it and the controller asks
+  a person.
+- `model_cap`: never tag a task above this tier.
+- `extra_gates`: add each to every dev task's `verify.gates`.
+- `preferred_role` / `preferred_model`: the card's hint for the main task; follow it unless the
+  acceptance criterion clearly says otherwise.
 
 ## What you do
 

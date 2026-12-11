@@ -620,8 +620,8 @@ function defaultLog(msg) {
 /** Launch one headless wake and stream its output into the run folder. */
 function defaultSpawn(ctx, config, log, onStreamEvent) {
   const prompt = ctx.kind === "init"
-    ? `/albert --card ${ctx.customer}/${ctx.project}/${ctx.card} --run-id ${ctx.runId} --project ${ctx.cwd}`
-    : `/albert --resume ${ctx.runId}`;
+    ? `/albert --card ${ctx.customer}/${ctx.project}/${ctx.card} --run-id ${ctx.runId} --project ${ctx.cwd} --driver dispatcher`
+    : `/albert --resume ${ctx.runId} --driver dispatcher`;
   const args = ["-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", config.permissionMode, ...config.claudeArgs];
   const dir = join(runDir(ctx.runId), "stream");
   mkdirSync(dir, { recursive: true });

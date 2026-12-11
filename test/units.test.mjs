@@ -95,3 +95,16 @@ test("goal.md: scheduled and event runs never merge or deploy unless relaxed", (
   const human = W.renderGoalMd({ ...card, initiator: "human" }, { customer: { id: "c1" }, project, roles: W.DEFAULT_ROLES });
   assert.match(human, /allow_deploy: true/);
 });
+
+test("install-hooks adds idempotently and removes only its own entries", async () => {
+  const H = await import("../tools/install-hooks.mjs");
+  const mine = { type: "command", command: "echo mine" };
+  let s = { model: "x", hooks: { PostToolUse: [{ matcher: "Bash", hooks: [mine] }] } };
+  s = H.addHooks(s, "C:\\Users\\a\\.claude\\agent-runs\\_hook.mjs");
+  s = H.addHooks(s, "/home/a/.claude/agent-runs/_hook.mjs");
+  assert.equal(s.hooks.PostToolUse.length, 2);
+  assert.equal(s.hooks.StopFailure[0].matcher, "rate_limit");
+  assert.ok(s.hooks.SubagentStart[0].hooks[0].async);
+  s = H.removeHooks(s);
+  assert.deepEqual(s, { model: "x", hooks: { PostToolUse: [{ matcher: "Bash", hooks: [mine] }] } });
+});

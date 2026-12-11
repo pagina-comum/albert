@@ -45,17 +45,17 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 
 ## See it
 
-**Fleet** — every agent as a card, grouped by role, with its model tier, live status, and
+**Fleet**: every agent as a card, grouped by role, with its model tier, live status, and
 heartbeat.
 
 ![Fleet view](assets/fleet.png)
 
-**Comms** — a live feed of who dispatched what to whom (`A.L.B.E.R.T. -> loop-worker`,
+**Comms**: a live feed of who dispatched what to whom (`A.L.B.E.R.T. -> loop-worker`,
 `loop-verifier-dev -> A.L.B.E.R.T.`), streamed over Server-Sent Events.
 
 ![Comms view](assets/comms.png)
 
-**Sessions** — the full history of every run across every project: goal, status,
+**Sessions**: the full history of every run across every project: goal, status,
 iterations, tokens, PRs merged, with drill-in to each run's task list and logs.
 
 ![Sessions view](assets/sessions.png)
@@ -174,12 +174,12 @@ codebase search) so a fresh clone works out of the box.
 Runs are configured through the goal itself and a small set of policy knobs the harness
 reads from each run's `goal.md`:
 
-- `merge_policy` — `none` (leave PRs open for you) or `auto_on_signoff` (merge when
+- `merge_policy`: `none` (leave PRs open for you) or `auto_on_signoff` (merge when
   code-review and QA pass). Hands-free merging also requires you to grant a `gh pr merge`
   permission rule in your Claude Code settings.
-- `allow_deploy` — `false` by default. Deploys and irreversible actions refuse to run
+- `allow_deploy`: `false` by default. Deploys and irreversible actions refuse to run
   without it.
-- `stop_after` — insert a review checkpoint (for example, after the first PR).
+- `stop_after`: insert a review checkpoint (for example, after the first PR).
 
 ---
 

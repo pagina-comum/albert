@@ -104,7 +104,16 @@ $ownedPaths = @(
   (Join-Path $ClaudeDir 'workflows\chunk-exec.js'),
   (Join-Path $ClaudeDir 'agent-runs\_emit.mjs'),
   (Join-Path $ClaudeDir 'agent-runs\_inbox.mjs')
-) + ($loopAgents | ForEach-Object { Join-Path $ClaudeDir "agents\$_.md" })
+) + ($loopAgents | ForEach-Object { Join-Path $ClaudeDir "agents\$_.md" }) `
+  + (@('_store','_limits','_cron','_workspace','_dispatch','_hook') | ForEach-Object { Join-Path $ClaudeDir "agent-runs\$_.mjs" })
+
+# Tracing hooks (only present if installed with -WithHooks). Removes our entries only.
+$settings = Join-Path $ClaudeDir 'settings.json'
+$hookTool = Join-Path $PSScriptRoot 'tools\install-hooks.mjs'
+if ((Test-Path $settings) -and (Select-String -Path $settings -Pattern '_hook.mjs' -Quiet) -and (Test-Path $hookTool)) {
+  node $hookTool remove $settings | Out-Null
+  Ok "removed Albert tracing hooks from settings.json"
+}
 
 foreach ($p in $ownedPaths) {
   if (Test-Path $p) {
