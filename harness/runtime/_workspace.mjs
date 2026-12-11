@@ -53,7 +53,7 @@ export const DEFAULT_ROLES = {
   relax_for_schedule: false,
   telemetry: "summaries",
   wip: { in_progress: 1 },
-  budget: { max_iterations_per_run: 30, max_tokens_per_run: 3000000, week_tokens: null, wall_hours_per_run: 24 },
+  budget: { max_iterations_per_run: 30, max_tokens_per_run: 3000000, week_tokens: null, week_cost: null, wall_hours_per_run: 24 },
 };
 
 export const DEFAULT_SCHEDULES = {
@@ -227,6 +227,52 @@ export function addProject(cust, id, { path, name, platform, baseBranch } = {}) 
   updateJson(join(dir, "board.json"), null, (b) => normalizeBoard(b));
   updateJson(join(dir, "schedules.json"), {}, (s) => (Object.keys(s).length ? s : { ...DEFAULT_SCHEDULES }));
   return project;
+}
+
+// --- spend controls -------------------------------------------------------------------------
+//
+// Pause switches and weekly budgets the dispatcher checks before it starts a card
+// (_costs.mjs spendBlock). A customer holds paused, week_token_budget and week_cost_budget;
+// a project holds paused and budget.week_tokens / budget.week_cost in roles.json. Pausing
+// never stops a run in flight: it only keeps new cards from starting.
+
+function budgetNumber(v, what) {
+  if (v === null || v === "" || v === undefined) return null;
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) throw new Error(`${what} must be a positive number or empty`);
+  return n || null;
+}
+
+export function setSpendControls(cust, proj, patch = {}) {
+  const known = ["paused", "paused_reason", "week_token_budget", "week_cost_budget"];
+  for (const k of Object.keys(patch)) if (!known.includes(k)) throw new Error(`unknown spend control ${k}; known: ${known.join(", ")}`);
+  const paused = patch.paused === undefined ? undefined : patch.paused === true || patch.paused === "true";
+  const reason = patch.paused_reason === undefined ? undefined : String(patch.paused_reason || "").slice(0, 200) || null;
+  if (!proj) {
+    const cur = getCustomer(cust);
+    if (!cur) throw new Error(`no such customer: ${cust}`);
+    const next = { ...cur };
+    if (paused !== undefined) {
+      next.paused = paused;
+      next.paused_reason = paused ? (reason ?? cur.paused_reason ?? null) : null;
+    }
+    if (patch.week_token_budget !== undefined) next.week_token_budget = budgetNumber(patch.week_token_budget, "week_token_budget");
+    if (patch.week_cost_budget !== undefined) next.week_cost_budget = budgetNumber(patch.week_cost_budget, "week_cost_budget");
+    writeJsonAtomic(join(customerDir(cust), "customer.json"), next);
+    return next;
+  }
+  if (!getProject(cust, proj)) throw new Error(`no such project: ${cust}/${proj}`);
+  updateJson(file(cust, proj, "roles.json"), {}, (r) => {
+    const next = { ...r, budget: { ...(r.budget || {}) } };
+    if (paused !== undefined) {
+      next.paused = paused;
+      next.paused_reason = paused ? (reason ?? r.paused_reason ?? null) : null;
+    }
+    if (patch.week_token_budget !== undefined) next.budget.week_tokens = budgetNumber(patch.week_token_budget, "week_token_budget");
+    if (patch.week_cost_budget !== undefined) next.budget.week_cost = budgetNumber(patch.week_cost_budget, "week_cost_budget");
+    return next;
+  });
+  return readRoles(cust, proj);
 }
 
 // --- integrations (GitHub issues, ClickUp tasks) -----------------------------------------
@@ -814,6 +860,7 @@ const HELP = `usage: node _workspace.mjs <command> ...
   look get [<agent>]
   look set <agent> [--body B] [--eyes E] [--accessory A] [--color C] [--style soft|flat]    see _looks.mjs
   look reset <agent>
+  spend set <cust> [<proj>] [--pause "reason"] [--resume] [--week-tokens N] [--week-cost USD]   budgets and pause; empty value clears
   integration get <cust> <proj>
   integration set <cust> <proj> github [--repository owner/name] [--labels albert] [--enabled true] [--write_back true] [--close_on_done false]
   integration set <cust> <proj> clickup [--list_id ID] [--tags albert] [--enabled true] [--write_back true] [--done_status complete]
@@ -899,6 +946,15 @@ export function cli(argv, out = (o) => process.stdout.write((typeof o === "strin
     case "look get": return out(pos[0] ? readLooks()[pos[0]] || null : readLooks());
     case "look set": need(1); return out(setLook(pos[0], { ...(flags.body ? { body: flags.body } : {}), ...(flags.eyes ? { eyes: flags.eyes } : {}), ...(flags.accessory ? { accessory: flags.accessory } : {}), ...(flags.color ? { color: flags.color } : {}), ...(flags.style ? { style: flags.style } : {}) }));
     case "look reset": need(1); return out(setLook(pos[0], null));
+    case "spend set": {
+      need(1);
+      const patch = {};
+      if (flags.pause !== undefined) Object.assign(patch, { paused: true, paused_reason: flags.pause === "true" ? "paused by user" : String(flags.pause) });
+      if (flags.resume !== undefined) patch.paused = false;
+      if (flags.week_tokens !== undefined) patch.week_token_budget = flags.week_tokens;
+      if (flags.week_cost !== undefined) patch.week_cost_budget = flags.week_cost;
+      return out(setSpendControls(pos[0], pos[1] || null, patch));
+    }
     case "integration get": need(2); return out(readIntegrations(pos[0], pos[1]));
     case "integration set": {
       need(3);

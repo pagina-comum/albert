@@ -556,6 +556,33 @@ function spanEvents(run, rows) {
   ]).concat([{ ts: agoIso(600), run_id: run.id, project: run.project, type: 'run.sleeping', actor: 'controller', target: 'run', trace_id: run.id, span_id: 'e600', parent_id: null, phase: 'instant', summary: 'usage limit; sleeping until ' + limit.wake_at }]));
 }
 
+/* ---- a month of finished runs, so the COSTS view has history ---- */
+// Not listed in index.json: they only exist for cost accounting, and the live views stay on
+// the five runs above. Deterministic, so screenshots are stable.
+function historyRuns() {
+  const owners = [['acme', 'store', 'acme-store'], ['acme', 'widgets', 'widgetworks-ui'], ['globex', 'site', 'globex-site']];
+  const models = [['sonnet', 'haiku', 'sonnet'], ['opus', 'sonnet'], ['haiku', 'haiku', 'sonnet'], ['sonnet', 'sonnet', 'opus', 'haiku']];
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 26; i++) {
+    const [cust, proj, project] = owners[i % 3 === 2 && i % 2 ? 2 : i % 3];
+    const id = `run-h${String(i).padStart(2, '0')}${cust.slice(0, 2)}`;
+    const dir = join(RUNS_ROOT, id);
+    mkdirSync(dir, { recursive: true });
+    const daysAgo = 1 + Math.floor((i / 26) * 29 + rnd() * 2);
+    const span = 1 + Math.floor(rnd() * 2);
+    const tokens = Math.round((300000 + rnd() * 2200000) / 1000) * 1000;
+    writeJson(join(dir, 'progress.json'), { run_id: id, status: rnd() > 0.15 ? 'done' : 'stuck', iteration: 6, iterations_spent: 6, tokens_spent: tokens, tasks_done: 4 });
+    writeJson(join(dir, 'tasks.json'), { tasks: models[i % models.length].map((m, k) => ({ id: `T${k + 1}`, model: m, role: 'worker', status: 'done' })) });
+    writeJson(join(dir, 'card.json'), { customer: cust, project: proj, card: { id: `C-${100 + i}`, title: 'history' } });
+    const rows = [];
+    for (let d = 0; d < span; d++) {
+      for (let e = 0; e < 6; e++) rows.push({ ts: iso(NOW - (daysAgo - d) * 86400000 + e * 600000), run_id: id, project, type: e ? 'producer.dispatched' : 'run.init', actor: 'controller', summary: 'history' });
+    }
+    writeJsonl(join(dir, 'events.jsonl'), rows);
+  }
+}
+
 /* ---- a background image, encoded with node:zlib so the demo stays dependency-free ---- */
 function demoBackgroundPng(w, h) {
   const crcTable = Array.from({ length: 256 }, (_, n) => {
@@ -635,6 +662,12 @@ function demoBackgroundPng(w, h) {
   W.setProjectBackground('globex', 'site', { preset: 'garden', tint: '#2ed67a' });
   W.setLook('loop-worker', { color: 'coral', accessory: 'headset' });
   W.setLook('code-reviewer', { accessory: 'crown' });
+  // Spend controls for the COSTS view: a weekly dollar budget on Acme, a token budget on the
+  // Globex site project, and Acme's widgets project paused.
+  W.setSpendControls('acme', null, { week_cost_budget: 40 });
+  W.setSpendControls('globex', 'site', { week_token_budget: 9000000, week_cost_budget: 12 });
+  W.setSpendControls('acme', 'widgets', { paused: true, paused_reason: 'waiting on the design review' });
+  historyRuns();
 
   writeJson(join(RUNS_ROOT, '_dispatcher.json'), {
     updated_at: iso(NOW), children: [

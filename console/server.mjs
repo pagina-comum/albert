@@ -39,7 +39,7 @@ const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_W
 // The installed copy in the store wins, but only when it is the current set: a store installed
 // by 2.0 has _workspace.mjs without _looks.mjs, and mixing its modules with this console's
 // expectations would fail at the first looks or floor request.
-const STORE_RUNTIME_OK = ['_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
+const STORE_RUNTIME_OK = ['_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
 const RUNTIME_DIR = path.resolve(argValue('--runtime', STORE_RUNTIME_OK ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
 const BOARD_WRITES = args.includes('--allow-board-writes');
 // Host header allowlist. Published from Docker the console listens on 0.0.0.0, and a hostile
@@ -62,10 +62,12 @@ process.env.ALBERT_WORKSPACE_ROOT = WORKSPACE_ROOT;
 let W = null; // _workspace.mjs
 let T = null; // _trace.mjs
 let L = null; // _looks.mjs
+let C = null; // _costs.mjs
 try {
   W = await import(pathToFileURL(path.join(RUNTIME_DIR, '_workspace.mjs')).href);
   T = await import(pathToFileURL(path.join(RUNTIME_DIR, '_trace.mjs')).href);
   L = await import(pathToFileURL(path.join(RUNTIME_DIR, '_looks.mjs')).href);
+  C = await import(pathToFileURL(path.join(RUNTIME_DIR, '_costs.mjs')).href);
 } catch (e) {
   console.error(`runtime modules unavailable in ${RUNTIME_DIR} (${e.message}); board and trace endpoints are off`);
 }
@@ -661,6 +663,33 @@ async function handleBoardWrite(req, res, cust, proj, rest) {
   return sendJson(res, 404, { error: 'not found' });
 }
 
+// Pause switches and weekly budgets for a customer, or one of its projects. Same guards as
+// board writes: the console must be started with --allow-board-writes, and the request must
+// carry the custom header a cross-site form cannot send.
+async function handleSpendWrite(req, res) {
+  if (!BOARD_WRITES) return sendJson(res, 403, { error: 'board writes are off; start the console with --allow-board-writes' });
+  if (req.headers['x-albert-board'] !== '1') return sendJson(res, 403, { error: 'missing X-Albert-Board header' });
+  if (!W) return sendJson(res, 503, { error: 'workspace module unavailable' });
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (e) {
+    return sendJson(res, e.status || 400, { error: e.message });
+  }
+  const cust = String(body.customer || '');
+  const proj = body.project ? String(body.project) : null;
+  if (!cust || isUnsafeSegment(cust) || (proj && isUnsafeSegment(proj))) return sendJson(res, 400, { error: 'customer (and optional project) must be plain ids' });
+  const patch = {};
+  for (const k of ['paused', 'paused_reason', 'week_token_budget', 'week_cost_budget']) if (body[k] !== undefined) patch[k] = body[k];
+  try {
+    const out = W.setSpendControls(cust, proj, patch);
+    broadcast('board', { customer: cust, project: proj });
+    return sendJson(res, 200, { ok: true, controls: out });
+  } catch (e) {
+    return sendJson(res, 400, { error: e.message });
+  }
+}
+
 // ---------- sessions ----------
 // Read-only mirror of Claude Code's own transcripts, via lib/session-tailer.mjs.
 // This half is strictly additive: if the tailer module is missing or throws on
@@ -1071,6 +1100,21 @@ const server = http.createServer(async (req, res) => {
       return await handleBackgroundWrite(req, res, decodeURIComponent(custBg[1]), null);
     }
     if (pathname === '/api/dispatcher') return sendJson(res, 200, await buildDispatcher());
+    // Tokens and estimated cost per customer, project, tier and day, plus the budgets and
+    // pause switches the dispatcher checks before starting a card.
+    if (pathname === '/api/costs') {
+      if (!C) return sendJson(res, 503, { error: 'cost module unavailable' });
+      const days = Math.min(90, Math.max(7, Number(url.searchParams.get('days')) || 30));
+      try {
+        return sendJson(res, 200, { ...C.costReport({ days }), controls_writable: BOARD_WRITES });
+      } catch (e) {
+        return sendJson(res, 500, { error: e.message });
+      }
+    }
+    if (pathname === '/api/costs/controls') {
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'POST spend controls' });
+      return await handleSpendWrite(req, res);
+    }
 
     const boardMatch = pathname.match(/^\/api\/customers\/([^/]+)\/projects\/([^/]+)(?:\/(.+))?$/);
     if (boardMatch) {

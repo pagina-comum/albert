@@ -3458,7 +3458,9 @@ function wireModal() {
 
 // board, trace and world are rendered by board.js, trace.js and world.js through
 // window.AlbertViews, so this file only routes to them.
-const VIEWS = ['fleet', 'comms', 'graph', 'sessions', 'board', 'trace', 'world', 'looks'];
+const VIEWS = ['fleet', 'comms', 'graph', 'sessions', 'board', 'trace', 'world', 'looks', 'costs'];
+// The run-level views live under one OPS button with a fly-out menu, to keep the rail short.
+const OPS_VIEWS = ['trace', 'comms', 'sessions', 'graph'];
 const VIEW_KEY = 'hc.view';
 
 // Remember the last tab so a refresh does not always dump the user back on Graph.
@@ -3478,7 +3480,16 @@ function setView(v) {
   for (const btn of $$('.rail-btn')) {
     if (!btn.dataset.view) continue; // #chatBtn's active state tracks the dock, not the view
     btn.classList.toggle('active', btn.dataset.view === v);
+    if (btn.classList.contains('rail-item')) btn.setAttribute('aria-current', btn.dataset.view === v ? 'page' : 'false');
   }
+  const ops = $('#opsBtn');
+  if (ops) {
+    const inOps = OPS_VIEWS.includes(v);
+    ops.classList.toggle('active', inOps);
+    const sub = $('#opsSub');
+    if (sub) sub.textContent = inOps ? v.toUpperCase() : '';
+  }
+  closeOpsMenu(false);
   if (v === 'fleet') renderFleet();
   else if (v === 'comms') {
     renderComms();
@@ -3554,6 +3565,74 @@ function wireNav() {
     if (!btn.dataset.view) continue; // #chatBtn toggles the dock, not a view
     btn.addEventListener('click', () => setView(btn.dataset.view));
   }
+  wireOpsMenu();
+}
+
+/* ---------------- OPS fly-out (trace, comms, sessions, graph) ---------------- */
+
+// A disclosure menu: the button toggles it, arrow keys move between items, Escape closes and
+// returns focus, and a click anywhere else closes it.
+function opsItems() {
+  return $$('#opsMenu .rail-item');
+}
+
+function openOpsMenu() {
+  const menu = $('#opsMenu');
+  const btn = $('#opsBtn');
+  if (!menu || !btn) return;
+  menu.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+  const items = opsItems();
+  const cur = items.find((b) => b.dataset.view === state.view) || items[0];
+  if (cur) cur.focus();
+}
+
+function closeOpsMenu(refocus) {
+  const menu = $('#opsMenu');
+  const btn = $('#opsBtn');
+  if (!menu || !btn || menu.hidden) return;
+  menu.hidden = true;
+  btn.setAttribute('aria-expanded', 'false');
+  if (refocus) btn.focus();
+}
+
+function wireOpsMenu() {
+  const btn = $('#opsBtn');
+  const menu = $('#opsMenu');
+  if (!btn || !menu) return;
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (menu.hidden) openOpsMenu();
+    else closeOpsMenu(true);
+  });
+  btn.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      openOpsMenu();
+    }
+  });
+  menu.addEventListener('keydown', (e) => {
+    const items = opsItems();
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      closeOpsMenu(true);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      items[(i + 1) % items.length].focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(i - 1 + items.length) % items.length].focus();
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      items[e.key === 'Home' ? 0 : items.length - 1].focus();
+    } else if (e.key === 'Tab') {
+      closeOpsMenu(false);
+    }
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#opsGroup')) closeOpsMenu(false);
+  });
 }
 
 function renderAll() {

@@ -44,6 +44,7 @@ import {
   writeJsonAtomic,
   writeTextAtomic,
 } from "./_store.mjs";
+import { runCosts, spendBlock } from "./_costs.mjs";
 import { syncDue } from "./_integrations.mjs";
 import { pushOtlp } from "./_trace.mjs";
 import * as W from "./_workspace.mjs";
@@ -435,6 +436,12 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
     if (inFlight >= wip) return;
     const card = pickCard(board.cards);
     if (!card) return;
+    // Pause switches and weekly cost or token budgets from the COSTS view (_costs.mjs).
+    const blocked = spendBlock(p.customer, p.id, { now: now(), runs: tickRuns() });
+    if (blocked) {
+      if (card.ask !== blocked) W.moveCard(p.customer, p.id, card.id, "ready", { by: "dispatcher", ask: blocked });
+      return;
+    }
     const budget = customer?.week_token_budget;
     if (budget && weekTokens(p.customer) >= budget) {
       if (card.ask !== "weekly token budget reached") {
@@ -520,10 +527,18 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
     return card;
   }
 
+  // Run costs are read once per tick, and only if some project has a card to launch.
+  let tickRunsCache = null;
+  function tickRuns() {
+    if (!tickRunsCache) tickRunsCache = runCosts();
+    return tickRunsCache;
+  }
+
   /** One pass over every project. { launch: false } only mirrors runs onto cards. */
   async function tick({ launch = true } = {}) {
     if (ticking) return;
     ticking = true;
+    tickRunsCache = null;
     try {
       let limit = readLimitRecord(null, now());
       if (limit && limit.expired) {
