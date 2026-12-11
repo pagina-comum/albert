@@ -35,9 +35,10 @@ func _process(delta: float) -> void:
 
 
 func _draw() -> void:
+	var col := WorldPalette.ink(color)
 	for i in _trail.size():
 		var a := float(i) / maxf(1.0, _trail.size())
-		draw_circle(_trail[i] - position, 2.0 + a * 2.0, Color(color, a * 0.35))
+		draw_circle(_trail[i] - position, 2.0 + a * 2.0, Color(col, a * 0.35))
 	var s := 6.0
-	draw_colored_polygon(PackedVector2Array([Vector2(0, -s), Vector2(s, 0), Vector2(0, s), Vector2(-s, 0)]), color)
-	draw_circle(Vector2.ZERO, 11, Color(color, 0.15))
+	draw_colored_polygon(PackedVector2Array([Vector2(0, -s), Vector2(s, 0), Vector2(0, s), Vector2(-s, 0)]), col)
+	draw_circle(Vector2.ZERO, 11, Color(col, 0.15))

@@ -7,11 +7,14 @@ extends Node2D
 ##   critic spans -> the critic walks to the desk of the agent who produced that task
 ##   thought      -> a speech bubble with the agent's one-line narration
 ##   run.sleeping -> lights dim, ZZZ, and a countdown to the usage-limit reset
-## Tab cycles which run the HUD follows; click an agent to see what it is doing.
+## Tab cycles which run the HUD follows; click an agent to see what it is doing and to change
+## its look; T switches between the dark and the light theme (the console's toggle does too).
+## The floor is the followed run's project background, else its customer's.
 
 const AgentBotScript := preload("res://scripts/agent.gd")
 const PacketScript := preload("res://scripts/packet.gd")
 const HudScript := preload("res://scripts/hud.gd")
+const FloorScript := preload("res://scripts/floor.gd")
 
 const CORE := Vector2(800, 440)
 const CLASS_COLORS := {
@@ -32,6 +35,11 @@ const TERMINAL := ["done", "converged", "stopped", "failed", "budget_exhausted",
 
 var api: AlbertApi
 var hud: Node2D
+var floor_node: Node2D
+var looks: Dictionary = {} # agent name -> look dict from /api/looks
+var looks_catalog: Dictionary = {}
+var looks_writable: bool = false
+var _theme_poll: float = 0.0
 var agents: Dictionary = {} # name -> AgentBot
 var task_owner: Dictionary = {} # task id -> producer agent name
 var span_actor: Dictionary = {} # span id -> actor (to route the return packet)
@@ -50,6 +58,9 @@ var _you_color: Color = Color(0.13, 0.83, 0.93)
 
 
 func _ready() -> void:
+	floor_node = FloorScript.new()
+	add_child(floor_node)
+	_init_theme()
 	api = AlbertApi.new()
 	add_child(api)
 	api.event_received.connect(_on_event)
@@ -59,8 +70,12 @@ func _ready() -> void:
 	hud = HudScript.new()
 	layer.add_child(hud)
 	hud.set("world", self)
-	_spawn("albert", "orchestrator", "session")
-	await _load_snapshot()
+	if OS.get_cmdline_user_args().has("--gallery"):
+		_gallery()
+	else:
+		_spawn("albert", "orchestrator", "session")
+		await _load_looks()
+		await _load_snapshot()
 	# --screenshot=<file.png> [--after=<seconds>]: render, save one frame and quit. Used by the
 	# docs and by CI-style checks that the world draws real data, not by people.
 	for arg in OS.get_cmdline_user_args():
@@ -78,6 +93,10 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_t += delta
+	_theme_poll -= delta
+	if _theme_poll <= 0.0:
+		_theme_poll = 1.0
+		_follow_console_theme()
 	_layout_bubbles(delta)
 	queue_redraw()
 
@@ -138,6 +157,184 @@ func _layout_bubbles(delta: float) -> void:
 		placed.append(Rect2(base.position + a.bubble_shift, base.size))
 
 
+# ---------------------------------------------------------------- gallery
+
+const GALLERY_BODIES := ["classic", "round", "boxy", "slim", "drone", "cat", "owl", "ghost"]
+const GALLERY_EYES := ["dots", "visor", "wide", "sleepy", "happy", "mono"]
+const GALLERY_WEARS := ["none", "headset", "cap", "glasses", "beret", "hardhat", "bowtie", "crown", "monocle", "scarf"]
+const GALLERY_COLORS := ["amber", "cyan", "violet", "green", "coral", "rose", "sky", "lime", "slate", "gold"]
+
+## --gallery: every body, eye style, accessory and palette color on one floor, offline. Used
+## to render the looks catalog for docs; also a quick way to see a new look while drawing it.
+func _gallery() -> void:
+	var rows := [
+		["BODIES", GALLERY_BODIES.size()],
+		["EYES", GALLERY_EYES.size()],
+		["WEARS", GALLERY_WEARS.size()],
+		["COLORS", GALLERY_COLORS.size()],
+	]
+	for row in rows.size():
+		var n: int = rows[row][1]
+		for i in n:
+			var look := {"body": "classic", "eyes": "dots", "accessory": "none", "color": "cyan"}
+			var label := ""
+			match row:
+				0:
+					look["body"] = GALLERY_BODIES[i]
+					look["color"] = GALLERY_COLORS[i]
+					label = GALLERY_BODIES[i]
+				1:
+					look["body"] = "round"
+					look["eyes"] = GALLERY_EYES[i]
+					look["color"] = "sky"
+					label = GALLERY_EYES[i]
+				2:
+					look["accessory"] = GALLERY_WEARS[i]
+					look["color"] = "violet"
+					label = GALLERY_WEARS[i]
+				3:
+					look["body"] = GALLERY_BODIES[i % GALLERY_BODIES.size()]
+					look["color"] = GALLERY_COLORS[i]
+					look["accessory"] = GALLERY_WEARS[(i * 3) % GALLERY_WEARS.size()]
+					look["eyes"] = GALLERY_EYES[i % GALLERY_EYES.size()]
+					label = GALLERY_COLORS[i]
+			var a: AgentBot = AgentBotScript.new()
+			var pos := Vector2(140 + i * 146, 172 + row * 200)
+			a.setup("gallery-%d-%d" % [row, i], "guest", "", CLASS_COLORS["guest"], pos)
+			a.display_name = label
+			a.desk_size = Vector2(84, 22)
+			a.awake = true
+			a.scale = Vector2(1.45, 1.45)
+			a.set_look(look)
+			add_child(a)
+			agents[a.agent_name] = a
+	_gallery_rows = rows
+
+
+var _gallery_rows: Array = []
+
+
+# ---------------------------------------------------------------- theme
+
+## --theme=light on the desktop, ?theme=light in the browser; the console's iframe passes it.
+func _init_theme() -> void:
+	var want := ""
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--theme="):
+			want = arg.substr(8)
+	if want == "":
+		want = _url_param("theme")
+	_set_theme(want == "light")
+
+
+## Browser builds take ?run= and ?theme= from the page URL, mirroring --run= and --theme=.
+## Only [a-z0-9-] survives, so a crafted link cannot reach an unexpected API path.
+func _url_param(key: String) -> String:
+	if not OS.has_feature("web"):
+		return ""
+	var q: Variant = JavaScriptBridge.eval("(new URLSearchParams(window.location.search).get('%s') || '').replace(/[^a-z0-9-]/gi, '')" % key, true)
+	return String(q) if q != null else ""
+
+
+## Inside the console the world follows the console's theme toggle live. Same origin, so the
+## parent document is readable; standalone, there is no parent and nothing changes.
+func _follow_console_theme() -> void:
+	if not OS.has_feature("web"):
+		return
+	var t: Variant = JavaScriptBridge.eval("(function(){try{return window.parent!==window?(window.parent.document.documentElement.dataset.theme||''):''}catch(e){return ''}})()", true)
+	var v := String(t) if t != null else ""
+	if v != "" and (v == "light") != WorldPalette.light:
+		_set_theme(v == "light")
+
+
+func _set_theme(light: bool) -> void:
+	WorldPalette.light = light
+	RenderingServer.set_default_clear_color(WorldPalette.floor_color())
+	for a in agents.values():
+		(a as AgentBot).queue_redraw()
+	if floor_node != null:
+		floor_node.queue_redraw()
+
+
+# ---------------------------------------------------------------- looks and floor
+
+func _load_looks() -> void:
+	var r: Variant = await api.get_json("/api/looks")
+	if not (r is Dictionary):
+		return
+	looks = r.get("looks", {}) if r.get("looks") is Dictionary else {}
+	looks_catalog = r.get("catalog", {}) if r.get("catalog") is Dictionary else {}
+	looks_writable = bool(r.get("writable", false))
+	for n in agents:
+		if looks.has(n):
+			(agents[n] as AgentBot).set_look(looks[n])
+
+
+## Cycles one part of the selected agent's look and saves it; a read-only console keeps the
+## change on screen only and says so.
+func change_look(bot: AgentBot, part: String, step: int) -> String:
+	var lists := {"body": "bodies", "eyes": "eyes", "accessory": "accessories", "color": "colors"}
+	var options: Array = looks_catalog.get(lists.get(part, ""), [])
+	if options.is_empty():
+		return "looks are unavailable on this console"
+	var cur: Dictionary = bot.look()
+	var i := options.find(String(cur.get(part, "")))
+	var next := String(options[(i + step + options.size()) % options.size()])
+	bot.set_look({part: next})
+	return await _save_look(bot, {part: next})
+
+
+func reset_look(bot: AgentBot) -> String:
+	var res: Array = await api.post_json("/api/looks/" + bot.agent_name.uri_encode(), {"reset": true})
+	if int(res[0]) == 200 and res[1] is Dictionary and res[1].get("look") is Dictionary:
+		bot.set_look(res[1]["look"])
+		looks[bot.agent_name] = res[1]["look"]
+		return "reset to default"
+	return _save_error(int(res[0]), res[1])
+
+
+func _save_look(bot: AgentBot, patch: Dictionary) -> String:
+	var res: Array = await api.post_json("/api/looks/" + bot.agent_name.uri_encode(), patch)
+	if int(res[0]) == 200:
+		looks[bot.agent_name] = bot.look()
+		return "saved"
+	return _save_error(int(res[0]), res[1])
+
+
+func _save_error(code: int, body: Variant) -> String:
+	if code == 403:
+		return "preview only: console is read-only"
+	if body is Dictionary and body.has("error"):
+		return String(body["error"])
+	return "not saved (console unreachable)"
+
+
+func _focused_run() -> Dictionary:
+	for r in runs:
+		if r is Dictionary and String(r.get("id", "")) == focus_run:
+			return r
+	return {}
+
+
+func _apply_floor() -> void:
+	var r := _focused_run()
+	var img := String(floor_node.call("apply", r.get("background")))
+	if img != "":
+		var bytes: Variant = await api.get_bytes("/api/backgrounds/" + img.uri_encode())
+		if bytes is PackedByteArray:
+			var image := Image.new()
+			var lower := img.to_lower()
+			var err := ERR_FILE_UNRECOGNIZED
+			if lower.ends_with(".png"):
+				err = image.load_png_from_buffer(bytes)
+			elif lower.ends_with(".jpg") or lower.ends_with(".jpeg"):
+				err = image.load_jpg_from_buffer(bytes)
+			elif lower.ends_with(".webp"):
+				err = image.load_webp_from_buffer(bytes)
+			if err == OK:
+				floor_node.call("set_image", ImageTexture.create_from_image(image))
+
+
 # ---------------------------------------------------------------- layout
 
 func _home_for(agent_name: String, cls: String) -> Vector2:
@@ -180,6 +377,8 @@ func _spawn(agent_name: String, cls: String, model: String) -> AgentBot:
 	var a: AgentBot = AgentBotScript.new()
 	var c := _class_of(agent_name, cls)
 	a.setup(agent_name, c, model, CLASS_COLORS.get(c, CLASS_COLORS["guest"]), _home_for(agent_name, c))
+	if looks.has(agent_name):
+		a.set_look(looks[agent_name])
 	var pi := PRODUCERS.find(agent_name)
 	if pi >= 0 or agent_name == "loop-planner":
 		a.bubble_below = true
@@ -221,6 +420,8 @@ func _load_runs() -> void:
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--run=") and focus_run == "":
 			focus_run = arg.substr(6)
+	if focus_run == "":
+		focus_run = _url_param("run")
 	if focus_run == "" or not runs.any(func(x: Variant) -> bool: return x is Dictionary and x.get("id") == focus_run):
 		var active: Variant = r.get("active_run_id")
 		focus_run = String(active) if active != null else (String(runs[0].get("id")) if runs.size() > 0 else "")
@@ -231,6 +432,7 @@ func _load_runs() -> void:
 ## Bring the office to the state the trace says it is in: open spans mean agents at work now.
 func _restore_run(run_id: String) -> void:
 	span_checks.clear()
+	_apply_floor()
 	for a in agents.values():
 		(a as AgentBot).clear_spans()
 	var detail: Variant = await api.get_json("/api/runs/" + run_id.uri_encode())
@@ -285,8 +487,17 @@ func _on_event(kind: String, data: Variant) -> void:
 				progress[String(data["run_id"])] = data["progress"]
 			elif data is Dictionary and data.get("index") is Dictionary:
 				_load_runs()
-		"board", "workspace":
+		"board":
 			_load_workspace()
+		"workspace":
+			# a background may have changed: refresh the runs (they carry it) and the floor
+			_load_workspace()
+			var r: Variant = await api.get_json("/api/runs")
+			if r is Dictionary:
+				runs = r.get("runs", [])
+				_apply_floor()
+		"looks":
+			_load_looks()
 		"dispatcher":
 			if data is Dictionary:
 				dispatcher = data
@@ -424,6 +635,8 @@ func _push_ticker(ev: Dictionary) -> void:
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
+		if hud.call("handle_click", event.position):
+			return
 		var best: AgentBot = null
 		var best_d := 60.0
 		for a in agents.values():
@@ -432,6 +645,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				best_d = d
 				best = a
 		hud.set("selected", best)
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_T:
+		_set_theme(not WorldPalette.light)
 	elif event is InputEventKey and event.pressed and event.keycode == KEY_TAB and runs.size() > 0:
 		var ids: Array = runs.map(func(x: Variant) -> String: return String(x.get("id", "")) if x is Dictionary else "")
 		var i := ids.find(focus_run)
@@ -443,12 +658,12 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _draw() -> void:
 	var font := ThemeDB.fallback_font
-	var vp := get_viewport_rect().size
-	var grid := Color(0.13, 0.83, 0.93, 0.04)
-	for x in range(0, int(vp.x) + 40, 40):
-		draw_line(Vector2(x, 0), Vector2(x, vp.y), grid, 1.0)
-	for y in range(0, int(vp.y) + 40, 40):
-		draw_line(Vector2(0, y), Vector2(vp.x, y), grid, 1.0)
+	if not _gallery_rows.is_empty():
+		for row in _gallery_rows.size():
+			_zone(font, Rect2(60, 92 + row * 200, 1480, 176), String(_gallery_rows[row][0]), WorldPalette.accent())
+		draw_string(font, Vector2(60, 50), "ALBERT WORLD  :  LOOKS", HORIZONTAL_ALIGNMENT_LEFT, -1, 20, WorldPalette.accent())
+		draw_string(font, Vector2(60, 74), "Every agent is a body, eyes, something to wear and a color. Click an agent in the world to restyle it.", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, WorldPalette.dim())
+		return
 	_zone(font, Rect2(250, 140, 160, 190), "PLANNING", CLASS_COLORS["planner"])
 	_zone(font, Rect2(430, 140, 820, 190), "PRODUCERS", CLASS_COLORS["producer"])
 	_zone(font, Rect2(1215, 110, 330, 545), "CRITICS", CLASS_COLORS["critic"])
@@ -461,11 +676,11 @@ func _draw() -> void:
 		var bot := a as AgentBot
 		if bot.agent_name != "albert" and bot.is_busy():
 			var k := 0.5 + 0.5 * sin(_t * 4.0)
-			draw_dashed_line(CORE, bot.position, Color(1.0, 0.69, 0.0, 0.18 + 0.12 * k), 1.5, 8.0)
+			draw_dashed_line(CORE, bot.position, Color(WorldPalette.gold(), 0.18 + 0.12 * k), 1.5, 8.0)
 
 
 func _draw_you(font: Font) -> void:
-	var col := Color(0.13, 0.83, 0.93)
+	var col := WorldPalette.accent()
 	var r := Rect2(YOU + Vector2(-60, -28), Vector2(120, 56))
 	draw_rect(r, Color(col, 0.05))
 	draw_rect(r, Color(col, 0.5), false, 1.5)
@@ -475,12 +690,15 @@ func _draw_you(font: Font) -> void:
 		var a := clampf((_you_until - _t) / 0.6, 0.0, 1.0)
 		var w := minf(font.get_string_size(_you_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 20, 300.0)
 		var b := Rect2(YOU + Vector2(-60, -82), Vector2(w, 40))
-		draw_rect(b, Color(0.02, 0.05, 0.08, 0.92 * a))
-		draw_rect(b, Color(_you_color, 0.8 * a), false, 1.5)
-		draw_string(font, b.position + Vector2(10, 25), _you_text, HORIZONTAL_ALIGNMENT_LEFT, w - 20, 12, Color(1, 1, 1, a))
+		var fill := WorldPalette.bubble_fill()
+		draw_rect(b, Color(fill, fill.a * a))
+		draw_rect(b, Color(WorldPalette.ink(_you_color), 0.8 * a), false, 1.5)
+		draw_string(font, b.position + Vector2(10, 25), _you_text, HORIZONTAL_ALIGNMENT_LEFT, w - 20, 12, Color(WorldPalette.text(), a))
 
 
 func _zone(font: Font, r: Rect2, label: String, col: Color) -> void:
-	draw_rect(r, Color(col, 0.025))
-	draw_rect(r, Color(col, 0.22), false, 1.0)
-	draw_string(font, r.position + Vector2(10, 18), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(col, 0.7))
+	var c := WorldPalette.ink(col)
+	# zones are frosted on the light theme so busy floors (garden, an image) stay calm under desks
+	draw_rect(r, Color(1, 1, 1, 0.55) if WorldPalette.light else Color(c, 0.025))
+	draw_rect(r, Color(c, 0.35 if WorldPalette.light else 0.22), false, 1.0)
+	draw_string(font, r.position + Vector2(10, 18), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(c, 0.85 if WorldPalette.light else 0.7))

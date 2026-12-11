@@ -199,3 +199,156 @@
   .board-side { position: static; }
   .trace-grid { grid-template-columns: 1fr; }
 }
+
+/* ============================ theme toggle ============================ */
+.theme-btn {
+  margin-left: auto;
+  font-size: var(--fs-xs);
+  font-weight: var(--w-bold);
+  letter-spacing: var(--track);
+  padding: var(--s1) var(--s3);
+  border: var(--edge);
+  border-radius: var(--radius);
+  color: var(--cyan);
+  background: var(--cyan-03);
+  transition: background var(--tr-fast);
+}
+.theme-btn:hover, .theme-btn:focus-visible { background: var(--cyan-10); outline: none; }
+
+/* badges the 2.0 feed uses */
+.badge.b-think { color: var(--violet); border-color: var(--violet-45); background: var(--violet-06); }
+.badge.b-sleep { color: var(--violet); border-color: var(--violet-70); background: var(--violet-12); }
+
+/* ============================ floors ============================ */
+/* A customer's or project's background, as CSS. Mirrors world/scripts/floor.gd: same presets,
+   a tint mixed into the base, and an optional image with a veil for readability. */
+.floor {
+  --floor-mix: color-mix(in srgb, var(--floor-base) calc(100% - var(--floor-tint-k, 0%)), var(--floor-tint, transparent) var(--floor-tint-k, 0%));
+  background-color: var(--floor-mix);
+  border-radius: var(--radius);
+  padding: var(--s3);
+}
+.floor[data-floor="grid"] {
+  background-image:
+    repeating-linear-gradient(0deg, var(--floor-line) 0 1px, transparent 1px 40px),
+    repeating-linear-gradient(90deg, var(--floor-line) 0 1px, transparent 1px 40px);
+}
+.floor[data-floor="office"] {
+  background-image: repeating-conic-gradient(var(--cyan-03) 0 25%, transparent 0 50%);
+  background-size: 80px 80px;
+}
+.floor[data-floor="blueprint"] {
+  --floor-base: #0a1f3d;
+  --floor-line: rgba(255, 255, 255, 0.07);
+  background-image:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.12) 0 1px, transparent 1px 100px),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.12) 0 1px, transparent 1px 100px),
+    repeating-linear-gradient(0deg, var(--floor-line) 0 1px, transparent 1px 20px),
+    repeating-linear-gradient(90deg, var(--floor-line) 0 1px, transparent 1px 20px);
+}
+:root[data-theme="light"] .floor[data-floor="blueprint"] { --floor-base: #dde8f6; --floor-line: rgba(26, 77, 153, 0.08); }
+.floor[data-floor="night"] {
+  --floor-base: #02040d;
+  background-image:
+    radial-gradient(1.5px 1.5px at 12% 18%, rgba(255, 255, 230, 0.6), transparent 60%),
+    radial-gradient(1px 1px at 38% 62%, rgba(255, 255, 230, 0.5), transparent 60%),
+    radial-gradient(1.5px 1.5px at 71% 27%, rgba(255, 255, 230, 0.55), transparent 60%),
+    radial-gradient(1px 1px at 86% 74%, rgba(255, 255, 230, 0.45), transparent 60%),
+    radial-gradient(1px 1px at 55% 12%, rgba(255, 255, 230, 0.5), transparent 60%);
+  background-size: 260px 220px;
+}
+:root[data-theme="light"] .floor[data-floor="night"] { --floor-base: #dcdff3; }
+.floor[data-floor="garden"] {
+  --floor-base: #05140b;
+  background-image:
+    radial-gradient(3px 6px at 20% 30%, rgba(46, 160, 80, 0.30), transparent 70%),
+    radial-gradient(3px 6px at 70% 60%, rgba(46, 160, 80, 0.28), transparent 70%),
+    radial-gradient(3px 6px at 45% 85%, rgba(46, 160, 80, 0.25), transparent 70%);
+  background-size: 90px 70px;
+}
+:root[data-theme="light"] .floor[data-floor="garden"] { --floor-base: #e4f2e2; }
+.floor[data-floor="dots"] {
+  background-image: radial-gradient(circle at 1.5px 1.5px, var(--cyan-25) 1.3px, transparent 1.6px);
+  background-size: 24px 24px;
+}
+.floor.floor-has-image {
+  background-image: linear-gradient(var(--floor-veil), var(--floor-veil)), var(--floor-image);
+  background-size: cover;
+  background-position: center;
+}
+:root { --floor-veil: rgba(0, 4, 8, 0.45); }
+:root[data-theme="light"] { --floor-veil: rgba(255, 255, 255, 0.55); }
+
+/* ============================ avatars on the board ============================ */
+.board-card-avatar { display: inline-flex; margin-right: var(--s1); }
+.board-card-avatar .avatar { display: block; }
+.board-team { display: flex; flex-wrap: wrap; gap: var(--s3); align-items: flex-end; }
+.board-team-member {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  font-size: var(--fs-xs);
+  color: var(--dim);
+  letter-spacing: var(--track);
+}
+.board-chip-btn { cursor: pointer; }
+.board-chip-btn:hover, .board-chip-btn:focus-visible { color: var(--cyan); border-color: var(--cyan-45); outline: none; }
+.board-main.floor .board-col { background: var(--panel-fill); }
+.emblem-avatar { display: flex; align-items: center; justify-content: center; }
+
+/* ============================ LOOKS view ============================ */
+#view-looks { overflow: auto; }
+.looks-wrap { display: flex; flex-direction: column; gap: var(--s4); padding-bottom: var(--s6); }
+.looks-head .board-hint { max-width: 900px; }
+.looks-grid, .floors-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--s3);
+}
+.floors-grid { grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); }
+.look-card, .floor-card { padding: var(--s3); display: flex; flex-direction: column; gap: var(--s2); }
+.look-stage {
+  display: flex;
+  justify-content: center;
+  padding: var(--s2) 0;
+  border-radius: var(--radius);
+  background: radial-gradient(circle at 50% 70%, var(--cyan-06), transparent 70%);
+}
+.look-name { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); font-weight: var(--w-bold); letter-spacing: var(--track); }
+.look-row { display: grid; grid-template-columns: 64px 1fr; align-items: center; gap: var(--s2); }
+.look-part { font-size: var(--fs-xs); color: var(--dim); letter-spacing: var(--track); }
+.look-row select {
+  font-family: var(--font);
+  font-size: var(--fs-sm);
+  color: var(--text);
+  background: var(--bg-panel-2);
+  border: var(--edge);
+  border-radius: var(--radius);
+  padding: 2px var(--s1);
+}
+.look-swatches { display: flex; flex-wrap: wrap; gap: var(--s1); }
+.look-swatch {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: var(--sw);
+  border: 2px solid transparent;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.2);
+}
+.look-swatch.on { border-color: var(--text); }
+.look-swatch:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+.look-foot { display: flex; align-items: center; gap: var(--s2); }
+.look-foot .board-form-go[disabled] { opacity: 0.4; cursor: default; }
+.look-msg { font-size: var(--fs-xs); }
+.floor-preview { height: 110px; display: flex; align-items: flex-end; justify-content: center; }
+.floor-mini { display: flex; gap: var(--s2); }
+/* a working avatar bobs like it types in the world, instead of the glyph's fade pulse */
+.agent-card.working .emblem.emblem-avatar { animation: none; }
+.agent-card.working .emblem-avatar .avatar { animation: avatar-bob 0.45s ease-in-out infinite alternate; }
+@keyframes avatar-bob { from { transform: translateY(1px); } to { transform: translateY(-2px); } }
+@media (prefers-reduced-motion: reduce) {
+  .agent-card.working .emblem-avatar .avatar { animation: none; }
+}
+/* narrow columns: let the run link and its status stack instead of squeezing the id to one letter */
+.board-card-foot { flex-wrap: wrap; }
+.board-card-foot .board-run { flex: 1 1 100%; min-width: 0; }

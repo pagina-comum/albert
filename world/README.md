@@ -20,6 +20,38 @@ older bubble, every name label and the HUD panels, with a leader line back to it
 
 
 Tab cycles which run the HUD follows; click an agent to see its open spans and last thought.
+T switches between the dark and the light theme.
+
+## Looks, themes and floors
+
+Every agent has a **look**: a body (classic, round, boxy, slim, drone, cat, owl, ghost), eyes
+(dots, visor, wide, sleepy, happy, mono), something to wear (headset, cap, glasses, beret,
+hardhat, bowtie, crown, monocle, scarf or none) and a color (its class color, a palette name
+or `#rrggbb`). Each agent ships with its own default, so the office is readable at a glance.
+
+- **Restyle in the world.** Click an agent: the panel has `< >` arrows for BODY, EYES, WEARS
+  and COLOR, plus RESET. Each click saves through the console, so the change shows in every
+  open world and on the console's board. A read-only console answers "preview only".
+- **Restyle in the console.** The LOOKS tab has one card per agent with the same choices.
+- **Theme.** `--theme=light` on the desktop, `?theme=light` in a browser. Inside the console
+  the world follows the console's DARK/LIGHT button live.
+- **Floors.** The office floor is the focused run's project floor, or its customer's, or the
+  default grid. Presets: grid, office, blueprint, night, garden, dots, plain, each with an
+  optional tint, or an image from the workspace's `backgrounds/` folder. The HUD says which
+  floor is showing and where it came from.
+
+Every body, eye style, accessory and color on one floor, offline:
+
+```
+xvfb-run godot --path world --rendering-driver opengl3 -- --gallery --theme=light \
+  --screenshot=/tmp/gallery.png --after=2
+```
+
+![Every look: bodies, eyes, accessories and colors](../previews/looks-gallery-dark.png)
+
+![The office on three floors (office, a project image, garden), dark and light](../previews/world-floors.png)
+
+![Restyling the worker from the world](../previews/world-customiser.png)
 
 ## Previews
 
@@ -81,4 +113,4 @@ xvfb-run godot --path world --rendering-driver opengl3 -- \
 ```
 
 `--screenshot` renders for `--after` seconds, saves one frame and quits; `--run=<run-id>` picks
-the run the HUD follows.
+the run the HUD follows (`?run=<run-id>` in a browser).

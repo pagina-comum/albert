@@ -62,6 +62,17 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 - **Linux and macOS.** `./install.sh` installs the harness, and paths are forward-slash
   everywhere.
 
+### New in 2.1
+
+- **Agent looks.** Every agent has its own look: one of 8 bodies, 6 eye styles, 10 things to
+  wear and any color. Restyle an agent by clicking it in the world, or in the console's LOOKS
+  tab; the change shows in the world and on the board at once.
+- **Light theme.** A DARK/LIGHT button in the console, which the world follows live.
+- **Customer and project floors.** Give a customer a house floor (grid, office, blueprint,
+  night, garden, dots, plain, any tint) and let a project override it, even with an image.
+  The floor sits behind the project's board and under the office in the world.
+- **Board avatars.** Cards and the project's team strip wear each role's look.
+
 ---
 
 ## See it
@@ -93,6 +104,18 @@ dispatcher's state, and the project's recurring cards and triggers.
 
 ![Board view: an Acme Retail project with cards in backlog, ready, in progress and blocked, plus a weekday schedule and a GitHub trigger](assets/board.png)
 
+The same board in the light theme, and two other projects on their own floors (an image for
+Widgetworks, a garden for Globex):
+
+![Board view in the light theme on the customer's office floor](previews/kanban-light.png)
+
+| ![Board on a project image floor](previews/kanban-image-floor.png) | ![Board on a garden floor, light theme](previews/kanban-garden-floor.png) |
+|---|---|
+
+**Looks**: restyle any agent and set customer and project floors.
+
+![Looks tab: one card per agent with body, eyes, wears and color](previews/looks-editor-dark.png)
+
 **Trace**: one run as a flame chart of wakes, chunks, producers and critics, with who is
 working right now and their narration.
 
@@ -101,6 +124,12 @@ working right now and their narration.
 **World**: the same run in a Godot office, live over the console's event stream.
 
 ![Albert World: agents at their desks grouped as planning, producers, critics and maintenance, with packets flowing to the core](assets/world.png)
+
+Each project's floor, dark and light, and every look the agents can wear:
+
+![The office on three floors, dark and light](previews/world-floors.png)
+
+![Every body, eye style, accessory and color](previews/looks-gallery-light.png)
 
 Six moments of one run, and a [GIF](previews/world-preview.gif) and [video](previews/world-run.mp4) of all of it:
 

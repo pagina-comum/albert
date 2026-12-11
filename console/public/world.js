@@ -37,7 +37,8 @@
       if (!W.frame) {
         W.frame = el('iframe', 'world-frame');
         W.frame.title = 'Albert world';
-        W.frame.src = '/world/';
+        // the world reads ?theme once at boot, then follows the console's toggle live
+        W.frame.src = '/world/?theme=' + encodeURIComponent(document.documentElement.dataset.theme || 'dark');
         W.frame.setAttribute('allow', 'fullscreen');
         r.replaceChildren(W.frame);
       }

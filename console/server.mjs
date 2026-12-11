@@ -36,7 +36,11 @@ const WORLD_DIR = path.resolve(argValue('--world', path.join(__dirname, 'world')
 // Workspace (customers, projects, boards) and the runtime modules that own its rules. The
 // installer puts the runtime in the store folder; from a repo checkout it is ../harness/runtime.
 const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_WORKSPACE_ROOT || path.join(path.dirname(STORE_ROOT), 'albert-workspace')));
-const RUNTIME_DIR = path.resolve(argValue('--runtime', fs.existsSync(path.join(STORE_ROOT, '_workspace.mjs')) ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
+// The installed copy in the store wins, but only when it is the current set: a store installed
+// by 2.0 has _workspace.mjs without _looks.mjs, and mixing its modules with this console's
+// expectations would fail at the first looks or floor request.
+const STORE_RUNTIME_OK = ['_workspace.mjs', '_trace.mjs', '_looks.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
+const RUNTIME_DIR = path.resolve(argValue('--runtime', STORE_RUNTIME_OK ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
 const BOARD_WRITES = args.includes('--allow-board-writes');
 // Host header allowlist. Published from Docker the console listens on 0.0.0.0, and a hostile
 // page could rebind its own DNS name to 127.0.0.1 to talk to it as if same-origin (which also
@@ -57,9 +61,11 @@ process.env.ALBERT_STORE_ROOT = STORE_ROOT;
 process.env.ALBERT_WORKSPACE_ROOT = WORKSPACE_ROOT;
 let W = null; // _workspace.mjs
 let T = null; // _trace.mjs
+let L = null; // _looks.mjs
 try {
   W = await import(pathToFileURL(path.join(RUNTIME_DIR, '_workspace.mjs')).href);
   T = await import(pathToFileURL(path.join(RUNTIME_DIR, '_trace.mjs')).href);
+  L = await import(pathToFileURL(path.join(RUNTIME_DIR, '_looks.mjs')).href);
 } catch (e) {
   console.error(`runtime modules unavailable in ${RUNTIME_DIR} (${e.message}); board and trace endpoints are off`);
 }
@@ -201,6 +207,7 @@ async function buildRuns() {
   const index = await readJson(path.join(STORE_ROOT, 'index.json'), { active_run_id: null, runs: [] });
   const indexRuns = Array.isArray(index.runs) ? index.runs : [];
   const runs = [];
+  const owners = runOwners();
   for (const r of indexRuns) {
     // A malformed registry entry (non-string id) must not 500 the whole runs list.
     if (!r || typeof r.id !== 'string') continue;
@@ -210,10 +217,15 @@ async function buildRuns() {
     if (!progress || typeof progress !== 'object' || Array.isArray(progress)) progress = {};
     const summary = {};
     for (const k of PROGRESS_SUMMARY_KEYS) summary[k] = progress[k] ?? null;
+    const card = await readJson(path.join(STORE_ROOT, r.id, 'card.json'), null);
+    const owner = ownerForRun(r, owners, card);
     runs.push({
       id: r.id,
       project: r.project_path ? path.basename(r.project_path) : null,
       project_path: r.project_path ?? null,
+      customer_id: owner ? owner.customer : null,
+      project_id: owner ? owner.project : null,
+      background: owner && W ? W.projectBackground(owner.customer, owner.project) : (L ? { ...L.DEFAULT_BACKGROUND, source: 'default' } : null),
       status: progress.status ?? null,
       indexStatus: r.status ?? null,
       progress: summary,
@@ -346,18 +358,112 @@ function buildWorkspace() {
       return {
         id: c.id, name: full.name || c.id, timezone: full.timezone || null,
         allowed_hours: full.allowed_hours || null, week_token_budget: full.week_token_budget || null,
+        background: full.background || null,
       };
     }),
     projects: (ws.projects || []).map((p) => ({
       id: p.id, customer: p.customer, name: p.name || p.id, path: p.path, base_branch: p.base_branch || null,
       counts: boardSummary(W.readBoard(p.customer, p.id)),
+      background: p.background || null,
+      effective_background: W.projectBackground(p.customer, p.id),
     })),
   };
+}
+
+// Which customer/project a run belongs to: the dispatcher writes card.json into runs it
+// launches; runs started by hand are matched by a board card that lists them, then by path.
+function runOwners() {
+  const out = new Map();
+  if (!W) return out;
+  const ws = W.loadWorkspace();
+  for (const p of ws.projects || []) {
+    for (const c of W.readBoard(p.customer, p.id).cards || []) {
+      for (const id of [c.active_run_id, ...(Array.isArray(c.run_ids) ? c.run_ids : [])]) {
+        if (typeof id === 'string' && id) out.set(id, { customer: p.customer, project: p.id });
+      }
+    }
+  }
+  return out;
+}
+
+function ownerForRun(r, owners, card) {
+  if (card && typeof card.customer === 'string' && typeof card.project === 'string') return { customer: card.customer, project: card.project };
+  if (owners.has(r.id)) return owners.get(r.id);
+  if (W && r.project_path) {
+    const base = path.basename(String(r.project_path));
+    const p = (W.loadWorkspace().projects || []).find((x) => x.path && path.basename(String(x.path)) === base);
+    if (p) return { customer: p.customer, project: p.id };
+  }
+  return null;
+}
+
+function buildLooks() {
+  const names = Object.keys(L.DEFAULT_LOOKS);
+  return {
+    catalog: L.CATALOG,
+    looks: L.effectiveLooks(W.readLooks(), names),
+    writable: BOARD_WRITES,
+  };
+}
+
+function writeGuard(req, res) {
+  if (!BOARD_WRITES) return sendJson(res, 403, { error: 'writes are off; start the console with --allow-board-writes' }) || true;
+  if (req.headers['x-albert-board'] !== '1') return sendJson(res, 403, { error: 'missing X-Albert-Board header' }) || true;
+  return false;
+}
+
+async function handleLookWrite(req, res, agent) {
+  if (writeGuard(req, res)) return;
+  let body;
+  try {
+    body = await readBody(req, 4096);
+    const saved = W.setLook(agent, body && body.reset === true ? null : body);
+    broadcast('looks', { agent });
+    return sendJson(res, 200, { agent, saved, look: L.effectiveLooks(W.readLooks(), [agent])[agent] });
+  } catch (e) {
+    return sendJson(res, e.status || 400, { error: e.message });
+  }
+}
+
+async function handleBackgroundWrite(req, res, cust, proj) {
+  if (writeGuard(req, res)) return;
+  try {
+    const body = await readBody(req, 4096);
+    const bg = body && body.clear === true ? null : body;
+    const saved = proj ? W.setProjectBackground(cust, proj, bg) : W.setCustomerBackground(cust, bg);
+    broadcast('workspace', { customer: cust, project: proj || null });
+    return sendJson(res, 200, { background: saved });
+  } catch (e) {
+    return sendJson(res, e.status || 400, { error: e.message });
+  }
+}
+
+const IMAGE_MIME = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp' };
+
+async function serveBackground(res, raw) {
+  if (isUnsafeSegment(raw)) return sendJson(res, 400, { error: 'invalid path' });
+  const file = W.backgroundImagePath(decodeURIComponent(raw));
+  if (!file) return sendJson(res, 400, { error: 'invalid image name' });
+  try {
+    const data = await fsp.readFile(file);
+    // Images come from the workspace, which people fill by hand: never let one be sniffed as
+    // something else, and keep it out of the page's script origin.
+    res.writeHead(200, {
+      'Content-Type': IMAGE_MIME[path.extname(file).toLowerCase()] || 'application/octet-stream',
+      'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': "default-src 'none'; sandbox",
+      'Cache-Control': 'no-cache',
+    });
+    return res.end(data);
+  } catch {
+    return sendJson(res, 404, { error: 'image not found' });
+  }
 }
 
 function buildBoard(cust, proj) {
   if (!W || !W.getProject(cust, proj)) return null;
   return {
+    background: W.projectBackground(cust, proj),
     customer: W.getCustomer(cust),
     project: W.getProject(cust, proj),
     roles: W.readRoles(cust, proj),
@@ -576,8 +682,11 @@ function startWorkspaceWatcher() {
       const parts = filename.toString().split(/[\\/]/);
       if (parts.length === 5 && parts[0] === 'customers' && parts[2] === 'projects' && /^(board|schedules|roles)\.json$/.test(parts[4])) {
         pendingBoards.add(`${parts[1]}/${parts[3]}`);
-      } else if (parts[parts.length - 1] === 'workspace.json') {
+      } else if (parts[parts.length - 1] === 'workspace.json' || (parts.length === 3 && parts[0] === 'customers' && parts[2] === 'customer.json') || parts[0] === 'backgrounds') {
+        // customer.json carries the customer's floor; backgrounds/ holds the images
         pendingBoards.add('*');
+      } else if (parts.length === 1 && parts[0] === 'looks.json') {
+        pendingBoards.add('looks');
       }
       if (boardTimer) clearTimeout(boardTimer);
       boardTimer = setTimeout(flushBoards, 200);
@@ -591,6 +700,7 @@ function flushBoards() {
   boardTimer = null;
   for (const key of pendingBoards) {
     if (key === '*') broadcast('workspace', buildWorkspace());
+    else if (key === 'looks') broadcast('looks', {});
     else {
       const [customer, project] = key.split('/');
       broadcast('board', { customer, project });
@@ -755,9 +865,45 @@ const server = http.createServer(async (req, res) => {
         workspace: !!W,
         trace: !!T,
         board_writes: BOARD_WRITES,
+        looks: !!(W && L),
       });
     }
     if (pathname === '/api/workspace') return sendJson(res, 200, buildWorkspace());
+    if (pathname === '/api/looks') {
+      if (!W || !L) return sendJson(res, 503, { error: 'looks module unavailable' });
+      return sendJson(res, 200, buildLooks());
+    }
+    const lookMatch = pathname.match(/^\/api\/looks\/([^/]+)$/);
+    if (lookMatch) {
+      if (!W || !L) return sendJson(res, 503, { error: 'looks module unavailable' });
+      if (isUnsafeSegment(lookMatch[1])) return sendJson(res, 400, { error: 'invalid path' });
+      const agent = decodeURIComponent(lookMatch[1]);
+      if (req.method === 'POST' || req.method === 'PUT') return await handleLookWrite(req, res, agent);
+      if (!L.isAgentName(agent)) return sendJson(res, 400, { error: 'invalid agent name' });
+      return sendJson(res, 200, { agent, look: L.effectiveLooks(W.readLooks(), [agent])[agent] });
+    }
+    if (pathname === '/api/backgrounds') {
+      if (!W || !L) return sendJson(res, 503, { error: 'workspace module unavailable' });
+      let images = [];
+      try {
+        images = (await fsp.readdir(W.backgroundsDir())).filter((f) => {
+          try { L.backgroundImageName(f); return true; } catch { return false; }
+        }).sort();
+      } catch { images = []; }
+      return sendJson(res, 200, { presets: L.BACKGROUND_PRESETS, palette: L.PALETTE, images, folder: 'backgrounds/ in the workspace' });
+    }
+    const bgImage = pathname.match(/^\/api\/backgrounds\/([^/]+)$/);
+    if (bgImage) {
+      if (!W) return sendJson(res, 503, { error: 'workspace module unavailable' });
+      return await serveBackground(res, bgImage[1]);
+    }
+    const custBg = pathname.match(/^\/api\/customers\/([^/]+)\/background$/);
+    if (custBg) {
+      if (!W) return sendJson(res, 503, { error: 'workspace module unavailable' });
+      if (isUnsafeSegment(custBg[1])) return sendJson(res, 400, { error: 'invalid path' });
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'POST a background' });
+      return await handleBackgroundWrite(req, res, decodeURIComponent(custBg[1]), null);
+    }
     if (pathname === '/api/dispatcher') return sendJson(res, 200, await buildDispatcher());
 
     const boardMatch = pathname.match(/^\/api\/customers\/([^/]+)\/projects\/([^/]+)(?:\/(.+))?$/);
@@ -766,6 +912,7 @@ const server = http.createServer(async (req, res) => {
       if (isUnsafeSegment(rawC) || isUnsafeSegment(rawP)) return sendJson(res, 400, { error: 'invalid path' });
       const cust = decodeURIComponent(rawC);
       const proj = decodeURIComponent(rawP);
+      if (req.method === 'POST' && rest === 'background') return await handleBackgroundWrite(req, res, cust, proj);
       if (req.method === 'POST') return await handleBoardWrite(req, res, cust, proj, rest);
       if (rest !== 'board') return sendJson(res, 404, { error: 'not found' });
       const board = buildBoard(cust, proj);

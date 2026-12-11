@@ -80,7 +80,67 @@
   --z-tooltip: 60;
   --z-modal: 100;
 
+  --scanline: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.14) 0 1px, transparent 1px 3px);
+  --shadow-top: 0 6px 24px rgba(0, 229, 255, 0.05);
+  --glow-active: 0 0 12px rgba(0, 229, 255, 0.12), inset 0 0 10px rgba(0, 229, 255, 0.05);
+  --bg-dock: #04121a;
+  --scrim: rgba(3, 8, 13, 0.82);
+  --violet-hi: #c9a3ff;
+  --floor-base: var(--bg-page);
+  --floor-line: var(--cyan-06);
+
   color-scheme: dark;
+}
+
+/* ============================ light theme ============================ */
+/* Same tokens, daylight values. Accent hues are darkened so text on near-white panels stays
+   readable; the glows become soft shadows; the scanlines go away. */
+:root[data-theme="light"] {
+  --bg-page: #eef2f5;
+  --bg-panel: #ffffff;
+  --bg-panel-2: #f6f9fb;
+  --cyan: #0e7490;
+  --cyan-hi: #0369a1;
+  --gold: #b45309;
+  --gold-hi: #c2410c;
+  --text: #10212b;
+  --dim: #5b6b76;
+  --green: #15803d;
+  --red: #c53030;
+  --violet: #6d28d9;
+  --violet-hi: #5b21b6;
+
+  --cyan-03: rgba(14, 116, 144, 0.04);
+  --cyan-06: rgba(14, 116, 144, 0.07);
+  --cyan-10: rgba(14, 116, 144, 0.10);
+  --cyan-16: rgba(14, 116, 144, 0.16);
+  --cyan-25: rgba(14, 116, 144, 0.24);
+  --cyan-45: rgba(14, 116, 144, 0.45);
+  --cyan-70: rgba(14, 116, 144, 0.70);
+  --gold-10: rgba(180, 83, 9, 0.08);
+  --gold-20: rgba(180, 83, 9, 0.16);
+  --gold-45: rgba(180, 83, 9, 0.45);
+  --green-12: rgba(21, 128, 61, 0.10);
+  --green-40: rgba(21, 128, 61, 0.40);
+  --red-12: rgba(197, 48, 48, 0.10);
+  --red-45: rgba(197, 48, 48, 0.45);
+  --violet-06: rgba(109, 40, 217, 0.05);
+  --violet-12: rgba(109, 40, 217, 0.10);
+  --violet-25: rgba(109, 40, 217, 0.22);
+  --violet-45: rgba(109, 40, 217, 0.45);
+  --violet-70: rgba(109, 40, 217, 0.70);
+
+  --panel-fill: linear-gradient(165deg, rgba(255, 255, 255, 0.94), rgba(246, 249, 251, 0.97));
+  --bloom: 0 1px 2px rgba(16, 33, 43, 0.06), 0 4px 14px rgba(16, 33, 43, 0.05);
+  --bloom-gold: 0 1px 2px rgba(180, 83, 9, 0.10), 0 4px 14px rgba(180, 83, 9, 0.08);
+  --bloom-violet: 0 1px 2px rgba(109, 40, 217, 0.10), 0 4px 14px rgba(109, 40, 217, 0.06);
+  --scanline: none;
+  --shadow-top: 0 4px 16px rgba(16, 33, 43, 0.06);
+  --glow-active: 0 1px 3px rgba(14, 116, 144, 0.18), inset 0 0 0 1px rgba(14, 116, 144, 0.10);
+  --bg-dock: #ffffff;
+  --scrim: rgba(230, 236, 240, 0.82);
+
+  color-scheme: light;
 }
 
 /* ============================ base ============================ */
@@ -121,7 +181,7 @@ body::after {
   inset: 0;
   pointer-events: none;
   z-index: var(--z-scan);
-  background: repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.14) 0 1px, transparent 1px 3px);
+  background: var(--scanline);
   opacity: 0.4;
 }
 
@@ -254,7 +314,7 @@ button {
   padding: 0 var(--s4);
   border-bottom: var(--edge);
   background: linear-gradient(180deg, var(--bg-panel-2), var(--bg-panel));
-  box-shadow: 0 1px 0 var(--cyan-10), 0 6px 24px rgba(0, 229, 255, 0.05);
+  box-shadow: 0 1px 0 var(--cyan-10), var(--shadow-top);
 }
 
 .wordmark {
@@ -389,7 +449,7 @@ button {
   color: var(--cyan-hi);
   border-color: var(--cyan-45);
   background: var(--cyan-06);
-  box-shadow: 0 0 12px rgba(0, 229, 255, 0.12), inset 0 0 10px rgba(0, 229, 255, 0.05);
+  box-shadow: var(--glow-active);
 }
 
 /* ============================ main / views ============================ */
@@ -421,7 +481,7 @@ button {
   display: flex;
   flex-direction: column;
   overflow: hidden;
-  background: #04121a; /* opaque: the dock floats over live views */
+  background: var(--bg-dock); /* opaque: the dock floats over live views */
   opacity: 0;
   transform: translateY(16px);
   visibility: hidden;
@@ -1479,7 +1539,7 @@ button {
 
 #modal { position: fixed; inset: 0; z-index: var(--z-modal); display: flex; align-items: center; justify-content: center; }
 #modal[hidden] { display: none; }
-.modal-scrim { position: absolute; inset: 0; background: rgba(3, 8, 13, 0.82); backdrop-filter: blur(2px); }
+.modal-scrim { position: absolute; inset: 0; background: var(--scrim); backdrop-filter: blur(2px); }
 .modal-panel {
   position: relative;
   width: min(920px, calc(100vw - 2 * var(--s5)));

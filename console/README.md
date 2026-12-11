@@ -102,6 +102,12 @@ header with 421 (DNS-rebinding guard).
 6. **Trace** - one run as a flame chart of spans, who is working now, and the agents' narration.
    See `docs/tracing.md`.
 7. **World** - the Godot office view (`world/`), when its web export is present.
+8. **Looks** - every agent's look (body, eyes, accessory, color) and every customer's and
+   project's floor, edited in place. See `docs/workspace.md`.
+
+The **DARK/LIGHT** button in the top bar switches the theme. The choice is kept in the
+browser (`albert.theme`); with none saved, the console follows the system setting. The world
+follows the console live.
 
 ## Claude Code session tracking
 
@@ -136,4 +142,9 @@ counts Bash calls by tool name, not what they ran).
 - `POST /api/customers/:c/projects/:p/cards` and `POST .../cards/:id/move` - only with
   `--allow-board-writes` and the header `X-Albert-Board: 1`
 - `GET /api/runs/:id/trace` and `GET /api/runs/:id/trace.otlp`
+- `GET /api/looks` (catalog plus every agent's effective look) and `GET /api/looks/:agent`
+- `GET /api/backgrounds` (presets, palette, images) and `GET /api/backgrounds/:file`
+- `POST /api/looks/:agent` (a partial look, or `{"reset": true}`),
+  `POST /api/customers/:c/background` and `POST /api/customers/:c/projects/:p/background`
+  (`{"preset", "tint", "image"}`, or `{"clear": true}`). Same guard as the board writes.
 - `GET /world/...` - the Godot web export

@@ -1221,13 +1221,21 @@ function agentCard(agent, isWorking) {
   const card = addCorners(el('article', 'agent-card panel' + (isWorking ? ' working' : '')));
   card.dataset.agent = agent.name;
 
-  const emblem = svg('svg', { class: 'emblem', viewBox: '0 0 64 64', 'aria-hidden': 'true' });
-  emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 28, class: 'emb-ring', fill: 'none' }));
-  emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 22, class: 'emb-dash rot-slow', fill: 'none', 'stroke-dasharray': '3 5' }));
-  const gg = classGlyph(agent.class);
-  gg.setAttribute('transform', 'translate(32 32)');
-  emblem.appendChild(gg);
-  card.appendChild(emblem);
+  // Agents wear their look (looks.js) once it has loaded; A.L.B.E.R.T. keeps the core glyph.
+  const looks = window.AlbertLooks;
+  if (looks && looks.ready && canonAgent(agent.name) !== ALBERT_ID) {
+    const wrap = el('div', 'emblem emblem-avatar');
+    wrap.appendChild(looks.avatar(agent.name, { size: 64, cls: agent.class }));
+    card.appendChild(wrap);
+  } else {
+    const emblem = svg('svg', { class: 'emblem', viewBox: '0 0 64 64', 'aria-hidden': 'true' });
+    emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 28, class: 'emb-ring', fill: 'none' }));
+    emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 22, class: 'emb-dash rot-slow', fill: 'none', 'stroke-dasharray': '3 5' }));
+    const gg = classGlyph(agent.class);
+    gg.setAttribute('transform', 'translate(32 32)');
+    emblem.appendChild(gg);
+    card.appendChild(emblem);
+  }
 
   const body = el('div', 'agent-body');
   body.appendChild(el('h3', 'agent-name', canonAgent(agent.name) === ALBERT_ID ? 'A.L.B.E.R.T.' : agent.name.toUpperCase()));
@@ -3450,7 +3458,7 @@ function wireModal() {
 
 // board, trace and world are rendered by board.js, trace.js and world.js through
 // window.AlbertViews, so this file only routes to them.
-const VIEWS = ['fleet', 'comms', 'graph', 'sessions', 'board', 'trace', 'world'];
+const VIEWS = ['fleet', 'comms', 'graph', 'sessions', 'board', 'trace', 'world', 'looks'];
 const VIEW_KEY = 'hc.view';
 
 // Remember the last tab so a refresh does not always dump the user back on Graph.
@@ -3662,7 +3670,7 @@ function openStream() {
     }
   });
   // 2.0 streams consumed by board.js, trace.js and world.js.
-  for (const name of ['board', 'workspace', 'dispatcher']) {
+  for (const name of ['board', 'workspace', 'dispatcher', 'looks']) {
     es.addEventListener(name, (e) => {
       const msg = safeParse(e.data);
       if (msg) emitExt(name, msg);
@@ -3721,5 +3729,12 @@ async function boot() {
 
 // What the extension views may use. Read-only helpers and state; nothing here writes.
 window.Albert = { state, el, fetchJSON, makePill, fmtRel, setView, esc };
+
+// Looks load after the first render; redraw the views that show avatars when they arrive or
+// change (an edit in the LOOKS tab, another tab's edit over SSE, a theme switch).
+window.addEventListener('albert:looks-changed', () => {
+  if (state.view === 'fleet') renderFleet();
+  else if (state.view === 'board' && window.AlbertViews && window.AlbertViews.board) window.AlbertViews.board.show();
+});
 
 boot();

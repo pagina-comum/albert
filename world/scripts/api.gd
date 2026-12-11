@@ -68,6 +68,39 @@ func get_json(path: String) -> Variant:
 	return JSON.parse_string(body.get_string_from_utf8())
 
 
+## Raw bytes (background images). Null on any failure: the floor just keeps its preset.
+func get_bytes(path: String) -> Variant:
+	var req := HTTPRequest.new()
+	req.timeout = 20.0
+	add_child(req)
+	if req.request(base_url + path) != OK:
+		req.queue_free()
+		return null
+	var res: Array = await req.request_completed
+	req.queue_free()
+	if int(res[0]) != HTTPRequest.RESULT_SUCCESS or int(res[1]) != 200:
+		return null
+	return res[3]
+
+
+## POSTs JSON with the console's write header. Returns [status, parsed body or null]; status
+## 403 means the console is read-only (started without --allow-board-writes).
+func post_json(path: String, payload: Variant) -> Array:
+	var req := HTTPRequest.new()
+	req.timeout = 15.0
+	add_child(req)
+	var headers := PackedStringArray(["Content-Type: application/json", "X-Albert-Board: 1"])
+	if req.request(base_url + path, headers, HTTPClient.METHOD_POST, JSON.stringify(payload)) != OK:
+		req.queue_free()
+		return [0, null]
+	var res: Array = await req.request_completed
+	req.queue_free()
+	if int(res[0]) != HTTPRequest.RESULT_SUCCESS:
+		return [0, null]
+	var body: PackedByteArray = res[3]
+	return [int(res[1]), JSON.parse_string(body.get_string_from_utf8())]
+
+
 # ---------------------------------------------------------------- web stream
 
 func _open_web_stream() -> void:

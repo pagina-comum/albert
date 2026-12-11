@@ -188,7 +188,9 @@
       main.append(emptyPanel('NO PROJECT', 'Pick a project on the left, or add one with node _workspace.mjs project add.'));
       return main;
     }
-    const { project, roles, board, schedules, customer } = B.data;
+    const { project, roles, board, schedules, customer, background } = B.data;
+    // The project's floor (else its customer's) sits behind the columns, as in the world.
+    if (window.AlbertLooks) window.AlbertLooks.applyFloor(main, background);
     const head = el('div', 'board-head');
     const title = el('h2', 'section-title', `// ${customer ? customer.name : project.customer} / ${project.name || project.id}`);
     head.append(title);
@@ -198,7 +200,25 @@
     chips.append(el('span', 'board-chip', `wip: ${(roles.wip && roles.wip.in_progress) || 1}`));
     chips.append(el('span', 'board-chip', `telemetry: ${roles.telemetry}`));
     if ((roles.extra_gates || []).length) chips.append(el('span', 'board-chip', `gates: ${roles.extra_gates.join(', ')}`));
+    if (background) {
+      const floor = el('button', 'board-chip board-chip-btn', `floor: ${background.image || background.preset} (${background.source})`);
+      floor.type = 'button';
+      floor.title = 'Change floors and agent looks';
+      floor.addEventListener('click', () => A.setView('looks'));
+      chips.append(floor);
+    }
     head.append(chips);
+    // The team this project may staff, as they look in the world.
+    if (window.AlbertLooks && window.AlbertLooks.ready) {
+      const team = el('div', 'board-team');
+      for (const r of roles.allowed_roles || []) {
+        const who = el('span', 'board-team-member');
+        who.title = r;
+        who.append(window.AlbertLooks.avatar('loop-' + r, { size: 34 }), el('span', '', r));
+        team.append(who);
+      }
+      head.append(team);
+    }
     main.append(head);
     if (B.error) {
       const err = el('div', 'board-error', B.error);
@@ -256,6 +276,11 @@
       k.addEventListener('dragstart', () => { B.dragId = card.id; });
     }
     const top = el('div', 'board-card-top');
+    if (window.AlbertLooks && window.AlbertLooks.ready) {
+      const who = el('span', 'board-card-avatar');
+      who.append(window.AlbertLooks.avatar('loop-' + (card.role || 'worker'), { size: 26 }));
+      top.append(who);
+    }
     top.append(el('span', 'board-card-id num', card.id));
     if (card.initiator === 'schedule') top.append(el('span', 'board-tag t-sched', 'SCHEDULE'));
     if (card.initiator === 'event') top.append(el('span', 'board-tag t-event', 'EVENT'));

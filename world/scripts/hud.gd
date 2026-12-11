@@ -1,18 +1,26 @@
 extends Node2D
 ## Heads-up display on its own CanvasLayer: the followed run (status, iteration, token budget),
 ## the board totals, the dispatcher and usage-limit state, a ticker of recent events, the
-## selected agent, and the sleep overlay while a usage limit is in force.
+## selected agent with its look customiser, and the sleep overlay while a usage limit is in
+## force. Colors come from WorldPalette, so the HUD follows the theme.
 
 var world: Node = null
 var connected: bool = false
 var selected: Variant = null
 var _t: float = 0.0
 
-const CYAN := Color(0.13, 0.83, 0.93)
-const GOLD := Color(1.0, 0.69, 0.0)
-const DIM := Color(0.36, 0.48, 0.54)
-const TEXT := Color(0.81, 0.91, 0.95)
-const VIOLET := Color(0.69, 0.48, 1.0)
+var CYAN := Color(0.13, 0.83, 0.93)
+var GOLD := Color(1.0, 0.69, 0.0)
+var DIM := Color(0.36, 0.48, 0.54)
+var TEXT := Color(0.81, 0.91, 0.95)
+var VIOLET := Color(0.69, 0.48, 1.0)
+var RED := Color(1.0, 0.36, 0.36)
+var GREEN := Color(0.18, 0.84, 0.48)
+## Customiser buttons drawn this frame: [Rect2, part, step]; part "reset" resets the look.
+var _buttons: Array = []
+var _look_msg: String = ""
+var _look_msg_until: float = 0.0
+const LOOK_PARTS := [["body", "BODY"], ["eyes", "EYES"], ["accessory", "WEARS"], ["color", "COLOR"]]
 const COLUMNS := ["backlog", "ready", "in_progress", "review", "needs_you", "done", "blocked"]
 ## Short enough for a 56px column at 8px: the long names used to be cut mid-word.
 const COLUMN_LABELS := {"in_progress": "DOING", "needs_you": "YOU"}
@@ -24,8 +32,16 @@ func _process(delta: float) -> void:
 
 
 func _draw() -> void:
-	if world == null:
+	if world == null or not (world.get("_gallery_rows") as Array).is_empty():
 		return
+	CYAN = WorldPalette.accent()
+	GOLD = WorldPalette.gold()
+	DIM = WorldPalette.dim()
+	TEXT = WorldPalette.text()
+	VIOLET = WorldPalette.violet()
+	RED = WorldPalette.red()
+	GREEN = WorldPalette.green()
+	_buttons.clear()
 	var font := ThemeDB.fallback_font
 	var vp := get_viewport_rect().size
 	var run_id: String = world.get("focus_run")
@@ -35,7 +51,7 @@ func _draw() -> void:
 	# sleep overlay first, so the panels stay readable over it
 	var wake_ms := _sleep_until(progress)
 	if wake_ms > 0.0:
-		draw_rect(Rect2(Vector2.ZERO, vp), Color(0.0, 0.0, 0.02, 0.55))
+		draw_rect(Rect2(Vector2.ZERO, vp), WorldPalette.sleep_veil())
 		var left := maxf(0.0, wake_ms / 1000.0 - Time.get_unix_time_from_system())
 		var zz := "Z z z"
 		for i in 3:
@@ -48,8 +64,8 @@ func _draw() -> void:
 	# top-left: title, connection, followed run
 	_panel(Rect2(16, 14, 430, 104))
 	draw_string(font, Vector2(30, 38), "ALBERT  WORLD", HORIZONTAL_ALIGNMENT_LEFT, -1, 15, CYAN)
-	draw_circle(Vector2(176, 33), 4, GOLD if connected else Color(1.0, 0.36, 0.36))
-	draw_string(font, Vector2(186, 38), "LIVE" if connected else "OFFLINE", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, GOLD if connected else Color(1.0, 0.36, 0.36))
+	draw_circle(Vector2(176, 33), 4, GOLD if connected else RED)
+	draw_string(font, Vector2(186, 38), "LIVE" if connected else "OFFLINE", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, GOLD if connected else RED)
 	draw_string(font, Vector2(30, 62), run_id if run_id != "" else "no runs yet", HORIZONTAL_ALIGNMENT_LEFT, 300, 12, TEXT)
 	draw_string(font, Vector2(340, 62), status.to_upper(), HORIZONTAL_ALIGNMENT_RIGHT, 92, 12, _status_color(status))
 	var spent := float(progress.get("tokens_spent", 0))
@@ -60,8 +76,15 @@ func _draw() -> void:
 		var w := 400.0
 		draw_rect(Rect2(30, 94, w, 5), Color(CYAN, 0.12))
 		var k := clampf(spent / cap, 0.0, 1.0)
-		draw_rect(Rect2(30, 94, w * k, 5), GOLD if k < 0.85 else Color(1.0, 0.36, 0.36))
-	draw_string(font, Vector2(30, 112), "TAB: next run   CLICK: inspect agent", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, DIM)
+		draw_rect(Rect2(30, 94, w * k, 5), GOLD if k < 0.85 else RED)
+	draw_string(font, Vector2(30, 112), "TAB: next run   CLICK: inspect and restyle agent   T: theme", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, DIM)
+	var run: Dictionary = world.call("_focused_run")
+	if run.get("customer_id") != null and run.get("project_id") != null:
+		var bg: Dictionary = run.get("background", {}) if run.get("background") is Dictionary else {}
+		var where := "%s / %s" % [String(run["customer_id"]), String(run["project_id"])]
+		if bg.has("preset"):
+			where += "   floor: %s%s" % [String(bg.get("image")) if bg.get("image") != null else String(bg["preset"]), " (%s)" % String(bg.get("source", "")) if bg.get("source") != null else ""]
+		draw_string(font, Vector2(30, 84), where, HORIZONTAL_ALIGNMENT_RIGHT, 400, 10, DIM)
 
 	# top-right: board totals and dispatcher
 	var bx := vp.x - 446
@@ -80,7 +103,7 @@ func _draw() -> void:
 	var dcol := DIM
 	if d.get("present", false):
 		dtext = "DISPATCHER UP" if d.get("alive", false) else "DISPATCHER DOWN"
-		dcol = Color(0.18, 0.84, 0.48) if d.get("alive", false) else Color(1.0, 0.36, 0.36)
+		dcol = GREEN if d.get("alive", false) else RED
 	draw_string(font, Vector2(bx + 120, 36), dtext, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, dcol)
 	if d.get("rate_limit") is Dictionary and not d["rate_limit"].get("expired", false):
 		draw_string(font, Vector2(bx + 260, 36), "USAGE LIMIT", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, VIOLET)
@@ -93,11 +116,14 @@ func _draw() -> void:
 	for i in ticker.size():
 		draw_string(font, Vector2(30, ty + i * 16.0), String(ticker[i]), HORIZONTAL_ALIGNMENT_LEFT, 530, 11, Color(TEXT, 1.0 - i * 0.12))
 
-	# bottom-right: selected agent
+	# bottom-right: selected agent, and its look customiser
 	if selected != null and is_instance_valid(selected):
 		var a: Node2D = selected
-		var r := Rect2(vp.x - 446, vp.y - 150, 430, 134)
+		var custom := String(a.get("agent_name")) != "albert"
+		var r := Rect2(vp.x - 446, vp.y - (230 if custom else 150), 430, 214 if custom else 134)
 		_panel(r)
+		if custom:
+			_draw_customiser(font, a, Rect2(r.position + Vector2(0, 134), Vector2(r.size.x, 80)))
 		draw_string(font, r.position + Vector2(14, 24), String(a.get("display_name")).to_upper(), HORIZONTAL_ALIGNMENT_LEFT, -1, 13, a.get("color"))
 		draw_string(font, r.position + Vector2(220, 24), "%s  %s" % [String(a.get("agent_class")), String(a.get("model"))], HORIZONTAL_ALIGNMENT_RIGHT, 196, 10, DIM)
 		var spans: Dictionary = a.get("open_spans")
@@ -117,8 +143,59 @@ func _draw() -> void:
 			draw_string(font, r.position + Vector2(14, 122), "> " + thought, HORIZONTAL_ALIGNMENT_LEFT, 400, 10, VIOLET)
 
 
+func _draw_customiser(font: Font, a: Node2D, r: Rect2) -> void:
+	draw_line(r.position + Vector2(14, 0), r.position + Vector2(r.size.x - 14, 0), Color(CYAN, 0.2), 1.0)
+	draw_string(font, r.position + Vector2(14, 15), "LOOK", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, CYAN)
+	var look: Dictionary = a.call("look")
+	var x := r.position.x + 14.0
+	var y := r.position.y + 36.0
+	for part in LOOK_PARTS:
+		var w := 96.0
+		var box := Rect2(x, y, w, 22)
+		draw_rect(box, Color(CYAN, 0.06))
+		draw_rect(box, Color(CYAN, 0.3), false, 1.0)
+		var prev := Rect2(x, y, 16, 22)
+		var next := Rect2(x + w - 16, y, 16, 22)
+		draw_string(font, prev.position + Vector2(4, 15), "<", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, CYAN)
+		draw_string(font, next.position + Vector2(4, 15), ">", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, CYAN)
+		draw_string(font, Vector2(x + 16, y - 3), part[1], HORIZONTAL_ALIGNMENT_LEFT, -1, 8, DIM)
+		draw_string(font, Vector2(x + 16, y + 15), String(look.get(part[0], "")), HORIZONTAL_ALIGNMENT_CENTER, w - 32, 10, TEXT)
+		_buttons.append([prev, part[0], -1])
+		_buttons.append([next, part[0], 1])
+		x += w + 4
+	var reset := Rect2(r.position.x + 14, r.position.y + 62, 52, 14)
+	draw_string(font, reset.position + Vector2(0, 11), "RESET", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, DIM)
+	_buttons.append([reset, "reset", 0])
+	if _look_msg != "" and _t < _look_msg_until:
+		draw_string(font, r.position + Vector2(80, 73), _look_msg, HORIZONTAL_ALIGNMENT_LEFT, 330, 9, GOLD if _look_msg != "saved" else GREEN)
+
+
+## Called by the world before it treats a click as picking an agent. True if a HUD button
+## took the click.
+func handle_click(pos: Vector2) -> bool:
+	if selected == null or not is_instance_valid(selected):
+		return false
+	for b in _buttons:
+		if (b[0] as Rect2).has_point(pos):
+			_apply_button(selected, String(b[1]), int(b[2]))
+			return true
+	# clicks inside the panel never deselect the agent
+	var vp := get_viewport_rect().size
+	return Rect2(vp.x - 446, vp.y - 230, 430, 214).has_point(pos)
+
+
+func _apply_button(bot: Node2D, part: String, step: int) -> void:
+	var msg: String
+	if part == "reset":
+		msg = await world.call("reset_look", bot)
+	else:
+		msg = await world.call("change_look", bot, part, step)
+	_look_msg = msg
+	_look_msg_until = _t + 3.0
+
+
 func _panel(r: Rect2) -> void:
-	draw_rect(r, Color(0.02, 0.04, 0.07, 0.86))
+	draw_rect(r, WorldPalette.panel_fill())
 	draw_rect(r, Color(CYAN, 0.25), false, 1.0)
 	var b := 10.0
 	draw_line(r.position, r.position + Vector2(b, 0), Color(CYAN, 0.8), 1.0)
@@ -149,11 +226,11 @@ func _status_color(s: String) -> Color:
 		"sleeping":
 			return VIOLET
 		"done", "converged":
-			return Color(0.18, 0.84, 0.48)
+			return GREEN
 		"checkpoint", "awaiting_deploy_approval":
 			return GOLD
 		"failed", "stuck", "budget_exhausted", "stopped":
-			return Color(1.0, 0.36, 0.36)
+			return RED
 	return DIM
 
 

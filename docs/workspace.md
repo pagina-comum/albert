@@ -20,6 +20,8 @@ issue) and from Hermes (heartbeat reclaim of dead workers).
       roles.json                          which roles and models this project may use
       board.json                          the cards
       schedules.json                      recurring cards and event triggers
+  looks.json                              per-agent look overrides (body, eyes, accessory, color)
+  backgrounds/                            floor images: png, jpg, jpeg or webp
 ```
 
 Everything is JSON, written atomically under a file lock, so the console, the chat, the CLI
@@ -148,6 +150,34 @@ loopback (`ALBERT_HOOK_HOST`, `ALBERT_HOOK_PORT`, default `127.0.0.1:4402`) and 
 secrets in constant time. The request body becomes part of the card's goal inside an
 `<event>` fence that the orchestrator treats as untrusted data.
 
+## Looks and floors
+
+Agents look the same in every project: one `looks.json` per workspace, holding only what you
+changed. A missing or invalid entry falls back to the agent's built-in default.
+
+```bash
+node _workspace.mjs look get loop-worker
+node _workspace.mjs look set loop-worker --body round --eyes happy --accessory headset --color coral
+node _workspace.mjs look reset loop-worker
+```
+
+Floors (backgrounds) belong to a customer or a project. A project's floor beats its
+customer's, which beats the default grid. That lets each customer have a house style and a
+project stand out when it needs to.
+
+```bash
+node _workspace.mjs customer background acme --preset office --tint "#f5b300"
+cp skyline.png ~/.claude/albert-workspace/backgrounds/
+node _workspace.mjs project background acme shop --preset plain --image skyline.png
+node _workspace.mjs project background acme shop --clear      # back to the customer's floor
+```
+
+Presets: grid, office, blueprint, night, garden, dots, plain. `--tint` takes a palette name
+(amber, cyan, violet, green, coral, rose, sky, lime, slate, gold) or `#rrggbb`. Images must
+sit directly in `backgrounds/` with a plain name; the console serves them with `nosniff` and a
+sandbox policy, and refuses any other path. The floor shows behind the project's board in
+the console and under the office in the world.
+
 ## Driving it from the console and the chat
 
 - **Console BOARD tab.** Customers and projects on the left, the dispatcher's status and any
@@ -156,3 +186,6 @@ secrets in constant time. The request body becomes part of the card's goal insid
 - **Chat.** In cards mode, "start a run on shop to add a health endpoint" becomes a READY
   card. The concierge also has `add_card`, `move_card`, `add_schedule`, `pause_schedule` and
   `resume_run`, and answers "what is waiting on me" from the `needs_you` cards.
+- **Console LOOKS tab.** Every agent's look and every customer's and project's floor, edited
+  in place (needs `--allow-board-writes`). Board cards and the team strip above the columns
+  wear the role's look.

@@ -17,6 +17,7 @@
 import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
 
 const outArg = process.argv[2];
 if (!outArg) {
@@ -555,6 +556,47 @@ function spanEvents(run, rows) {
   ]).concat([{ ts: agoIso(600), run_id: run.id, project: run.project, type: 'run.sleeping', actor: 'controller', target: 'run', trace_id: run.id, span_id: 'e600', parent_id: null, phase: 'instant', summary: 'usage limit; sleeping until ' + limit.wake_at }]));
 }
 
+/* ---- a background image, encoded with node:zlib so the demo stays dependency-free ---- */
+function demoBackgroundPng(w, h) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const c = Buffer.alloc(4);
+    c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  // A soft dusk gradient with low rolling hills: enough shape to prove images render.
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 3 + 1)] = 0;
+    for (let x = 0; x < w; x++) {
+      const t = y / h;
+      const hill = h * (0.72 + 0.06 * Math.sin(x / 70) + 0.03 * Math.sin(x / 23));
+      const ground = y > hill;
+      const r = ground ? 18 + 10 * t : 40 + 120 * t;
+      const g = ground ? 40 + 20 * t : 36 + 50 * t;
+      const b = ground ? 46 : 92 + 40 * (1 - t);
+      const o = y * (w * 3 + 1) + 1 + x * 3;
+      raw[o] = r; raw[o + 1] = g; raw[o + 2] = b;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
 /* ---- workspace: two customers, boards wired to the demo runs ---- */
 {
   process.env.ALBERT_WORKSPACE_ROOT = WORKSPACE_ROOT;
@@ -582,6 +624,17 @@ function spanEvents(run, rows) {
   live('globex', 'site', { title: 'Fix the hero layout at 390px', goal: 'The hero CTA overflows at narrow widths.', role: 'designer', priority: 1, labels: 'ui,mobile' }, 'in_progress', 'run-5a61f0', { status: 'sleeping', sleeping_until: new Date(NOW + 48 * 60 * 1000).toISOString() });
   live('globex', 'site', { title: 'Publish the launch blog post', goal: 'Write and publish the post.', role: 'worker', priority: 3 }, 'done', 'run-2c88a1', { status: 'done' });
   W.addCard('globex', 'site', { title: 'Lighthouse pass on the pricing page', goal: 'Accessibility 100, performance 90+.', role: 'designer', priority: 2, column: 'ready', labels: 'a11y' });
+
+  // Floors: acme's office is inherited by store and overridden by widgets (an image);
+  // globex's night is overridden by site's garden. A couple of agents are customized.
+  W.setCustomerBackground('acme', { preset: 'office', tint: '#f5b300' });
+  mkdirSync(W.backgroundsDir(), { recursive: true });
+  writeFileSync(join(W.backgroundsDir(), 'widgetworks.png'), demoBackgroundPng(800, 450));
+  W.setProjectBackground('acme', 'widgets', { preset: 'plain', image: 'widgetworks.png' });
+  W.setCustomerBackground('globex', { preset: 'night' });
+  W.setProjectBackground('globex', 'site', { preset: 'garden', tint: '#2ed67a' });
+  W.setLook('loop-worker', { color: 'coral', accessory: 'headset' });
+  W.setLook('code-reviewer', { accessory: 'crown' });
 
   writeJson(join(RUNS_ROOT, '_dispatcher.json'), {
     updated_at: iso(NOW), children: [

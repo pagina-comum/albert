@@ -11,6 +11,11 @@
 //       roles.json      which producers may run, model cap, extra gates, budgets, wip, telemetry
 //       board.json      columns, wip, cards[]
 //       schedules.json  recurring card templates (cron) and event triggers
+//   <workspace>/looks.json                           per-agent look overrides (see _looks.mjs)
+//   <workspace>/backgrounds/                         images a customer or project floor may use
+//
+// Backgrounds live on the customer (customer.json `background`) and the project (its
+// workspace.json entry's `background`); the project's wins.
 //
 // Column rules: people and the chat move cards among backlog, ready and blocked, and may
 // reopen a done card into ready with a note. Only the dispatcher moves a card into
@@ -24,6 +29,7 @@ import { isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseCron, minIntervalMinutes, nextRun } from "./_cron.mjs";
 import { childDir, isDir, isSafeSegment, readJsonOr, updateJson, workspaceRoot, writeJsonAtomic } from "./_store.mjs";
+import { backgroundImageName, effectiveBackground, isAgentName, validateBackground, validateLook } from "./_looks.mjs";
 
 export const COLUMNS = ["backlog", "ready", "in_progress", "review", "needs_you", "done", "blocked"];
 export const HUMAN_COLUMNS = new Set(["backlog", "ready", "blocked"]);
@@ -215,6 +221,75 @@ export function addProject(cust, id, { path, name, platform, baseBranch } = {}) 
   updateJson(join(dir, "board.json"), null, (b) => normalizeBoard(b));
   updateJson(join(dir, "schedules.json"), {}, (s) => (Object.keys(s).length ? s : { ...DEFAULT_SCHEDULES }));
   return project;
+}
+
+// --- looks and backgrounds ---------------------------------------------------------------
+
+function looksFile() {
+  return join(root(), "looks.json");
+}
+
+export function backgroundsDir() {
+  return join(root(), "backgrounds");
+}
+
+/** Saved look overrides only: {agent: {body?, eyes?, accessory?, color?}}. */
+export function readLooks() {
+  const l = readJsonOr(looksFile(), null);
+  return l && typeof l.agents === "object" && l.agents ? l.agents : {};
+}
+
+/** Merges a validated patch into one agent's look; `null` resets the agent to its default. */
+export function setLook(agent, patch) {
+  if (!isAgentName(agent)) throw new Error(`invalid agent name: ${agent}`);
+  const clean = patch === null ? null : validateLook(patch);
+  let saved = null;
+  updateJson(looksFile(), {}, (l) => {
+    const agents = { ...(l.agents || {}) };
+    if (clean === null) delete agents[agent];
+    else agents[agent] = { ...(agents[agent] || {}), ...clean };
+    saved = agents[agent] || null;
+    return { version: 1, agents };
+  });
+  return saved;
+}
+
+export function setCustomerBackground(cust, bg) {
+  const c = getCustomer(cust);
+  if (!c) throw new Error(`no such customer: ${cust}`);
+  const clean = validateBackground(bg);
+  writeJsonAtomic(join(customerDir(cust), "customer.json"), { ...c, background: clean });
+  return clean;
+}
+
+export function setProjectBackground(cust, proj, bg) {
+  if (!getProject(cust, proj)) throw new Error(`no such project: ${cust}/${proj}`);
+  const clean = validateBackground(bg);
+  updateJson(wsFile(), {}, (ws) => ({
+    version: 1,
+    customers: ws.customers || [],
+    projects: (ws.projects || []).map((p) => (p.customer === cust && p.id === proj ? { ...p, background: clean } : p)),
+  }));
+  return clean;
+}
+
+/** The floor a project's runs are drawn on: the project's background, else the customer's. */
+export function projectBackground(cust, proj) {
+  return effectiveBackground(getCustomer(cust)?.background || null, getProject(cust, proj)?.background || null);
+}
+
+/** Absolute path of a background image, or null when the name is unsafe or the file is missing. */
+export function backgroundImagePath(name) {
+  try {
+    return join(backgroundsDir(), backgroundImageName(name));
+  } catch {
+    return null;
+  }
+}
+
+function backgroundFlags(flags) {
+  if (flags.clear === "true") return null;
+  return { preset: flags.preset, tint: flags.tint, image: flags.image };
 }
 
 export function setRoles(cust, proj, patch) {
@@ -497,6 +572,10 @@ export function initDemo() {
   addCustomer("globex", { name: "Globex", weekTokens: 8000000 });
   addProject("globex", "site", { path: "globex-site", name: "globex-site" });
   addCard("globex", "site", { title: "Fix the hero layout at 390px", goal: "The hero CTA overflows at narrow widths.", role: "designer", priority: 1, column: "ready", labels: "ui,mobile" });
+  // One customer floor inherited by its project, one customer overridden by its project.
+  setCustomerBackground("acme", { preset: "office", tint: "#f5b300" });
+  setCustomerBackground("globex", { preset: "night" });
+  setProjectBackground("globex", "site", { preset: "garden", tint: "#2ed67a" });
   return loadWorkspace();
 }
 
@@ -523,6 +602,11 @@ const HELP = `usage: node _workspace.mjs <command> ...
   schedule list <cust> <proj>
   trigger add <cust> <proj> --kind webhook|github [--repository o/r] [--events pull_request.opened] --title T [card fields]
   board <cust> <proj>
+  customer background <cust> [--preset grid|office|blueprint|night|garden|dots|plain] [--tint #rrggbb] [--image file.png] | --clear
+  project background <cust> <proj> [same flags]        the project's floor wins over the customer's
+  look get [<agent>]
+  look set <agent> [--body B] [--eyes E] [--accessory A] [--color C]    see _looks.mjs for the catalog
+  look reset <agent>
   init-demo`;
 
 function parseArgs(argv) {
@@ -592,6 +676,11 @@ export function cli(argv, out = (o) => process.stdout.write((typeof o === "strin
       if (!c || !p) throw new Error(HELP);
       return out(readBoard(c, p));
     }
+    case "customer background": need(1); return out(setCustomerBackground(pos[0], backgroundFlags(flags)));
+    case "project background": need(2); return out(setProjectBackground(pos[0], pos[1], backgroundFlags(flags)));
+    case "look get": return out(pos[0] ? readLooks()[pos[0]] || null : readLooks());
+    case "look set": need(1); return out(setLook(pos[0], { ...(flags.body ? { body: flags.body } : {}), ...(flags.eyes ? { eyes: flags.eyes } : {}), ...(flags.accessory ? { accessory: flags.accessory } : {}), ...(flags.color ? { color: flags.color } : {}) }));
+    case "look reset": need(1); return out(setLook(pos[0], null));
     case "init-demo": return out(initDemo());
     default:
       throw new Error(HELP);
