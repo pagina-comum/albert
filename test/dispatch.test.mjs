@@ -210,3 +210,21 @@ test("webhook server: 403 without the secret, 202 and a ready card with it", asy
     sb.restore();
   }
 });
+
+test("a paused dispatcher keeps the board but launches nothing", async () => {
+  const sb = sandbox();
+  try {
+    setup(sb);
+    W.addCard("acme", "store", { title: "t", column: "ready" });
+    const calls = [];
+    const paused = { ...D.configFromEnv({ ALBERT_DISPATCH_PAUSED: "1", ALBERT_DISPATCH_PAUSED_REASON: "no login" }), hookPort: 0, githubPollSeconds: 0 };
+    const d = D.createDispatcher({ config: paused, spawnRun: stubSpawner(calls), log: () => {} });
+    await d.tick();
+    assert.equal(calls.length, 0);
+    assert.equal(W.getCard("acme", "store", "C-1").column, "ready");
+    const state = JSON.parse(readFileSync(join(sb.ALBERT_STORE_ROOT, "_dispatcher.json"), "utf8"));
+    assert.deepEqual(state.paused, { reason: "no login" });
+  } finally {
+    sb.restore();
+  }
+});

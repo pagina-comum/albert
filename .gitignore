@@ -42,3 +42,6 @@ desktop.ini
 # Godot editor cache and the web export the console serves (built, not source)
 world/.godot/
 console/world/
+
+# The compose template is source; only the real .env stays local.
+!.env.example

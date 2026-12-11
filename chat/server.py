@@ -32,15 +32,18 @@ from chainlit.utils import mount_chainlit
 
 HOST = os.environ.get("ALBERT_CHAT_HOST", "127.0.0.1")
 PORT = os.environ.get("ALBERT_CHAT_PORT", "4401")
+# Inside Docker the service listens on 4401 but the browser sees whatever host port compose
+# published; the Origin the browser sends carries that public port.
+PUBLIC_PORT = os.environ.get("ALBERT_CHAT_PUBLIC_PORT", PORT)
 
 # Only this service's own origins. The console embeds the chat in an iframe, and an
 # iframe's requests carry the IFRAME's origin (this service), not the console's, so
 # the console's port does not belong here.
 ALLOWED_ORIGINS = frozenset(
     {
-        f"http://127.0.0.1:{PORT}",
-        f"http://localhost:{PORT}",
-        f"http://[::1]:{PORT}",
+        f"http://127.0.0.1:{PUBLIC_PORT}",
+        f"http://localhost:{PUBLIC_PORT}",
+        f"http://[::1]:{PUBLIC_PORT}",
     }
 )
 

@@ -23,4 +23,37 @@ jobs:
       - name: Syntax and house rules
         run: node tools/check.mjs
       - name: Tests
-        run: node --test test/
+        # bash on every OS: PowerShell does not expand the glob, and Node 20 does not either.
+        shell: bash
+        run: node --test test/*.test.mjs
+
+  chat:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Chat board tools against the real runtime
+        run: |
+          pip install claude-agent-sdk
+          python -m unittest chat/test_albert_tools.py -v
+
+  compose:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compose file is valid for every profile
+        run: ALBERT_PROJECTS_HOST_DIR=/tmp docker compose --profile chat --profile otel --profile demo config -q
+      - name: Console image builds and serves the demo
+        run: |
+          docker build -f docker/console.Dockerfile -t albert-console:ci .
+          docker run -d --name demo -p 127.0.0.1:4499:4400 --entrypoint sh albert-console:ci -c "node tools/make-demo-data.mjs /tmp/demo && exec node console/server.mjs --host 0.0.0.0 --port 4400 --store /tmp/demo/agent-runs --projects /tmp/demo/projects --workspace /tmp/demo/workspace --agents /app/harness/agents --runtime /app/harness/runtime"
+          for i in $(seq 1 30); do curl -fs http://127.0.0.1:4499/api/config && break; sleep 1; done
+          curl -fs http://127.0.0.1:4499/api/config | grep -q '"world":true'
+          curl -fs -o /dev/null http://127.0.0.1:4499/world/index.wasm
+      - name: Runner image builds
+        run: docker build -f docker/runner.Dockerfile -t albert-runner:ci .

@@ -108,3 +108,32 @@ test("install-hooks adds idempotently and removes only its own entries", async (
   s = H.removeHooks(s);
   assert.deepEqual(s, { model: "x", hooks: { PostToolUse: [{ matcher: "Bash", hooks: [mine] }] } });
 });
+
+test("runner settings: allowlist merged, user entries kept, idempotent, never bypass", async () => {
+  const { mergeRunnerSettings, RUNNER_ALLOW, RUNNER_DENY } = await import("../docker/runner-settings.mjs");
+  const mine = { permissions: { allow: ["Bash(cargo:*)"], deny: ["Read(/secret)"], defaultMode: "bypassPermissions" }, hooks: { X: [] } };
+  const once = mergeRunnerSettings(structuredClone(mine));
+  const twice = mergeRunnerSettings(structuredClone(once));
+  assert.deepEqual(once, twice);
+  assert.equal(once.permissions.defaultMode, "acceptEdits");
+  assert.ok(once.permissions.allow.includes("Bash(cargo:*)"));
+  assert.ok(once.permissions.deny.includes("Read(/secret)"));
+  for (const r of RUNNER_ALLOW) assert.ok(once.permissions.allow.includes(r));
+  for (const r of RUNNER_DENY) assert.ok(once.permissions.deny.includes(r));
+  assert.deepEqual(once.hooks, { X: [] });
+});
+
+test("workspace CLI --json keeps flag-shaped text verbatim", () => {
+  const sb = sandbox();
+  try {
+    W.addCustomer("acme", {});
+    W.addProject("acme", "p", { path: "p" });
+    let printed;
+    W.cli(["card", "add", "acme", "p", "--json", JSON.stringify({ title: "--goal x", goal: "--criteria y" })], (o) => (printed = o));
+    assert.equal(printed.title, "--goal x");
+    assert.equal(printed.goal, "--criteria y");
+    assert.throws(() => W.cli(["card", "add", "acme", "p", "--json", "[1]"], () => {}), /object/);
+  } finally {
+    sb.restore();
+  }
+});

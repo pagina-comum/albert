@@ -164,6 +164,10 @@
       cls = d.alive ? 'p-ok' : 'p-err';
     }
     box.append(el('span', 'pill ' + cls, label));
+    if (d && d.alive && d.paused) {
+      box.append(el('span', 'pill p-gold', 'NOT LAUNCHING'));
+      box.append(el('p', 'board-hint', d.paused.reason));
+    }
     if (d && d.children && d.children.length) box.append(el('span', 'board-hint', `${d.children.length} run(s) awake`));
     if (d && d.rate_limit && !d.rate_limit.expired) {
       const lim = el('div', 'board-limit');

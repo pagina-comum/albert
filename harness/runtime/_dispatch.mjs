@@ -74,6 +74,11 @@ export function configFromEnv(env = process.env) {
     // When set (the compose otel profile sets it to Tempo), every finished run's trace is
     // exported as OTLP/JSON, so Grafana shows Albert spans next to Claude Code's own.
     otlpEndpoint: env.ALBERT_OTLP_ENDPOINT || null,
+    // A runner container that found no Claude credentials still materializes schedules,
+    // mirrors runs and serves webhooks, so the board stays truthful; it only refuses to
+    // launch, instead of burning crash counters on runs that cannot authenticate.
+    paused: /^(1|true|yes)$/i.test(env.ALBERT_DISPATCH_PAUSED || ""),
+    pausedReason: env.ALBERT_DISPATCH_PAUSED_REASON || "",
   };
 }
 
@@ -173,6 +178,7 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
     state.updated_at = new Date(now()).toISOString();
     state.children = [...children.entries()].map(([run_id, c]) => ({ run_id, kind: c.kind, started_at: new Date(c.startedAt).toISOString() }));
     state.rate_limit = readLimitRecord(null, now());
+    state.paused = config.paused ? { reason: config.pausedReason || "ALBERT_DISPATCH_PAUSED is set" } : null;
     try {
       writeJsonAtomic(statePath(), state);
     } catch (e) {
@@ -415,6 +421,7 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
 
   // 6. launch the best ready card
   function launchReady(p, customer, roles) {
+    if (config.paused) return;
     if (activeRunCount() >= config.maxParallel) return;
     if (!withinAllowedHours(customer, now())) return;
     const board = W.readBoard(p.customer, p.id);

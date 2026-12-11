@@ -1,0 +1,148 @@
+# Albert 2.0 on Docker Desktop.
+#
+#   cp .env.example .env        # set ALBERT_PROJECTS_HOST_DIR (and credentials, see .env.example)
+#   docker compose up -d        # console on http://127.0.0.1:4400, runner dispatching cards
+#
+# Optional profiles:
+#   docker compose --profile chat up -d     the chat concierge on http://127.0.0.1:4401
+#   docker compose --profile otel up -d     Tempo + Grafana on http://127.0.0.1:3000
+#   docker compose --profile demo up -d     a console on sample data, http://127.0.0.1:4499
+#
+# Every port is published on 127.0.0.1 only: nothing here is reachable from your network.
+# The run store, workspace and transcripts live in named volumes the runner owns; the console
+# mounts the store read-only. Your projects folder is bind-mounted so you see edits in your IDE.
+
+name: albert
+
+x-claude-env: &claude-env
+  CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+  ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+
+services:
+  console:
+    build:
+      context: .
+      dockerfile: docker/console.Dockerfile
+      args:
+        WITH_WORLD: ${ALBERT_WITH_WORLD:-true}
+        GODOT_VERSION: ${GODOT_VERSION:-4.8-stable}
+    image: albert-console:2.0
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:${ALBERT_CONSOLE_PORT:-4400}:4400"
+    environment:
+      ALBERT_CONSOLE_POLL_MS: "2000"
+      ALBERT_CONSOLE_ALLOWED_HOSTS: ${ALBERT_CONSOLE_ALLOWED_HOSTS:-}
+    volumes:
+      - albert-store:/data/agent-runs:ro
+      # Writable only for board edits made in the console (cards into backlog/ready/blocked).
+      - albert-workspace:/data/workspace
+      - albert-transcripts:/data/transcripts:ro
+    depends_on:
+      - runner
+
+  runner:
+    build:
+      context: .
+      dockerfile: docker/runner.Dockerfile
+      args:
+        CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION:-latest}
+        WITH_BROWSER: ${ALBERT_WITH_BROWSER:-0}
+    image: albert-runner:2.0
+    restart: unless-stopped
+    environment:
+      <<: *claude-env
+      GH_TOKEN: ${GH_TOKEN:-}
+      ALBERT_GIT_NAME: ${ALBERT_GIT_NAME:-Albert Runner}
+      ALBERT_GIT_EMAIL: ${ALBERT_GIT_EMAIL:-albert-runner@localhost}
+      ALBERT_MAX_PARALLEL: ${ALBERT_MAX_PARALLEL:-2}
+      ALBERT_TICK_SECONDS: ${ALBERT_TICK_SECONDS:-60}
+      ALBERT_PERMISSION_MODE: acceptEdits
+      ALBERT_OTLP_ENDPOINT: ${ALBERT_OTLP_ENDPOINT:-}
+      ALBERT_DISPATCH_PAUSED: ${ALBERT_DISPATCH_PAUSED:-}
+      # Claude Code's own OpenTelemetry (set these in .env together with the otel profile).
+      CLAUDE_CODE_ENABLE_TELEMETRY: ${CLAUDE_CODE_ENABLE_TELEMETRY:-0}
+      OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-}
+      OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-}
+      OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    ports:
+      # Webhook triggers (POST /hook/<customer>/<project>/<trigger>). Loopback only: expose it
+      # to a CI system through a tunnel you control, never by widening this binding.
+      - "127.0.0.1:${ALBERT_HOOK_PORT:-4402}:4402"
+    volumes:
+      - ${ALBERT_PROJECTS_HOST_DIR:?set ALBERT_PROJECTS_HOST_DIR in .env}:/projects
+      - ${CLAUDE_HOST_DIR:-~/.claude}:/host-claude:ro
+      - albert-home:/home/albert
+      - albert-store:/home/albert/.claude/agent-runs
+      - albert-workspace:/home/albert/.claude/albert-workspace
+      - albert-transcripts:/home/albert/.claude/projects
+
+  chat:
+    profiles: ["chat"]
+    build:
+      context: .
+      dockerfile: docker/chat.Dockerfile
+      args:
+        CLAUDE_CODE_VERSION: ${CLAUDE_CODE_VERSION:-latest}
+    image: albert-chat:2.0
+    restart: unless-stopped
+    environment:
+      <<: *claude-env
+      ALBERT_CHAT_PUBLIC_PORT: "4401"
+    ports:
+      - "127.0.0.1:4401:4401"
+    volumes:
+      - ${CLAUDE_HOST_DIR:-~/.claude}:/host-claude:ro
+      # Read-write: the chat queues inbox messages and adds cards. It never edits run state.
+      - albert-store:/data/agent-runs
+      - albert-workspace:/data/workspace
+    depends_on:
+      - runner
+
+  tempo:
+    profiles: ["otel"]
+    image: grafana/tempo:2.8.1
+    command: ["-config.file=/etc/tempo.yaml"]
+    restart: unless-stopped
+    volumes:
+      - ./docker/otel/tempo.yaml:/etc/tempo.yaml:ro
+      - albert-tempo:/var/tempo
+
+  grafana:
+    profiles: ["otel"]
+    image: grafana/grafana:12.1.0
+    restart: unless-stopped
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    ports:
+      - "127.0.0.1:3000:3000"
+    volumes:
+      - ./docker/otel/grafana-datasources.yaml:/etc/grafana/provisioning/datasources/tempo.yaml:ro
+    depends_on:
+      - tempo
+
+  demo:
+    profiles: ["demo"]
+    image: albert-console:2.0
+    build:
+      context: .
+      dockerfile: docker/console.Dockerfile
+      args:
+        WITH_WORLD: ${ALBERT_WITH_WORLD:-true}
+    ports:
+      - "127.0.0.1:4499:4400"
+    entrypoint: ["sh", "-c"]
+    command:
+      - >-
+        node tools/make-demo-data.mjs /tmp/demo &&
+        exec node console/server.mjs --host 0.0.0.0 --port 4400
+        --store /tmp/demo/agent-runs --projects /tmp/demo/projects --workspace /tmp/demo/workspace
+        --agents /app/harness/agents --runtime /app/harness/runtime --poll 2000 --allow-board-writes
+
+volumes:
+  albert-home:
+  albert-store:
+  albert-workspace:
+  albert-transcripts:
+  albert-tempo:

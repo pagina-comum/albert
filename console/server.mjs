@@ -38,6 +38,17 @@ const WORLD_DIR = path.resolve(argValue('--world', path.join(__dirname, 'world')
 const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_WORKSPACE_ROOT || path.join(path.dirname(STORE_ROOT), 'albert-workspace')));
 const RUNTIME_DIR = path.resolve(argValue('--runtime', fs.existsSync(path.join(STORE_ROOT, '_workspace.mjs')) ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
 const BOARD_WRITES = args.includes('--allow-board-writes');
+// Host header allowlist. Published from Docker the console listens on 0.0.0.0, and a hostile
+// page could rebind its own DNS name to 127.0.0.1 to talk to it as if same-origin (which also
+// defeats the custom-header CSRF guard on board writes). Only names you actually type are
+// served; add more with ALBERT_CONSOLE_ALLOWED_HOSTS=name1,name2.
+const ALLOWED_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]', 'host.docker.internal',
+  ...String(process.env.ALBERT_CONSOLE_ALLOWED_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean)]);
+function hostAllowed(req) {
+  const raw = String(req.headers.host || '').toLowerCase();
+  const name = raw.startsWith('[') ? raw.slice(0, raw.indexOf(']') + 1) : raw.split(':')[0];
+  return ALLOWED_HOSTS.has(name);
+}
 // Docker Desktop does not deliver file events for every volume and host combination, so the
 // container also polls. 0 disables polling (the default on a normal host).
 const POLL_MS = Number(argValue('--poll', process.env.ALBERT_CONSOLE_POLL_MS || '0')) || 0;
@@ -365,6 +376,7 @@ async function buildDispatcher() {
     alive: !!(updated && Date.now() - updated < 3 * 60 * 1000 + 30000),
     updated_at: state?.updated_at || null,
     children: state?.children || [],
+    paused: state?.paused && typeof state.paused.reason === 'string' ? { reason: state.paused.reason.slice(0, 200) } : null,
     rate_limit: limit && !limit.error ? limit : null,
   };
 }
@@ -729,6 +741,7 @@ async function serveStatic(res, pathname) {
 // ---------- router ----------
 const server = http.createServer(async (req, res) => {
   try {
+    if (!hostAllowed(req)) return sendJson(res, 421, { error: 'host not allowed; set ALBERT_CONSOLE_ALLOWED_HOSTS' });
     const url = new URL(req.url, `http://127.0.0.1:${PORT}`);
     const pathname = url.pathname;
 

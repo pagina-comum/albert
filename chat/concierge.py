@@ -11,7 +11,7 @@ from pathlib import Path
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient
 
 from albert_tools import SessionState, make_albert_server
-from config import PROJECTS_DIR, STORE_ROOT, SYSTEM_PROMPT_PATH
+from config import DISPATCH_MODE, PROJECTS_DIR, STORE_ROOT, SYSTEM_PROMPT_PATH, WORKSPACE_ROOT
 
 # Read tools are confined to the run store. `cwd` alone is only a default for
 # relative paths, not a jail: without this an injected instruction (run-store content
@@ -20,6 +20,11 @@ from config import PROJECTS_DIR, STORE_ROOT, SYSTEM_PROMPT_PATH
 _READ_TOOLS = {"Read", "Glob", "Grep"}
 # Which argument carries the path, per tool.
 _PATH_KEYS = ("file_path", "path", "notebook_path")
+
+
+# The workspace (boards, schedules, roles) is readable too: the concierge answers "what is on
+# the board" from it. Trigger secrets are stored only as hashes, so nothing there is a secret.
+_READ_ROOTS = (STORE_ROOT, WORKSPACE_ROOT)
 
 
 def _within_store(raw: str) -> bool:
@@ -32,7 +37,7 @@ def _within_store(raw: str) -> bool:
         if raw.startswith("\\\\") or raw.startswith("//"):
             return False
         resolved = Path(os.path.normpath(str(target)))
-        return resolved == STORE_ROOT or STORE_ROOT in resolved.parents
+        return any(resolved == root or root in resolved.parents for root in _READ_ROOTS)
     except (OSError, ValueError):
         return False
 
@@ -46,8 +51,8 @@ async def _gate_tool(tool_name, tool_input, context):
                 return {
                     "behavior": "deny",
                     "message": (
-                        f"Path is outside the Albert run store ({STORE_ROOT}). The "
-                        "concierge may only read run-store files."
+                        f"Path is outside the Albert run store ({STORE_ROOT}) and "
+                        f"workspace ({WORKSPACE_ROOT}). The concierge may only read those."
                     ),
                 }
     return {"behavior": "allow", "updatedInput": tool_input}
@@ -55,8 +60,11 @@ async def _gate_tool(tool_name, tool_input, context):
 
 def load_system_prompt() -> str:
     text = SYSTEM_PROMPT_PATH.read_text(encoding="utf-8")
-    return text.replace("{{STORE_ROOT}}", str(STORE_ROOT)).replace(
-        "{{PROJECTS_DIR}}", str(PROJECTS_DIR)
+    return (
+        text.replace("{{STORE_ROOT}}", str(STORE_ROOT))
+        .replace("{{PROJECTS_DIR}}", str(PROJECTS_DIR))
+        .replace("{{WORKSPACE_ROOT}}", str(WORKSPACE_ROOT))
+        .replace("{{DISPATCH_MODE}}", DISPATCH_MODE)
     )
 
 
@@ -71,6 +79,11 @@ def make_client(state: SessionState) -> ClaudeSDKClient:
             "Grep",
             "mcp__albert__send_to_albert",
             "mcp__albert__start_albert_run",
+            "mcp__albert__add_card",
+            "mcp__albert__move_card",
+            "mcp__albert__add_schedule",
+            "mcp__albert__pause_schedule",
+            "mcp__albert__resume_run",
         ],
         disallowed_tools=[
             "Write",

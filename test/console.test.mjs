@@ -91,3 +91,18 @@ test("dispatcher state is served", async () => {
   const d = await get("/api/dispatcher");
   assert.equal(d.body.present, true);
 });
+
+test("a foreign Host header is refused (DNS rebinding guard)", async () => {
+  const { request } = await import("node:http");
+  const status = (host) => new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path: "/api/config", headers: { Host: host } }, (res) => {
+      res.resume();
+      resolve(res.statusCode);
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  assert.equal(await status("evil.example:" + port), 421);
+  assert.equal(await status("localhost:" + port), 200);
+  assert.equal(await status("[::1]:" + port), 200);
+});

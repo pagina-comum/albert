@@ -1,11 +1,13 @@
-"""Custom tools for the Albert concierge: the only two write paths out of the chat.
+"""Custom tools for the Albert concierge: the only write paths out of the chat.
 
-Both tools shell out rather than touching the store from Python: send_to_albert goes
-through _inbox.mjs (which owns the NTFS write discipline), and start_albert_run goes
-through launch_run.ps1 (which owns .cmd resolution and detached-window quoting).
+Every tool shells out rather than touching the store from Python: send_to_albert goes
+through _inbox.mjs (which owns the NTFS write discipline), the board tools go through
+_workspace.mjs (which owns the column rules and the file lock), and start_albert_run either
+adds a READY card (cards mode) or goes through launch_run.ps1 / launch_run.sh (window mode).
 """
 
 import asyncio
+import json
 import os
 import re
 import subprocess
@@ -15,11 +17,16 @@ from pathlib import Path
 from claude_agent_sdk import create_sdk_mcp_server, tool
 
 from config import (
+    DISPATCH_MJS,
+    DISPATCH_MODE,
     INBOX_MJS,
     LAUNCH_PS1,
+    LAUNCH_SH,
     PROJECTS_DIR,
     STORE_ROOT,
     TERMINAL_STATUSES,
+    WORKSPACE_MJS,
+    WORKSPACE_ROOT,
     read_index,
     run_entry,
 )
@@ -42,6 +49,16 @@ CMD_METACHARACTERS = re.compile(r'[&|^<>()"\r\n\t%!`$]')
 
 def _safe_run_id(run_id: str) -> bool:
     return bool(run_id) and run_id not in (".", "..") and bool(RUN_ID_RE.match(run_id))
+
+
+# Card and schedule ids may also hold "@" and ":" (S-1@202612110730); customer and project
+# ids are plain folder names.
+CARD_ID_RE = re.compile(r"^[A-Za-z0-9._@:-]+$")
+CHAT_COLUMNS = {"backlog", "ready", "blocked"}
+
+
+def _safe_card_id(card_id: str) -> bool:
+    return bool(card_id) and card_id not in (".", "..") and bool(CARD_ID_RE.match(card_id))
 
 
 @dataclass
@@ -71,8 +88,59 @@ def _run(cmd: list[str], env: dict | None = None) -> subprocess.CompletedProcess
     )
 
 
+def _runtime_env() -> dict:
+    return {
+        **os.environ,
+        "ALBERT_STORE_ROOT": str(STORE_ROOT),
+        "ALBERT_WORKSPACE_ROOT": str(WORKSPACE_ROOT),
+        "ALBERT_PROJECTS_DIR": str(PROJECTS_DIR),
+    }
+
+
+async def _workspace(*argv: str) -> tuple[bool, str]:
+    """Run _workspace.mjs with argv as separate entries (never a shell string)."""
+    cmd = ["node", str(WORKSPACE_MJS), *argv]
+    try:
+        proc = await asyncio.to_thread(_run, cmd, _runtime_env())
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, f"could not run _workspace.mjs: {e}"
+    if proc.returncode != 0:
+        return False, (proc.stderr.strip() or "failed").splitlines()[0]
+    return True, proc.stdout
+
+
+def _ids_ok(customer: str, project: str) -> bool:
+    return _safe_run_id(customer) and _safe_run_id(project)
+
+
+async def _find_project(project_ref: str):
+    """Resolve "customer/project" or a project folder to a workspace project dict."""
+    ok, out = await _workspace("project", "list")
+    if not ok:
+        return None, out
+    try:
+        projects = json.loads(out)
+    except ValueError:
+        return None, "unreadable project list"
+    ref = project_ref.strip().replace("\\", "/").rstrip("/")
+    for p in projects:
+        if f"{p.get('customer')}/{p.get('id')}" == ref:
+            return p, None
+    for p in projects:
+        path = str(p.get("path") or "").replace("\\", "/").rstrip("/")
+        if path and (path == ref or path.split("/")[-1] == ref.split("/")[-1]):
+            return p, None
+    names = ", ".join(f"{p.get('customer')}/{p.get('id')}" for p in projects) or "none"
+    return None, f"no workspace project matches {project_ref!r}; known projects: {names}"
+
+
 def make_albert_server(state: SessionState):
-    """Build the in-process MCP server for one chat session.
+    """Build the in-process MCP server for one chat session."""
+    return create_sdk_mcp_server(name="albert", version="2.0.0", tools=make_albert_tools(state))
+
+
+def make_albert_tools(state: SessionState) -> list:
+    """The concierge's tools for one chat session (separate so tests can call them).
 
     Built per session (not module level) so the tools close over the session id and its
     sent_runs set without any cross-session shared state.
@@ -164,6 +232,25 @@ def make_albert_server(state: SessionState):
         if not raw_path or not goal:
             return _text("project_path and goal are both required.", is_error=True)
 
+        if DISPATCH_MODE == "cards":
+            project, err = await _find_project(raw_path)
+            if not project:
+                return _text(err, is_error=True)
+            title = re.sub(r"\s+", " ", goal)[:80]
+            payload = json.dumps({"title": title, "goal": goal, "column": "ready", "note": "started from chat"})
+            ok, out = await _workspace(
+                "card", "add", project["customer"], project["id"], "--json", payload, "--by", "chat"
+            )
+            if not ok:
+                return _text(f"could not add the card: {out}", is_error=True)
+            card = json.loads(out)
+            return _text(
+                f"Added card {card.get('id')} to READY on {project['customer']}/{project['id']}. "
+                "The dispatcher launches it on its next tick (about a minute) if a slot is free "
+                "and the customer's allowed hours permit. Watch it on the BOARD tab at "
+                "http://127.0.0.1:4400."
+            )
+
         # Reject UNC before any filesystem call: resolve()/is_dir() on \\host\share
         # opens an SMB connection and leaks an NTLM handshake to that host.
         if raw_path.startswith("\\\\") or raw_path.startswith("//"):
@@ -203,18 +290,21 @@ def make_albert_server(state: SessionState):
         if not goal:
             return _text("goal became empty after removing unsafe characters.", is_error=True)
         prompt = f"/loop /albert {goal}"
-        cmd = [
-            "powershell",
-            "-NoProfile",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-File",
-            str(LAUNCH_PS1),
-            "-Project",
-            str(project),
-            "-Prompt",
-            prompt,
-        ]
+        if os.name == "nt":
+            cmd = [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-File",
+                str(LAUNCH_PS1),
+                "-Project",
+                str(project),
+                "-Prompt",
+                prompt,
+            ]
+        else:
+            cmd = ["bash", str(LAUNCH_SH), str(project), prompt]
         try:
             proc = await asyncio.to_thread(_run, cmd)
         except (OSError, subprocess.TimeoutExpired) as e:
@@ -228,8 +318,134 @@ def make_albert_server(state: SessionState):
             "http://127.0.0.1:4400."
         )
 
-    return create_sdk_mcp_server(
-        name="albert",
-        version="1.0.0",
-        tools=[send_to_albert, start_albert_run],
+    @tool(
+        "add_card",
+        "Add a card to a project's Kanban board. customer and project are workspace ids "
+        "(see workspace.json). column is backlog (default, parked) or ready (the dispatcher "
+        "will launch it). Only call after the user confirmed title, goal and column.",
+        {"customer": str, "project": str, "title": str, "goal": str, "column": str},
     )
+    async def add_card(args):
+        customer = str(args.get("customer", "")).strip()
+        project = str(args.get("project", "")).strip()
+        title = str(args.get("title", "")).strip()
+        goal = str(args.get("goal", "")).strip()
+        column = str(args.get("column", "") or "backlog").strip()
+        if not _ids_ok(customer, project):
+            return _text("customer and project must be plain workspace ids.", is_error=True)
+        if not title:
+            return _text("title is required.", is_error=True)
+        if column not in ("backlog", "ready"):
+            return _text("column must be backlog or ready.", is_error=True)
+        payload = json.dumps({"title": title, "goal": goal or title, "column": column})
+        ok, out = await _workspace("card", "add", customer, project, "--json", payload, "--by", "chat")
+        if not ok:
+            return _text(f"could not add the card: {out}", is_error=True)
+        card = json.loads(out)
+        return _text(f"Added {card.get('id')} to {column.upper()} on {customer}/{project}.")
+
+    @tool(
+        "move_card",
+        "Move a card between backlog, ready and blocked, or reopen a done card by moving it "
+        "to ready with a note saying what is still missing. The dispatcher owns every other "
+        "column. Only call after the user asked for this move.",
+        {"customer": str, "project": str, "card_id": str, "to": str, "note": str},
+    )
+    async def move_card(args):
+        customer = str(args.get("customer", "")).strip()
+        project = str(args.get("project", "")).strip()
+        card_id = str(args.get("card_id", "")).strip()
+        to = str(args.get("to", "")).strip()
+        note = str(args.get("note", "")).strip()
+        if not _ids_ok(customer, project) or not _safe_card_id(card_id):
+            return _text("customer, project and card_id must be plain ids.", is_error=True)
+        if to not in CHAT_COLUMNS:
+            return _text(f"to must be one of {sorted(CHAT_COLUMNS)}.", is_error=True)
+        argv = ["card", "move", customer, project, card_id, to, "--by", "chat"]
+        if note:
+            # "--note" takes the next argv entry verbatim; a leading dash would read as a flag.
+            argv += ["--note", note if not note.startswith("-") else " " + note]
+        ok, out = await _workspace(*argv)
+        if not ok:
+            return _text(f"could not move the card: {out}", is_error=True)
+        return _text(f"Moved {card_id} to {to.upper()} on {customer}/{project}.")
+
+    @tool(
+        "add_schedule",
+        "Add a recurring card: every time the cron expression fires, a fresh READY card with "
+        "this title and goal appears on the board. cron is 5 fields in the customer's time "
+        "zone, at most hourly (e.g. '30 7 * * 1-5' is 07:30 on weekdays). Only call after the "
+        "user confirmed cron, title and goal.",
+        {"customer": str, "project": str, "cron": str, "title": str, "goal": str},
+    )
+    async def add_schedule(args):
+        customer = str(args.get("customer", "")).strip()
+        project = str(args.get("project", "")).strip()
+        cron = str(args.get("cron", "")).strip()
+        title = str(args.get("title", "")).strip()
+        goal = str(args.get("goal", "")).strip()
+        if not _ids_ok(customer, project):
+            return _text("customer and project must be plain workspace ids.", is_error=True)
+        if not cron or not title:
+            return _text("cron and title are required.", is_error=True)
+        payload = json.dumps({"cron": cron, "title": title, "goal": goal or title})
+        ok, out = await _workspace("schedule", "add", customer, project, "--json", payload)
+        if not ok:
+            return _text(f"could not add the schedule: {out}", is_error=True)
+        sched = json.loads(out)
+        return _text(f"Added schedule {sched.get('id')} ({cron}) on {customer}/{project}.")
+
+    @tool(
+        "pause_schedule",
+        "Pause or resume a recurring card schedule. action is pause or resume.",
+        {"customer": str, "project": str, "schedule_id": str, "action": str},
+    )
+    async def pause_schedule(args):
+        customer = str(args.get("customer", "")).strip()
+        project = str(args.get("project", "")).strip()
+        sid = str(args.get("schedule_id", "")).strip()
+        action = str(args.get("action", "") or "pause").strip()
+        if not _ids_ok(customer, project) or not _safe_card_id(sid):
+            return _text("customer, project and schedule_id must be plain ids.", is_error=True)
+        if action not in ("pause", "resume"):
+            return _text("action must be pause or resume.", is_error=True)
+        argv = ["schedule", action, customer, project, sid]
+        if action == "pause":
+            argv += ["--reason", "paused from chat"]
+        ok, out = await _workspace(*argv)
+        if not ok:
+            return _text(f"could not {action} the schedule: {out}", is_error=True)
+        return _text(f"Schedule {sid} on {customer}/{project} is now {action}d.")
+
+    @tool(
+        "resume_run",
+        "Resume a run that is paused at a checkpoint (its card is in NEEDS YOU) once the "
+        "user has answered its ask. Send the answer with send_to_albert first, then resume. "
+        "The dispatcher wakes it on its next tick.",
+        {"run_id": str},
+    )
+    async def resume_run(args):
+        run_id = str(args.get("run_id", "")).strip()
+        if not _safe_run_id(run_id):
+            return _text("run_id must be a plain run folder name.", is_error=True)
+        entry = run_entry(run_id)
+        status = (entry or {}).get("status")
+        if status not in ("checkpoint", "stopped", "stuck"):
+            return _text(f"run {run_id} is {status or 'unknown'}; only a paused run can be resumed.", is_error=True)
+        try:
+            proc = await asyncio.to_thread(_run, ["node", str(DISPATCH_MJS), "resume", run_id], _runtime_env())
+        except (OSError, subprocess.TimeoutExpired) as e:
+            return _text(f"could not run _dispatch.mjs: {e}", is_error=True)
+        if proc.returncode != 0:
+            return _text(f"resume failed: {proc.stderr.strip()}", is_error=True)
+        return _text(f"{run_id} resumes on the dispatcher's next tick.")
+
+    return [
+        send_to_albert,
+        start_albert_run,
+        add_card,
+        move_card,
+        add_schedule,
+        pause_schedule,
+        resume_run,
+    ]

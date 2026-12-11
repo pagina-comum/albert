@@ -518,6 +518,7 @@ const HELP = `usage: node _workspace.mjs <command> ...
   card list <cust> <proj> [--column C]
   card goal <cust> <proj> <card-id>                 print the goal.md this card would run with
   schedule add <cust> <proj> --cron "30 7 * * 1-5" --title T [card fields]
+  (card add, schedule add and trigger add also take --json '{"title":...}' instead of fields)
   schedule pause|resume <cust> <proj> <schedule-id>
   schedule list <cust> <proj>
   trigger add <cust> <proj> --kind webhook|github [--repository o/r] [--events pull_request.opened] --title T [card fields]
@@ -539,7 +540,15 @@ function parseArgs(argv) {
   return { pos, flags };
 }
 
+// --json carries every card field in one argument. Callers that relay text from people or
+// chat use it, because a title like "--goal x" passed as its own argv entry would otherwise
+// be parsed as a flag.
 function cardInput(flags) {
+  if (flags.json) {
+    const j = JSON.parse(flags.json);
+    if (!j || typeof j !== "object" || Array.isArray(j)) throw new Error("--json must be an object");
+    return j;
+  }
   return {
     title: flags.title, goal: flags.goal, criteria: flags.criteria, role: flags.role, model: flags.model,
     priority: flags.priority, column: flags.column, merge_policy: flags.merge_policy, allow_deploy: flags.allow_deploy,
