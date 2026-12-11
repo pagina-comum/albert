@@ -229,6 +229,84 @@ export function addProject(cust, id, { path, name, platform, baseBranch } = {}) 
   return project;
 }
 
+// --- integrations (GitHub issues, ClickUp tasks) -----------------------------------------
+//
+// integrations.json per project holds what to sync and how the last sync went. It never holds
+// a token: tokens live in the runner's environment (GH_TOKEN, CLICKUP_TOKEN), so the console
+// and the chat, which edit this file, never see one. _integrations.mjs does the network work.
+
+export const INTEGRATIONS = ["github", "clickup"];
+const INTEGRATION_FIELDS = {
+  github: { repository: "string", labels: "list", import: "bool", write_back: "bool", close_on_done: "bool", enabled: "bool" },
+  clickup: { list_id: "string", tags: "list", import: "bool", write_back: "bool", done_status: "string", enabled: "bool" },
+};
+const DEFAULT_INTEGRATION = {
+  github: { enabled: false, repository: "", labels: ["albert"], import: true, write_back: true, close_on_done: false },
+  clickup: { enabled: false, list_id: "", tags: ["albert"], import: true, write_back: true, done_status: "" },
+};
+
+export function readIntegrations(cust, proj) {
+  const r = readJsonOr(file(cust, proj, "integrations.json"), {});
+  const out = { sync_requested_at: r.sync_requested_at || null, last_sync: r.last_sync || {} };
+  for (const k of INTEGRATIONS) out[k] = { ...DEFAULT_INTEGRATION[k], ...(r[k] || {}) };
+  return out;
+}
+
+function coerceIntegration(kind, patch) {
+  const spec = INTEGRATION_FIELDS[kind];
+  if (!spec) throw new Error(`integration must be one of ${INTEGRATIONS.join(", ")}`);
+  const out = {};
+  for (const [k, v] of Object.entries(patch || {})) {
+    const t = spec[k];
+    if (!t) throw new Error(`${kind} has no setting ${k}; known: ${Object.keys(spec).join(", ")}`);
+    if (t === "bool") out[k] = v === true || v === "true" || v === "1" || v === "on";
+    else if (t === "list") out[k] = (Array.isArray(v) ? v : String(v || "").split(",")).map((x) => String(x).trim()).filter(Boolean).slice(0, 10);
+    else out[k] = String(v ?? "").trim();
+  }
+  if (kind === "github" && out.repository && !/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(out.repository)) {
+    throw new Error("github repository must look like owner/name");
+  }
+  if (kind === "clickup" && out.list_id && !/^[A-Za-z0-9_-]{1,40}$/.test(out.list_id)) throw new Error("clickup list_id must be the list's id (letters and digits)");
+  for (const l of [...(out.labels || []), ...(out.tags || [])]) {
+    if (!/^[A-Za-z0-9 _.:\/-]{1,50}$/.test(l)) throw new Error(`invalid label or tag: ${l}`);
+  }
+  return out;
+}
+
+export function setIntegration(cust, proj, kind, patch) {
+  if (!getProject(cust, proj)) throw new Error(`no such project: ${cust}/${proj}`);
+  const clean = coerceIntegration(kind, patch);
+  updateJson(file(cust, proj, "integrations.json"), {}, (r) => ({ ...r, [kind]: { ...DEFAULT_INTEGRATION[kind], ...(r[kind] || {}), ...clean } }));
+  return readIntegrations(cust, proj);
+}
+
+/** Asks the runner to sync on its next tick; the console uses this instead of calling out. */
+export function requestSync(cust, proj) {
+  if (!getProject(cust, proj)) throw new Error(`no such project: ${cust}/${proj}`);
+  updateJson(file(cust, proj, "integrations.json"), {}, (r) => ({ ...r, sync_requested_at: new Date().toISOString() }));
+  return readIntegrations(cust, proj);
+}
+
+export function recordSync(cust, proj, kind, result) {
+  updateJson(file(cust, proj, "integrations.json"), {}, (r) => ({
+    ...r,
+    last_sync: { ...(r.last_sync || {}), [kind]: { at: new Date().toISOString(), ...result } },
+  }));
+}
+
+/** Updates a card's external link record (written-back markers); no column change. */
+export function setCardExternal(cust, proj, id, patch) {
+  let out = null;
+  updateBoard(cust, proj, (board) => {
+    const c = board.cards.find((x) => x.id === id);
+    if (!c || !c.external) return board;
+    c.external = { ...c.external, ...patch };
+    out = c;
+    return board;
+  });
+  return out;
+}
+
 // --- looks and backgrounds ---------------------------------------------------------------
 
 function looksFile() {
@@ -448,6 +526,7 @@ export function addCard(cust, proj, input = {}, { by = "user" } = {}) {
       schedule_id: input.schedule_id || null,
       trigger_id: input.trigger_id || null,
       parent_card: input.parent_card || null,
+      external: input.external && typeof input.external === "object" ? input.external : null,
       ask: null,
       notes: input.note ? [{ ts: now, by: authorOf(by), text: String(input.note) }] : [],
       run_ids: [],
@@ -735,6 +814,10 @@ const HELP = `usage: node _workspace.mjs <command> ...
   look get [<agent>]
   look set <agent> [--body B] [--eyes E] [--accessory A] [--color C] [--style soft|flat]    see _looks.mjs
   look reset <agent>
+  integration get <cust> <proj>
+  integration set <cust> <proj> github [--repository owner/name] [--labels albert] [--enabled true] [--write_back true] [--close_on_done false]
+  integration set <cust> <proj> clickup [--list_id ID] [--tags albert] [--enabled true] [--write_back true] [--done_status complete]
+  integration sync <cust> <proj>                         ask the runner to sync now (tokens come from its GH_TOKEN, CLICKUP_TOKEN)
   init-demo`;
 
 function parseArgs(argv) {
@@ -816,6 +899,14 @@ export function cli(argv, out = (o) => process.stdout.write((typeof o === "strin
     case "look get": return out(pos[0] ? readLooks()[pos[0]] || null : readLooks());
     case "look set": need(1); return out(setLook(pos[0], { ...(flags.body ? { body: flags.body } : {}), ...(flags.eyes ? { eyes: flags.eyes } : {}), ...(flags.accessory ? { accessory: flags.accessory } : {}), ...(flags.color ? { color: flags.color } : {}), ...(flags.style ? { style: flags.style } : {}) }));
     case "look reset": need(1); return out(setLook(pos[0], null));
+    case "integration get": need(2); return out(readIntegrations(pos[0], pos[1]));
+    case "integration set": {
+      need(3);
+      const patch = {};
+      for (const k of ["repository", "labels", "import", "write_back", "close_on_done", "enabled", "list_id", "tags", "done_status"]) if (flags[k] !== undefined) patch[k] = flags[k];
+      return out(setIntegration(pos[0], pos[1], pos[2], patch));
+    }
+    case "integration sync": need(2); return out(requestSync(pos[0], pos[1]));
     case "init-demo": return out(initDemo());
     default:
       throw new Error(HELP);

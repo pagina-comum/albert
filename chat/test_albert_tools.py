@@ -190,7 +190,7 @@ class ProductTeam(unittest.TestCase):
         self.assertEqual(ws("card", "get", "globex", "app", "C-2")["history"][-1]["by"], "project-manager")
 
     def test_5_toolsets_keep_voices_apart(self):
-        self.assertEqual(set(albert_tools.TOOLSETS["product-owner"]), {"get_board", "add_backlog"})
+        self.assertEqual(set(albert_tools.TOOLSETS["product-owner"]), {"get_board", "add_backlog", "sync_tracker"})
         self.assertNotIn("move_card", albert_tools.TOOLSETS["product-owner"])
         self.assertNotIn("add_backlog", albert_tools.TOOLSETS["project-manager"])
         self.assertNotIn("create_project", albert_tools.TOOLSETS["concierge"])

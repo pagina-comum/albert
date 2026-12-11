@@ -357,7 +357,19 @@
       floor.addEventListener('click', () => A.setView('looks'));
       chips.append(floor);
     }
+    const integ = B.data.integrations;
+    if (integ) {
+      const on = ['github', 'clickup'].filter((k) => integ[k] && integ[k].enabled);
+      const bad = on.some((k) => integ.last_sync && integ.last_sync[k] && integ.last_sync[k].ok === false);
+      const ib = el('button', 'board-chip board-chip-btn' + (bad ? ' board-chip-warn' : ''), on.length ? `sync: ${on.join(' + ')}${bad ? ' (error)' : ''}` : 'connect GitHub / ClickUp');
+      ib.type = 'button';
+      ib.setAttribute('aria-expanded', String(!!B.integOpen));
+      ib.title = 'Import GitHub issues or ClickUp tasks as backlog cards, and report progress back';
+      ib.addEventListener('click', () => { B.integOpen = !B.integOpen; render(); });
+      chips.append(ib);
+    }
     head.append(chips);
+    if (integ && B.integOpen) head.append(renderIntegrations(integ));
     // The team this project may staff, as they look in the world.
     if (window.AlbertLooks && window.AlbertLooks.ready) {
       const team = el('div', 'board-team');
@@ -437,6 +449,7 @@
       top.append(who);
     }
     top.append(el('span', 'board-card-id num', card.id));
+    if (card.external) top.append(externalBadge(card.external));
     if (card.initiator === 'schedule') top.append(el('span', 'board-tag t-sched', 'SCHEDULE'));
     if (card.initiator === 'event') top.append(el('span', 'board-tag t-event', 'EVENT'));
     if (card.role) top.append(el('span', 'board-tag', card.role.toUpperCase()));
@@ -610,6 +623,112 @@
       s.append(opt);
     }
     return s;
+  }
+
+  // A link back to the issue or task a card came from. Only https links are rendered: the URL
+  // came from another system and must not become a javascript: link.
+  function externalBadge(ext) {
+    const label = ext.source === 'github' ? `GH ${String(ext.ref || '').split('#')[1] ? '#' + String(ext.ref).split('#')[1] : ''}` : 'CLICKUP';
+    const url = /^https:\/\//.test(String(ext.url || '')) ? ext.url : null;
+    const b = el(url ? 'a' : 'span', `board-tag t-ext t-${ext.source}`, label.trim());
+    if (url) {
+      b.href = url;
+      b.target = '_blank';
+      b.rel = 'noopener noreferrer';
+    }
+    b.title = `${ext.source === 'github' ? 'GitHub issue' : 'ClickUp task'} ${ext.ref || ''}${ext.done_noted ? ', told it is done' : ext.started_noted ? ', told it started' : ''}`;
+    return b;
+  }
+
+  const INTEG_FIELDS = {
+    github: [['enabled', 'bool', 'Sync this project with GitHub'], ['repository', 'text', 'owner/name'], ['labels', 'list', 'labels to import, e.g. albert'],
+      ['write_back', 'bool', 'Comment on the issue as the card moves'], ['close_on_done', 'bool', 'Close the issue when the card is done']],
+    clickup: [['enabled', 'bool', 'Sync this project with ClickUp'], ['list_id', 'text', 'list id (from the list URL)'], ['tags', 'list', 'tags to import, e.g. albert'],
+      ['write_back', 'bool', 'Comment on the task as the card moves'], ['done_status', 'text', 'status to set when done, e.g. complete']],
+  };
+
+  function syncLine(r) {
+    if (!r) return 'never synced';
+    const when = new Date(r.at).toLocaleString();
+    if (!r.ok) return `last sync ${when}: ${r.error}`;
+    return `last sync ${when}: imported ${r.imported || 0}, wrote back ${r.written || 0}${r.note ? `. ${r.note}` : ''}`;
+  }
+
+  function renderIntegrations(integ) {
+    const p = el('div', 'panel board-integ');
+    p.append(el('i', 'c4'));
+    const writable = !!B.ws.board_writes;
+    B.integDraft = B.integDraft || {};
+    for (const kind of ['github', 'clickup']) {
+      const conf = integ[kind] || {};
+      const draft = (B.integDraft[kind] = B.integDraft[kind] || {});
+      const f = el('form', 'board-integ-kind');
+      f.append(el('div', 'board-integ-title', kind === 'github' ? 'GITHUB ISSUES' : 'CLICKUP TASKS'));
+      for (const [field, type, label] of INTEG_FIELDS[kind]) {
+        const row = el('label', 'board-integ-row' + (type === 'bool' ? ' bool' : ''));
+        const cur = field in draft ? draft[field] : conf[field];
+        let input;
+        if (type === 'bool') {
+          input = el('input');
+          input.type = 'checkbox';
+          input.checked = !!cur;
+          input.addEventListener('change', () => { draft[field] = input.checked; });
+          row.append(input, el('span', '', label));
+        } else {
+          input = el('input');
+          input.type = 'text';
+          input.value = type === 'list' ? (Array.isArray(cur) ? cur.join(', ') : String(cur || '')) : String(cur || '');
+          input.placeholder = label;
+          input.addEventListener('input', () => { draft[field] = input.value; });
+          row.append(el('span', 'board-integ-label', field.replace('_', ' ')), input);
+        }
+        input.disabled = !writable;
+        input.setAttribute('aria-label', `${kind} ${field.replace('_', ' ')}`);
+        f.append(row);
+      }
+      const r = integ.last_sync && integ.last_sync[kind];
+      f.append(el('div', 'board-hint board-integ-status' + (r && r.ok === false ? ' bad' : ''), conf.enabled ? syncLine(r) : 'off'));
+      if (writable) {
+        const save = el('button', 'board-form-go', 'SAVE');
+        save.type = 'submit';
+        f.append(save);
+        f.addEventListener('submit', async (e) => {
+          e.preventDefault();
+          try {
+            await post(boardUrl(`integrations/${kind}`), draft);
+            B.integDraft[kind] = {};
+            B.error = '';
+          } catch (err) {
+            B.error = err.message;
+          }
+          await loadBoard();
+          render();
+        });
+      }
+      p.append(f);
+    }
+    const foot = el('div', 'board-integ-foot');
+    foot.append(el('p', 'board-hint', 'The runner does the syncing with GH_TOKEN and CLICKUP_TOKEN from its environment (.env); tokens are never stored on the board. Issues and tasks arrive in BACKLOG as event cards: their text is treated as untrusted, and their runs cannot merge or deploy unless the project allows it.'));
+    if (writable) {
+      const now = el('button', 'board-form-go', 'SYNC NOW');
+      now.type = 'button';
+      now.title = 'Ask the runner to sync on its next tick';
+      now.addEventListener('click', async () => {
+        try {
+          await post(boardUrl('integrations/sync'), {});
+          B.error = '';
+          B.integNote = 'asked the runner to sync on its next tick';
+        } catch (err) {
+          B.error = err.message;
+        }
+        await loadBoard();
+        render();
+      });
+      foot.append(now);
+      if (B.integNote) foot.append(el('span', 'board-hint', B.integNote));
+    }
+    p.append(foot);
+    return p;
   }
 
   function renderSchedules(s) {

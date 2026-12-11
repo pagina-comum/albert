@@ -56,6 +56,9 @@ services:
     environment:
       <<: *claude-env
       GH_TOKEN: ${GH_TOKEN:-}
+      # Board integrations: GitHub issues use GH_TOKEN, ClickUp tasks CLICKUP_TOKEN.
+      CLICKUP_TOKEN: ${CLICKUP_TOKEN:-}
+      ALBERT_SYNC_SECONDS: ${ALBERT_SYNC_SECONDS:-300}
       ALBERT_GIT_NAME: ${ALBERT_GIT_NAME:-Albert Runner}
       ALBERT_GIT_EMAIL: ${ALBERT_GIT_EMAIL:-albert-runner@localhost}
       ALBERT_MAX_PARALLEL: ${ALBERT_MAX_PARALLEL:-2}

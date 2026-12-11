@@ -39,7 +39,7 @@ const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_W
 // The installed copy in the store wins, but only when it is the current set: a store installed
 // by 2.0 has _workspace.mjs without _looks.mjs, and mixing its modules with this console's
 // expectations would fail at the first looks or floor request.
-const STORE_RUNTIME_OK = ['_workspace.mjs', '_trace.mjs', '_looks.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
+const STORE_RUNTIME_OK = ['_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
 const RUNTIME_DIR = path.resolve(argValue('--runtime', STORE_RUNTIME_OK ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
 const BOARD_WRITES = args.includes('--allow-board-writes');
 // Host header allowlist. Published from Docker the console listens on 0.0.0.0, and a hostile
@@ -471,6 +471,8 @@ function buildBoard(cust, proj) {
     roles: W.readRoles(cust, proj),
     board: withWaiting(W.readBoard(cust, proj)),
     schedules: publicSchedules(W.readSchedules(cust, proj)),
+    // settings and last sync only: tokens live in the runner's environment, never here
+    integrations: W.readIntegrations ? W.readIntegrations(cust, proj) : null,
   };
 }
 
@@ -628,6 +630,24 @@ async function handleBoardWrite(req, res, cust, proj, rest) {
       const card = W.updateCard(cust, proj, edit[1], patch, { by: 'console', note: body.note ? String(body.note).slice(0, 2000) : undefined });
       broadcast('board', { customer: cust, project: proj });
       return sendJson(res, 200, { card });
+    }
+    // Integrations: the console edits settings and asks for a sync; the runner, which holds
+    // the tokens, does the talking to GitHub and ClickUp on its next tick.
+    if (rest === 'integrations/sync') {
+      const integrations = W.requestSync(cust, proj);
+      broadcast('board', { customer: cust, project: proj });
+      return sendJson(res, 200, { integrations });
+    }
+    const integ = rest.match(/^integrations\/(github|clickup)$/);
+    if (integ) {
+      const allowed = integ[1] === 'github'
+        ? ['enabled', 'repository', 'labels', 'import', 'write_back', 'close_on_done']
+        : ['enabled', 'list_id', 'tags', 'import', 'write_back', 'done_status'];
+      const patch = {};
+      for (const k of allowed) if (body[k] !== undefined) patch[k] = body[k];
+      const integrations = W.setIntegration(cust, proj, integ[1], patch);
+      broadcast('board', { customer: cust, project: proj });
+      return sendJson(res, 200, { integrations });
     }
     const move = rest.match(/^cards\/([A-Za-z0-9._@:-]+)\/move$/);
     if (move) {

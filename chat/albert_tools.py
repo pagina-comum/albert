@@ -141,9 +141,9 @@ async def _find_project(project_ref: str):
 TOOLSETS = {
     "concierge": [
         "send_to_albert", "start_albert_run", "add_card", "move_card", "add_schedule",
-        "pause_schedule", "resume_run", "get_board",
+        "pause_schedule", "resume_run", "get_board", "sync_tracker",
     ],
-    "product-owner": ["get_board", "add_backlog"],
+    "product-owner": ["get_board", "add_backlog", "sync_tracker"],
     "project-manager": ["get_board", "update_card", "move_card", "create_customer", "create_project"],
 }
 
@@ -688,6 +688,34 @@ def make_albert_tools(state: SessionState, persona: str = "concierge") -> list:
         return _text(f"Customer {c.get('id')} ({c.get('name')}) is set up, time zone {c.get('timezone')}.")
 
     @tool(
+        "sync_tracker",
+        "Ask the runner to import new GitHub issues or ClickUp tasks into a project's backlog "
+        "now, and report card progress back to them. Only works for a project whose GitHub or "
+        "ClickUp sync is switched on in the console. Imported cards appear in BACKLOG with ids "
+        "GH-<number> or CU-<task id>; read them with get_board on the next turn.",
+        {"customer": str, "project": str},
+    )
+    async def sync_tracker(args):
+        customer = str(args.get("customer", "")).strip()
+        project = str(args.get("project", "")).strip()
+        if not _ids_ok(customer, project):
+            return _text("customer and project must be plain ids.", is_error=True)
+        ok, out = await _workspace("integration", "get", customer, project)
+        if not ok:
+            return _text(f"could not read the project's integrations: {out}", is_error=True)
+        try:
+            integ = json.loads(out)
+        except ValueError:
+            return _text("unreadable integrations.", is_error=True)
+        on = [k for k in ("github", "clickup") if (integ.get(k) or {}).get("enabled")]
+        if not on:
+            return _text(f"{customer}/{project} has no GitHub or ClickUp sync switched on. Turn it on in the console's board (connect GitHub / ClickUp).", is_error=True)
+        ok, out = await _workspace("integration", "sync", customer, project)
+        if not ok:
+            return _text(f"could not request a sync: {out}", is_error=True)
+        return _text(f"Asked the runner to sync {customer}/{project} with {' and '.join(on)} on its next tick (within a minute).")
+
+    @tool(
         "create_project",
         "Create a project under a customer. path is the project's folder: a name under the "
         f"projects folder ({PROJECTS_DIR}) or an absolute path inside it, and it must exist. "
@@ -768,4 +796,5 @@ def make_albert_tools(state: SessionState, persona: str = "concierge") -> list:
         update_card,
         create_customer,
         create_project,
+        sync_tracker,
     ]

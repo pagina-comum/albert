@@ -396,3 +396,21 @@
 .board-plan .board-form-row:last-child { grid-template-columns: 1fr 1fr; }
 .board-plan-deps .board-role-opt { align-items: baseline; }
 .board-plan-deps .num { white-space: nowrap; }
+
+/* ---------- 2.3: integrations (GitHub issues, ClickUp tasks) ---------- */
+.board-chip-warn { color: var(--red, #ff5c5c); border-color: currentColor; }
+.board-tag.t-ext { text-decoration: none; letter-spacing: .06em; }
+.board-tag.t-github { color: var(--text); border-color: var(--cyan-45); }
+.board-tag.t-clickup { color: #c77dff; border-color: #c77dff80; }
+a.board-tag.t-ext:hover, a.board-tag.t-ext:focus-visible { color: var(--cyan); outline: none; }
+.board-integ { position: relative; display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: var(--s4); padding: var(--s4); margin-top: var(--s3); }
+.board-integ-kind { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.board-integ-title { font-size: 11px; letter-spacing: .16em; color: var(--cyan); }
+.board-integ-row { display: grid; grid-template-columns: 96px 1fr; align-items: center; gap: 8px; font-size: 12px; }
+.board-integ-row.bool { grid-template-columns: 18px 1fr; }
+.board-integ-label { font-size: 10px; letter-spacing: .12em; text-transform: uppercase; opacity: .7; }
+.board-integ-row input[type=text] { min-width: 0; }
+.board-integ-status.bad { color: var(--red, #ff5c5c); }
+.board-integ-kind .board-form-go { align-self: flex-start; }
+.board-integ-foot { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: var(--s3); align-items: center; }
+.board-integ-foot p { flex: 1 1 420px; margin: 0; }

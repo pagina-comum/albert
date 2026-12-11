@@ -13,7 +13,8 @@
 //   6. Launch the best ready card per project under WIP, parallelism, allowed hours and the
 //      weekly token budget. The run id is written onto the card BEFORE launching (Paperclip's
 //      execution lock), so two dispatchers or two ticks can never start the same card twice.
-// It also serves loopback webhooks for event triggers and polls GitHub for github triggers.
+// It also serves loopback webhooks for event triggers, polls GitHub for github triggers, and
+// syncs GitHub issues and ClickUp tasks with the board (_integrations.mjs).
 //
 // CLI:  node _dispatch.mjs run | once | status | resume <run-id>
 // Env:  ALBERT_CLAUDE_BIN (claude), ALBERT_CLAUDE_ARGS (JSON array of extra args),
@@ -43,6 +44,7 @@ import {
   writeJsonAtomic,
   writeTextAtomic,
 } from "./_store.mjs";
+import { syncDue } from "./_integrations.mjs";
 import { pushOtlp } from "./_trace.mjs";
 import * as W from "./_workspace.mjs";
 
@@ -542,7 +544,11 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
           log(`${p.customer}/${p.id}: tick error: ${e.message}`);
         }
       }
-      if (launch) await pollGithub();
+      if (launch) {
+        await pollGithub();
+        // GitHub issues and ClickUp tasks <-> cards; failures are recorded, never fatal
+        await syncDue({ now: now(), log }).catch((e) => log(`integration sync: ${e.message}`));
+      }
       saveState();
     } finally {
       ticking = false;
