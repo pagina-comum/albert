@@ -140,6 +140,7 @@ const state = {
   lastSeen: new Map(),  // agent name -> ms of last appearance in a HARNESS feed
   view: 'graph',
   commsRunId: null,
+  commsRunPinned: false,
   commsFilter: 'all',
   commsAgent: null,
   sessionsSel: null,    // selected HARNESS run id (runs and sessions are different nouns)
@@ -178,6 +179,7 @@ function normEvent(raw, runId) {
     parent_id: esc(raw.parent_id || ''),
     phase: esc(raw.phase || ''),
     span_status: esc(raw.span_status || ''),
+    duration_ms: Number.isFinite(Number(raw.duration_ms)) ? Number(raw.duration_ms) : null,
     ledger: false,
   };
 }
@@ -206,6 +208,21 @@ function ledgerToEvents(rows, runId) {
   }));
 }
 
+// Span types are "<what>.run"; the badge has room for about eight characters.
+const SPAN_LABELS = { producer: 'BUILD', planner: 'PLAN', verify: 'VERIFY', gate: 'GATE', qa: 'QA', cleanup: 'CLEAN', scribe: 'SCRIBE', agent: 'AGENT', wake: 'WAKE', chunk: 'CHUNK', skeptic: 'SKEPTIC' };
+function spanLabel(type) {
+  const k = String(type).replace(/\.run$/, '');
+  return SPAN_LABELS[k] || k.toUpperCase().slice(0, 7);
+}
+
+// "ok in 3m 12s" for a span end that carries no summary of its own.
+function spanEndText(ev) {
+  const d = ev.duration_ms;
+  let dur = '';
+  if (d != null) dur = d < 60000 ? ` in ${Math.max(1, Math.round(d / 1000))}s` : ` in ${Math.floor(d / 60000)}m ${Math.round((d % 60000) / 1000)}s`;
+  return (ev.span_status || 'ended') + dur;
+}
+
 function badgeFor(ev) {
   if (ev.isSession) return ['SESSION', 'b-session'];
   if (ev.ledger) return ['LEDGER', 'b-ledger'];
@@ -231,9 +248,16 @@ function badgeFor(ev) {
   if (t === 'run.sleeping') return ['SLEEP', 'b-sleep'];
   if (t === 'run.resumed') return ['RESUME', 'b-verify'];
   if (t === 'run.queued') return ['QUEUED', 'b-dim'];
-  if (ev.phase === 'start') return [t.replace(/\.run$/, '').toUpperCase().slice(0, 8) + ' >', 'b-dispatch'];
-  if (ev.phase === 'end') return [t.replace(/\.run$/, '').toUpperCase().slice(0, 8) + ' <', ev.span_status === 'ok' ? 'b-verify' : 'b-error'];
-  return [t.toUpperCase().slice(0, 10), 'b-dim'];
+  if (t === 'run.started') return ['START', 'b-dispatch'];
+  if (t === 'run.done' || t === 'run.completed') return ['RUN DONE', 'b-verify'];
+  if (t === 'task.escalated') return ['ESCALATE', 'b-gold'];
+  if (t === 'chat.msg') return ['YOU', 'b-session'];
+  if (t === 'chat.reply') return ['REPLY', 'b-session'];
+  if (ev.phase === 'start') return [spanLabel(t) + ' >', 'b-dispatch'];
+  if (ev.phase === 'end') return [spanLabel(t) + ' <', ev.span_status === 'ok' ? 'b-verify' : ev.span_status === 'rate_limited' ? 'b-sleep' : 'b-error'];
+  // Unknown types keep their last segment only: the badge is a fixed 74px slot, and
+  // the full type is still in the row's title for anyone who needs it.
+  return [t.split('.').pop().toUpperCase().slice(0, 8), 'b-dim'];
 }
 
 function filterCat(ev) {
@@ -273,6 +297,13 @@ function setFeed(runId, detail) {
   } else {
     feed = ledgerToEvents(detail.ledger, runId).reverse(); // synthesize so COMMS is never empty
   }
+  // Newest first by timestamp, not file order: the async tracing hook can append a line a
+  // moment after a later one. Stable, and undated rows keep their place at the bottom.
+  feed = feed.map((ev, i) => [ev, i]).sort((a, b) => {
+    const am = a[0].ms, bm = b[0].ms;
+    if (am == null || bm == null) return (am == null) - (bm == null) || a[1] - b[1];
+    return bm - am || a[1] - b[1];
+  }).map((x) => x[0]);
   state.feeds.set(runId, feed.slice(0, FEED_CAP));
   for (const ev of feed) { touchAgent(ev.actor, ev.ms); touchAgent(ev.target, ev.ms); }
 }
@@ -922,7 +953,8 @@ function applyRuns(payload) {
   if (!payload) return;
   state.activeRunId = payload.active_run_id || null;
   state.runs = Array.isArray(payload.runs) ? payload.runs : [];
-  if (!state.commsRunId || !state.runs.some((r) => r.id === state.commsRunId)) {
+  // Follow the active run (a new one started) unless you picked a run in the selector.
+  if (!state.commsRunPinned || !state.commsRunId || !state.runs.some((r) => r.id === state.commsRunId)) {
     state.commsRunId = state.activeRunId || (state.runs[0] && state.runs[0].id) || null;
   }
   if (!state.sessionsSel || !state.runs.some((r) => r.id === state.sessionsSel)) {
@@ -1363,6 +1395,7 @@ function renderCommsChips() {
     }
     sel.addEventListener('change', () => {
       state.commsRunId = sel.value;
+      state.commsRunPinned = sel.value !== state.activeRunId;
       ensureDetail(sel.value).then(renderComms).catch(renderComms);
     });
     selWrap.appendChild(sel);
@@ -1392,8 +1425,9 @@ function feedRow(ev) {
     row.appendChild(el('span', 'iter-tag num', 'i' + ev.iteration));
   }
 
-  const sum = el('span', 'summary', ev.summary);
-  sum.title = ev.summary;
+  const text = ev.summary || (ev.phase === 'end' ? spanEndText(ev) : '');
+  const sum = el('span', 'summary', text);
+  sum.title = text;
   row.appendChild(sum);
 
   const rel = el('span', 'rel num', fmtRel(ev.ms));

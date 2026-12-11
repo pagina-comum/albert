@@ -11,3 +11,5 @@ tools/demo-out
 **/.credentials.json
 *.local.json
 *.log
+# 8 MB of preview media that no image needs
+previews/

@@ -102,6 +102,10 @@ working right now and their narration.
 
 ![Albert World: agents at their desks grouped as planning, producers, critics and maintenance, with packets flowing to the core](assets/world.png)
 
+Six moments of one run, and a [GIF](previews/world-preview.gif) and [video](previews/world-run.mp4) of all of it:
+
+![Albert World highlights: planning, parallel producers, a FAIL verdict, a chat steer, a usage-limit sleep and the pull request](previews/world-highlights.png)
+
 ---
 
 ## Quickstart (Docker Desktop)

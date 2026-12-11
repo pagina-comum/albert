@@ -88,7 +88,7 @@ best priority, then the oldest.
 
 ```bash
 node _dispatch.mjs run          # long-running loop (the Docker runner runs this)
-node _dispatch.mjs once         # a single tick, for cron or testing
+node _dispatch.mjs once         # one tick, then waits for any run it launched and mirrors it back
 node _dispatch.mjs status       # its state file
 node _dispatch.mjs resume <run> # resume a run paused at a checkpoint
 ```

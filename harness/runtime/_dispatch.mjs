@@ -515,7 +515,8 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
     return card;
   }
 
-  async function tick() {
+  /** One pass over every project. { launch: false } only mirrors runs onto cards. */
+  async function tick({ launch = true } = {}) {
     if (ticking) return;
     ticking = true;
     try {
@@ -529,15 +530,16 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
         try {
           const customer = W.getCustomer(p.customer);
           const roles = W.readRoles(p.customer, p.id);
-          materializeSchedules(p);
+          if (launch) materializeSchedules(p);
           mirror(p);
+          if (!launch) continue;
           drive(p, !!limit);
           if (!limit) launchReady(p, customer, roles);
         } catch (e) {
           log(`${p.customer}/${p.id}: tick error: ${e.message}`);
         }
       }
-      await pollGithub();
+      if (launch) await pollGithub();
       saveState();
     } finally {
       ticking = false;
@@ -698,7 +700,16 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
   const d = createDispatcher();
   try {
     if (cmd === "run") d.run();
-    else if (cmd === "once") d.tick().then(() => process.exit(0));
+    else if (cmd === "once") {
+      // One pass for cron-style use. It waits for the wakes it launched (exiting would orphan
+      // them and cut their stream capture), then ticks again so the board shows how they ended.
+      (async () => {
+        await d.tick();
+        while (d.children.size) await new Promise((r) => setTimeout(r, 500));
+        await d.tick({ launch: false });
+        process.exit(0);
+      })();
+    }
     else if (cmd === "status") {
       process.stdout.write(JSON.stringify(readJsonOr(join(storeRoot(), "_dispatcher.json"), {}), null, 2) + "\n");
     } else if (cmd === "resume" && arg) {

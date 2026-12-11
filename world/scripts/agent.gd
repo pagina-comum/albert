@@ -11,6 +11,7 @@ const FONT_SIZE := 13
 const BUBBLE_SECONDS := 9.0
 const STAMP_SECONDS := 4.0
 const WALK_SPEED := 260.0
+const WALK_MAX_SECONDS := 0.9
 
 var agent_name: String = ""
 var display_name: String = ""
@@ -24,6 +25,11 @@ var desk_size: Vector2 = Vector2(110, 26)
 ## staggered vertically so two of them talking at once stay readable.
 var bubble_below: bool = false
 var bubble_stagger: float = 0.0
+## Set by the world each frame so bubbles that would land on each other (or on a name
+## label) are nudged apart; the tip stays on the speaker and a leader line bridges the gap.
+var bubble_shift: Vector2 = Vector2.ZERO
+var bubble_since: float = 0.0
+var _bubble_base: Rect2 = Rect2()
 
 var state: State = State.IDLE
 var open_spans: Dictionary = {} # span_id -> {"summary": String, "target": String, "since": float}
@@ -31,6 +37,7 @@ var last_thought: String = ""
 
 var _t: float = 0.0
 var _walk_target: Vector2 = Vector2.ZERO
+var _walk_speed: float = WALK_SPEED
 var _bubble: String = ""
 var _bubble_until: float = 0.0
 var _stamp: String = ""
@@ -56,7 +63,7 @@ func _process(delta: float) -> void:
 	var dest := _walk_target
 	if position.distance_to(dest) > 2.0:
 		state = State.WALKING
-		position = position.move_toward(dest, WALK_SPEED * delta)
+		position = position.move_toward(dest, _walk_speed * delta)
 	else:
 		position = dest
 		state = State.WORKING if not open_spans.is_empty() else State.IDLE
@@ -67,16 +74,23 @@ func _process(delta: float) -> void:
 
 # ---------------------------------------------------------------- events
 
+## Long walks speed up so a critic always arrives within WALK_MAX_SECONDS: a review that ends
+## while the reviewer is still crossing the room would stamp its verdict at the wrong desk.
+func _walk_to(dest: Vector2) -> void:
+	_walk_target = dest
+	_walk_speed = maxf(WALK_SPEED, position.distance_to(dest) / WALK_MAX_SECONDS)
+
+
 func begin_span(span_id: String, summary: String, target: String, walk_to: Variant = null) -> void:
 	open_spans[span_id] = {"summary": summary, "target": target, "since": Time.get_unix_time_from_system()}
 	if walk_to is Vector2:
-		_walk_target = walk_to + Vector2(70, 10)
+		_walk_to(walk_to + Vector2(70, 10))
 
 
 func end_span(span_id: String, status: String) -> void:
 	open_spans.erase(span_id)
 	if open_spans.is_empty():
-		_walk_target = home
+		_walk_to(home)
 	if status == "ok":
 		stamp("PASS", Color(0.18, 0.84, 0.48))
 	elif status == "rate_limited":
@@ -85,10 +99,30 @@ func end_span(span_id: String, status: String) -> void:
 		stamp(status.to_upper(), Color(1.0, 0.36, 0.36))
 
 
+func has_bubble() -> bool:
+	return _bubble != "" and _t <= _bubble_until and _bubble_base.size.x > 0.0
+
+
+## The bubble where it would sit unshifted, in world coordinates (one frame old).
+func bubble_rect() -> Rect2:
+	return Rect2(position + _bubble_base.position, _bubble_base.size)
+
+
+## Where this agent's name and model are printed, in world coordinates.
+func label_rect() -> Rect2:
+	return Rect2(home + Vector2(-60, 30), Vector2(120, 30))
+
+
+## The robot's body and monitor where it stands now (it may be visiting another desk).
+func body_rect() -> Rect2:
+	return Rect2(position + Vector2(-22, -56), Vector2(80, 58))
+
+
 func say(text: String) -> void:
 	last_thought = text
 	_bubble = text
 	_bubble_until = _t + BUBBLE_SECONDS
+	bubble_since = Time.get_ticks_msec() / 1000.0
 
 
 func stamp(text: String, col: Color) -> void:
@@ -186,12 +220,17 @@ func _draw_bubble(font: Font, anchor: Vector2) -> void:
 		var y0 := (home - position).y + 66 + bubble_stagger
 		top = Vector2(anchor.x - width / 2.0, y0)
 		tip = PackedVector2Array([Vector2(anchor.x - 6, y0), Vector2(anchor.x + 6, y0), Vector2(anchor.x, y0 - 8)])
-	var box := Rect2(top, Vector2(width, h))
+	_bubble_base = Rect2(top, Vector2(width, h))
+	var box := Rect2(top + bubble_shift, Vector2(width, h))
+	if bubble_shift.length() > 2.0:
+		var edge := Vector2(clampf(tip[2].x, box.position.x + 8, box.end.x - 8), box.end.y if box.end.y < tip[2].y else box.position.y)
+		draw_line(tip[2], edge, Color(0.69, 0.48, 1.0, 0.6 * alpha), 1.0)
 	draw_rect(box, Color(0.04, 0.08, 0.11, 0.94 * alpha))
 	draw_rect(box, Color(0.69, 0.48, 1.0, 0.8 * alpha), false, 1.0)
 	draw_colored_polygon(tip, Color(0.69, 0.48, 1.0, 0.8 * alpha))
+	var top_drawn := box.position
 	for i in lines.size():
-		draw_string(font, top + Vector2(8, 16 + i * 14), lines[i], HORIZONTAL_ALIGNMENT_LEFT, width - 16, 11, Color(0.81, 0.91, 0.95, alpha))
+		draw_string(font, top_drawn + Vector2(8, 16 + i * 14), lines[i], HORIZONTAL_ALIGNMENT_LEFT, width - 16, 11, Color(0.81, 0.91, 0.95, alpha))
 
 
 func _draw_stamp(font: Font, anchor: Vector2) -> void:

@@ -8,12 +8,39 @@ right, the maintainers at the bottom, and A.L.B.E.R.T. as the core in the middle
 |---|---|
 | a span starts (`producer.run`, `verify.run`, `gate.run`, ...) | a gold packet flies from the parent to the agent; it types at its desk with a spinner |
 | a critic's span targets a task | the critic walks to the desk of the agent who produced that task |
-| a span ends | a packet flies back (green ok, red fail, violet rate limited) and the agent stamps PASS or FAIL |
+| a span ends | a packet flies back (green ok, red fail, violet rate limited) and the agent stamps PASS or FAIL; a critic's verdict also lands on the desk of the work it judged |
 | a `thought` event (telemetry `narrated`) | a speech bubble with the agent's one-line narration |
 | `run.sleeping` or a store-wide usage limit | the office dims, Z z z, and a countdown to the reset |
 | board changes | the HUD's board totals update |
+| `chat.msg` / `chat.reply` | a packet between the YOU terminal (bottom left) and the core, with the message as a bubble |
+| `pr.opened` | a gold packet lands on YOU: the pull request is yours to review |
+
+Speech bubbles never sit on each other: a newer one takes the nearest spot that clears every
+older bubble, every name label and the HUD panels, with a leader line back to its speaker.
+
 
 Tab cycles which run the HUD follows; click an agent to see its open spans and last thought.
+
+## Previews
+
+[`previews/world-highlights.png`](../previews/world-highlights.png) is six captioned moments of
+one run. [`previews/world-preview.gif`](../previews/world-preview.gif) is that run at 2.5x, and
+[`previews/world-run.mp4`](../previews/world-run.mp4) is the full 78 seconds.
+
+![Six moments of one run: planning, parallel producers, a FAIL verdict, a chat steer, a usage-limit sleep and the pull request](../previews/world-highlights.png)
+
+To see it yourself without a real run, point a console at any store and play the scripted run
+into it. The world opens on whichever run is active:
+
+```
+node tools/world-scenario.mjs /tmp/demo-store --run run-demo --delay 5
+node console/server.mjs --store /tmp/demo-store
+```
+
+The scenario writes only through the real `_emit.mjs` and `_inbox.mjs` CLIs, so it exercises
+the same paths a live run does: planning, four producers with narration, a PASS and a FAIL,
+an escalation to opus, a chat steer and reply, QA, a usage-limit sleep and resume, a re-verify,
+code review, a skeptic, the pull request, cleanup and the scribe. `--speed 4` plays it faster.
 
 ## Where the data comes from
 

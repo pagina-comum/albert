@@ -14,6 +14,8 @@ const DIM := Color(0.36, 0.48, 0.54)
 const TEXT := Color(0.81, 0.91, 0.95)
 const VIOLET := Color(0.69, 0.48, 1.0)
 const COLUMNS := ["backlog", "ready", "in_progress", "review", "needs_you", "done", "blocked"]
+## Short enough for a 56px column at 8px: the long names used to be cut mid-word.
+const COLUMN_LABELS := {"in_progress": "DOING", "needs_you": "YOU"}
 
 
 func _process(delta: float) -> void:
@@ -71,7 +73,7 @@ func _draw() -> void:
 		var n := int(counts.get(col, 0))
 		var c := GOLD if col == "needs_you" and n > 0 else (CYAN if col == "in_progress" and n > 0 else DIM)
 		draw_string(font, Vector2(cx, 58), str(n), HORIZONTAL_ALIGNMENT_CENTER, 56, 16, c)
-		draw_string(font, Vector2(cx, 74), col.replace("_", " ").to_upper().substr(0, 8), HORIZONTAL_ALIGNMENT_CENTER, 56, 8, DIM)
+		draw_string(font, Vector2(cx, 74), str(COLUMN_LABELS.get(col, col.to_upper())), HORIZONTAL_ALIGNMENT_CENTER, 56, 8, DIM)
 		cx += 58
 	var d: Dictionary = world.get("dispatcher")
 	var dtext := "DISPATCHER OFF"

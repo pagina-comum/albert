@@ -26,12 +26,16 @@ const PRODUCERS := ["loop-worker", "loop-designer", "loop-data-scientist", "loop
 const CRITICS := ["loop-verifier-dev", "loop-qa", "loop-skeptic-research", "code-reviewer", "security-reviewer", "performance-reviewer"]
 const MAINTAINERS := ["loop-cleanup", "loop-scribe", "doc-writer", "codebase-locator"]
 const STRUCTURAL := ["wake", "chunk.run"]
+## Your seat: chat messages travel from here to the core, replies and PRs come back here.
+const YOU := Vector2(180, 650)
+const TERMINAL := ["done", "converged", "stopped", "failed", "budget_exhausted", "stuck"]
 
 var api: AlbertApi
 var hud: Node2D
 var agents: Dictionary = {} # name -> AgentBot
 var task_owner: Dictionary = {} # task id -> producer agent name
 var span_actor: Dictionary = {} # span id -> actor (to route the return packet)
+var span_checks: Dictionary = {} # critic span id -> producer whose work it judges
 var runs: Array = []
 var focus_run: String = ""
 var progress: Dictionary = {} # run id -> progress dict
@@ -40,6 +44,9 @@ var dispatcher: Dictionary = {}
 var ticker: Array = []
 var _guest_slots: int = 0
 var _t: float = 0.0
+var _you_text: String = ""
+var _you_until: float = 0.0
+var _you_color: Color = Color(0.13, 0.83, 0.93)
 
 
 func _ready() -> void:
@@ -71,7 +78,64 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_t += delta
+	_layout_bubbles(delta)
 	queue_redraw()
+
+
+# Panels the bubbles must stay off: top HUD, board strip, ticker.
+const BUBBLE_KEEP_OUT := [Rect2(0, 0, 410, 112), Rect2(1030, 0, 410, 84), Rect2(0, 770, 530, 130)]
+
+## Older bubbles keep their place; each newer one takes the nearest offset that clears every
+## earlier bubble, every name label and the HUD panels. Ties go to the smallest move, so a
+## lone bubble never moves at all.
+func _layout_bubbles(delta: float) -> void:
+	var speaking: Array = []
+	for a in agents.values():
+		if a.has_bubble():
+			speaking.append(a)
+		else:
+			a.bubble_shift = Vector2.ZERO
+	speaking.sort_custom(func(x, y): return x.bubble_since < y.bubble_since)
+	var labels: Array = [] # [owner, rect]: a speaker may cover its own label, never another's
+	for a in agents.values():
+		if a.agent_name != "albert":
+			labels.append([a, a.label_rect()])
+			labels.append([a, a.body_rect()])
+	var view := Rect2(Vector2(4, 4), get_viewport_rect().size - Vector2(8, 8))
+	var placed: Array = []
+	for a in speaking:
+		var base: Rect2 = a.bubble_rect()
+		var dy := base.size.y + 8.0
+		var best := Vector2.ZERO
+		var best_cost := INF
+		for dx in [0.0, -60.0, 60.0, -120.0, 120.0, -180.0, 180.0]:
+			for k in [0, -1, 1, -2, 2]:
+				var off := Vector2(dx, k * dy)
+				var r := Rect2(base.position + off, base.size)
+				if not view.encloses(r):
+					continue
+				var cost := absf(dx) + absf(off.y)
+				for o in placed:
+					if o.intersects(r):
+						cost += 10000.0
+				for o in labels:
+					if o[0] != a and o[1].intersects(r):
+						cost += 600.0
+				for o in BUBBLE_KEEP_OUT:
+					if o.intersects(r):
+						cost += 3000.0
+				if cost < best_cost:
+					best_cost = cost
+					best = off
+		# A fresh bubble lands in its clear spot at once; one that is already up glides, so a
+		# neighbour starting to talk never makes it jump.
+		if Time.get_ticks_msec() / 1000.0 - a.bubble_since < 0.2:
+			a.bubble_shift = best
+		else:
+			a.bubble_shift = a.bubble_shift.lerp(best, minf(1.0, delta * 16.0))
+		# Later bubbles avoid where this one IS, not where it is heading, so a bubble still
+		# gliding (its speaker walking) is never overlapped mid-move.
+		placed.append(Rect2(base.position + a.bubble_shift, base.size))
 
 
 # ---------------------------------------------------------------- layout
@@ -89,7 +153,7 @@ func _home_for(agent_name: String, cls: String) -> Vector2:
 		return Vector2(1300 + (i % 2) * 160, 220 + (i / 2) * 175)
 	i = MAINTAINERS.find(agent_name)
 	if i >= 0:
-		return Vector2(560 + i * 160, 750)
+		return Vector2(690 + i * 160, 750)
 	# Unknown agents (another team's reviewers, a new role) get a guest desk instead of vanishing.
 	var slot := _guest_slots
 	_guest_slots += 1
@@ -166,6 +230,7 @@ func _load_runs() -> void:
 
 ## Bring the office to the state the trace says it is in: open spans mean agents at work now.
 func _restore_run(run_id: String) -> void:
+	span_checks.clear()
 	for a in agents.values():
 		(a as AgentBot).clear_spans()
 	var detail: Variant = await api.get_json("/api/runs/" + run_id.uri_encode())
@@ -236,6 +301,33 @@ func _on_harness(ev: Dictionary) -> void:
 	var summary := String(ev.get("summary", ""))
 	var run_id := String(ev.get("run_id", ""))
 	_push_ticker(ev)
+	# The office shows one run. Another run's events only reach the ticker, unless the focused
+	# run has finished: then the world follows the run that is actually working.
+	if run_id != "" and focus_run != "" and run_id != focus_run:
+		var fp: Dictionary = progress.get(focus_run, {})
+		if not TERMINAL.has(String(fp.get("status", ""))):
+			return
+		focus_run = run_id
+		await _restore_run(run_id)
+	if type == "chat.msg":
+		_packet(YOU, CORE, Color(0.13, 0.83, 0.93))
+		_you_say(summary, Color(0.13, 0.83, 0.93))
+		return
+	if type == "chat.reply":
+		_packet(CORE, YOU, Color(0.18, 0.84, 0.48))
+		_agent("albert").say(summary)
+		return
+	if type == "pr.opened":
+		_packet(CORE, YOU, Color(1.0, 0.69, 0.0))
+		_you_say(summary, Color(1.0, 0.69, 0.0))
+		_agent("albert").say(summary)
+		return
+	if type == "run.done" or type == "run.completed":
+		var dp: Dictionary = progress.get(run_id, {})
+		dp["status"] = "done"
+		progress[run_id] = dp
+		_agent("albert").say(summary)
+		return
 	if phase == "start" and not STRUCTURAL.has(type):
 		var who := _agent(actor)
 		span_actor[span_id] = actor
@@ -244,10 +336,23 @@ func _on_harness(ev: Dictionary) -> void:
 		var parent_actor := String(span_actor.get(String(ev.get("parent_id", "")), "albert"))
 		_packet(_agent(parent_actor).home, who.home, Color(1.0, 0.69, 0.0))
 		who.begin_span(span_id, summary, target, _walk_target_for(actor, ev))
+		if CRITICS.has(actor):
+			var owner_name := _owner_for(ev)
+			if owner_name != "" and owner_name != actor:
+				span_checks[span_id] = owner_name
 	elif phase == "end" and not STRUCTURAL.has(type):
 		var who2 := _agent(actor if actor != "" else String(span_actor.get(span_id, "")))
 		var status := String(ev.get("span_status", "ok"))
 		who2.end_span(span_id, status)
+		# The verdict also lands on the desk of the work it judged: the critic walks home
+		# straight away, and a FAIL read only at the critic's desk loses whose work failed.
+		if span_checks.has(span_id):
+			var checked := _agent(String(span_checks[span_id]))
+			span_checks.erase(span_id)
+			if status == "ok":
+				checked.stamp("PASS", Color(0.18, 0.84, 0.48))
+			elif status != "rate_limited" and status != "":
+				checked.stamp(status.to_upper(), Color(1.0, 0.36, 0.36))
 		var col := Color(0.18, 0.84, 0.48) if status == "ok" else (Color(0.69, 0.48, 1.0) if status == "rate_limited" else Color(1.0, 0.36, 0.36))
 		_packet(who2.position, CORE, col)
 	elif type == "thought":
@@ -271,18 +376,25 @@ func _on_harness(ev: Dictionary) -> void:
 		_agent("albert").say(summary)
 
 
-## Critics walk to the producer whose task they check; everyone else works at their own desk.
-func _walk_target_for(actor: String, ev: Dictionary) -> Variant:
-	if not CRITICS.has(actor):
-		return null
+## The producer that owns the task an event names, or "" when no producer has claimed it.
+func _owner_for(ev: Dictionary) -> String:
 	var raw: Variant = ev.get("task_id")
 	if raw == null or String(raw) == "":
 		raw = ev.get("target", "")
 	var task := String(raw) if raw != null else ""
-	if task_owner.has(task):
-		var owner: AgentBot = _agent(String(task_owner[task]))
+	return String(task_owner.get(task, ""))
+
+
+## Critics walk to the producer whose task they check; everyone else works at their own desk.
+func _walk_target_for(actor: String, ev: Dictionary) -> Variant:
+	if not CRITICS.has(actor):
+		return null
+	var owner_name := _owner_for(ev)
+	if owner_name != "":
+		var owner: AgentBot = _agent(owner_name)
 		if owner != null and owner.agent_name != actor:
-			return owner.home
+			# Each critic has its own spot beside the desk, so two reviewers of one task are both seen.
+			return owner.home + Vector2(CRITICS.find(actor) * 22.0 - 60.0, 0.0)
 	return null
 
 
@@ -290,6 +402,12 @@ func _packet(from: Vector2, to: Vector2, col: Color) -> void:
 	var p: Packet = PacketScript.new()
 	add_child(p)
 	p.launch(from, to, col)
+
+
+func _you_say(text: String, col: Color) -> void:
+	_you_text = text.substr(0, 90)
+	_you_color = col
+	_you_until = _t + 6.0
 
 
 func _push_ticker(ev: Dictionary) -> void:
@@ -334,15 +452,32 @@ func _draw() -> void:
 	_zone(font, Rect2(250, 140, 160, 190), "PLANNING", CLASS_COLORS["planner"])
 	_zone(font, Rect2(430, 140, 820, 190), "PRODUCERS", CLASS_COLORS["producer"])
 	_zone(font, Rect2(1215, 110, 330, 545), "CRITICS", CLASS_COLORS["critic"])
-	_zone(font, Rect2(470, 660, 650, 150), "MAINTENANCE", CLASS_COLORS["maintainer"])
+	_zone(font, Rect2(600, 660, 600, 150), "MAINTENANCE", CLASS_COLORS["maintainer"])
 	if _guest_slots > 0:
 		_zone(font, Rect2(110, 380, 330, 120 + (_guest_slots - 1) / 2 * 110), "GUESTS", CLASS_COLORS["guest"])
+	_draw_you(font)
 	# links from the core to every busy agent
 	for a in agents.values():
 		var bot := a as AgentBot
 		if bot.agent_name != "albert" and bot.is_busy():
 			var k := 0.5 + 0.5 * sin(_t * 4.0)
 			draw_dashed_line(CORE, bot.position, Color(1.0, 0.69, 0.0, 0.18 + 0.12 * k), 1.5, 8.0)
+
+
+func _draw_you(font: Font) -> void:
+	var col := Color(0.13, 0.83, 0.93)
+	var r := Rect2(YOU + Vector2(-60, -28), Vector2(120, 56))
+	draw_rect(r, Color(col, 0.05))
+	draw_rect(r, Color(col, 0.5), false, 1.5)
+	draw_string(font, r.position + Vector2(10, 22), "YOU", HORIZONTAL_ALIGNMENT_LEFT, -1, 15, col)
+	draw_string(font, r.position + Vector2(10, 42), "chat + PRs", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(col, 0.6))
+	if _you_text != "" and _t < _you_until:
+		var a := clampf((_you_until - _t) / 0.6, 0.0, 1.0)
+		var w := minf(font.get_string_size(_you_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 20, 300.0)
+		var b := Rect2(YOU + Vector2(-60, -82), Vector2(w, 40))
+		draw_rect(b, Color(0.02, 0.05, 0.08, 0.92 * a))
+		draw_rect(b, Color(_you_color, 0.8 * a), false, 1.5)
+		draw_string(font, b.position + Vector2(10, 25), _you_text, HORIZONTAL_ALIGNMENT_LEFT, w - 20, 12, Color(1, 1, 1, a))
 
 
 func _zone(font: Font, r: Rect2, label: String, col: Color) -> void:
