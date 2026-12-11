@@ -77,6 +77,8 @@ func _ready() -> void:
 	hud.set("world", self)
 	if OS.get_cmdline_user_args().has("--gallery"):
 		_gallery()
+	elif OS.get_cmdline_user_args().has("--showcase"):
+		_showcase()
 	else:
 		_spawn("albert", "orchestrator", "session")
 		await _load_looks()
@@ -165,55 +167,91 @@ func _layout_bubbles(delta: float) -> void:
 # ---------------------------------------------------------------- gallery
 
 const GALLERY_BODIES := ["classic", "round", "boxy", "slim", "drone", "cat", "owl", "ghost"]
-const GALLERY_EYES := ["dots", "visor", "wide", "sleepy", "happy", "mono"]
-const GALLERY_WEARS := ["none", "headset", "cap", "glasses", "beret", "hardhat", "bowtie", "crown", "monocle", "scarf"]
+const GALLERY_MONSTERS := ["blob", "furball", "horned", "slime", "octo", "yeti", "dino", "mushroom"]
+const GALLERY_EYES := ["dots", "visor", "wide", "sleepy", "happy", "mono", "big", "cyclops", "googly"]
+const GALLERY_WEARS := ["none", "headset", "cap", "glasses", "beret", "hardhat", "bowtie", "crown"]
+const GALLERY_WEARS2 := ["monocle", "scarf", "horns", "bow", "flower", "partyhat", "goggles"]
 const GALLERY_COLORS := ["amber", "cyan", "violet", "green", "coral", "rose", "sky", "lime", "slate", "gold"]
+const GALLERY_ROW_H := 132.0
 
 ## --gallery: every body, eye style, accessory and palette color on one floor, offline. Used
 ## to render the looks catalog for docs; also a quick way to see a new look while drawing it.
+## The last row shows the same agents in the soft and flat styles side by side.
 func _gallery() -> void:
 	var rows := [
-		["BODIES", GALLERY_BODIES.size()],
-		["EYES", GALLERY_EYES.size()],
-		["WEARS", GALLERY_WEARS.size()],
-		["COLORS", GALLERY_COLORS.size()],
+		["BODIES", GALLERY_BODIES],
+		["MONSTERS", GALLERY_MONSTERS],
+		["EYES", GALLERY_EYES],
+		["WEARS", GALLERY_WEARS],
+		["MORE WEARS", GALLERY_WEARS2],
+		["SOFT  vs  FLAT", ["furball", "furball", "horned", "horned", "octo", "octo", "dino", "dino"]],
 	]
 	for row in rows.size():
-		var n: int = rows[row][1]
-		for i in n:
-			var look := {"body": "classic", "eyes": "dots", "accessory": "none", "color": "cyan"}
-			var label := ""
+		var items: Array = rows[row][1]
+		for i in items.size():
+			var look := {"body": "classic", "eyes": "big", "accessory": "none", "color": "cyan", "style": "soft"}
+			var label := String(items[i])
 			match row:
-				0:
-					look["body"] = GALLERY_BODIES[i]
-					look["color"] = GALLERY_COLORS[i]
-					label = GALLERY_BODIES[i]
-				1:
-					look["body"] = "round"
-					look["eyes"] = GALLERY_EYES[i]
-					look["color"] = "sky"
-					label = GALLERY_EYES[i]
+				0, 1:
+					look["body"] = items[i]
+					look["color"] = GALLERY_COLORS[(i + row * 3) % GALLERY_COLORS.size()]
+					look["eyes"] = "big" if row == 1 else "dots"
 				2:
-					look["accessory"] = GALLERY_WEARS[i]
+					look["body"] = "round"
+					look["eyes"] = items[i]
+					look["color"] = "sky"
+				3, 4:
+					look["body"] = "round"
+					look["accessory"] = items[i]
 					look["color"] = "violet"
-					label = GALLERY_WEARS[i]
-				3:
-					look["body"] = GALLERY_BODIES[i % GALLERY_BODIES.size()]
-					look["color"] = GALLERY_COLORS[i]
-					look["accessory"] = GALLERY_WEARS[(i * 3) % GALLERY_WEARS.size()]
-					look["eyes"] = GALLERY_EYES[i % GALLERY_EYES.size()]
-					label = GALLERY_COLORS[i]
+				5:
+					look["body"] = items[i]
+					look["color"] = GALLERY_COLORS[i / 2 * 2 % GALLERY_COLORS.size()]
+					look["style"] = "soft" if i % 2 == 0 else "flat"
+					look["accessory"] = ["partyhat", "goggles", "bow", "flower"][i / 2]
+					label = "%s %s" % [items[i], look["style"]]
 			var a: AgentBot = AgentBotScript.new()
-			var pos := Vector2(140 + i * 146, 172 + row * 200)
+			var pos := Vector2(150 + i * 160, 152 + row * GALLERY_ROW_H)
 			a.setup("gallery-%d-%d" % [row, i], "guest", "", CLASS_COLORS["guest"], pos)
 			a.display_name = label
 			a.desk_size = Vector2(84, 22)
 			a.awake = true
-			a.scale = Vector2(1.45, 1.45)
+			a.scale = Vector2(1.1, 1.1)
 			a.set_look(look)
 			add_child(a)
 			agents[a.agent_name] = a
 	_gallery_rows = rows
+
+
+## --showcase: the monster cast up close, some celebrating a PASS, some typing, one sulking
+## after a FAIL. Renders the hero image for the docs.
+func _showcase() -> void:
+	var cast := [
+		["furball", "big", "cap", "amber", "happy"], ["horned", "big", "headset", "rose", "busy"],
+		["octo", "big", "goggles", "violet", "idle"], ["dino", "big", "partyhat", "green", "happy"],
+		["slime", "googly", "glasses", "lime", "busy"], ["blob", "cyclops", "beret", "cyan", "idle"],
+		["yeti", "big", "hardhat", "sky", "sad"], ["mushroom", "happy", "none", "coral", "idle"],
+	]
+	for i in cast.size():
+		var c: Array = cast[i]
+		var a: AgentBot = AgentBotScript.new()
+		var pos := Vector2(200 + (i % 4) * 400, 330 + (i / 4) * 390)
+		a.setup("showcase-%d" % i, "guest", "", CLASS_COLORS["guest"], pos)
+		a.display_name = String(c[0])
+		a.desk_size = Vector2(84, 22)
+		a.awake = true
+		a.scale = Vector2(2.6, 2.6)
+		a.set_look({"body": c[0], "eyes": c[1], "accessory": c[2], "color": c[3], "style": "soft"})
+		add_child(a)
+		agents[a.agent_name] = a
+		match String(c[4]):
+			"happy":
+				a.stamp("PASS", WorldPalette.green())
+			"sad":
+				a.stamp("FAIL", WorldPalette.red())
+			"busy":
+				a.begin_span("showcase-span-%d" % i, "writing tests", "")
+	_gallery_rows = [["SHOWCASE", []]]
 
 
 var _gallery_rows: Array = []
@@ -278,7 +316,7 @@ func _load_looks() -> void:
 ## Cycles one part of the selected agent's look and saves it; a read-only console keeps the
 ## change on screen only and says so.
 func change_look(bot: AgentBot, part: String, step: int) -> String:
-	var lists := {"body": "bodies", "eyes": "eyes", "accessory": "accessories", "color": "colors"}
+	var lists := {"body": "bodies", "eyes": "eyes", "accessory": "accessories", "color": "colors", "style": "styles"}
 	var options: Array = looks_catalog.get(lists.get(part, ""), [])
 	if options.is_empty():
 		return "looks are unavailable on this console"
@@ -719,11 +757,14 @@ func _unhandled_input(event: InputEvent) -> void:
 
 func _draw() -> void:
 	var font := ThemeDB.fallback_font
+	if not _gallery_rows.is_empty() and String(_gallery_rows[0][0]) == "SHOWCASE":
+		draw_string(font, Vector2(60, 56), "ALBERT WORLD  :  THE MONSTER CREW", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, WorldPalette.accent())
+		return
 	if not _gallery_rows.is_empty():
 		for row in _gallery_rows.size():
-			_zone(font, Rect2(60, 92 + row * 200, 1480, 176), String(_gallery_rows[row][0]), WorldPalette.accent())
+			_zone(font, Rect2(60, 88 + row * GALLERY_ROW_H, 1480, GALLERY_ROW_H - 10), String(_gallery_rows[row][0]), WorldPalette.accent())
 		draw_string(font, Vector2(60, 50), "ALBERT WORLD  :  LOOKS", HORIZONTAL_ALIGNMENT_LEFT, -1, 20, WorldPalette.accent())
-		draw_string(font, Vector2(60, 74), "Every agent is a body, eyes, something to wear and a color. Click an agent in the world to restyle it.", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, WorldPalette.dim())
+		draw_string(font, Vector2(60, 74), "Every agent is a body, eyes, something to wear, a color and a style. Click an agent in the world to restyle it.", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, WorldPalette.dim())
 		return
 	_zone(font, Rect2(250, 140, 160, 190), "PLANNING", CLASS_COLORS["planner"])
 	if agents.has("loop-product-owner") or agents.has("loop-project-manager"):

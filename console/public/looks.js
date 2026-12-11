@@ -27,7 +27,7 @@
     'code-reviewer': 'critic', 'security-reviewer': 'critic', 'performance-reviewer': 'critic',
     'loop-cleanup': 'maintainer', 'loop-scribe': 'maintainer', 'doc-writer': 'maintainer', 'codebase-locator': 'maintainer',
   };
-  const PART_LABEL = { body: 'BODY', eyes: 'EYES', accessory: 'WEARS', color: 'COLOR' };
+  const PART_LABEL = { body: 'BODY', eyes: 'EYES', accessory: 'WEARS', color: 'COLOR', style: 'STYLE' };
   const THEME_KEY = 'albert.theme';
 
   const L = { catalog: null, looks: {}, writable: false, ready: false, bgs: null, ws: null, msg: {} };
@@ -116,8 +116,25 @@
     return n;
   }
   const P = (x, y) => `${x.toFixed(2)},${y.toFixed(2)}`;
-  function poly(points, fill) {
-    return s('polygon', { points: points.map(([x, y]) => P(x, y)).join(' '), fill });
+
+  // The soft style shades every body part with a radial gradient lit from the top left, like
+  // the world's _ball/_shape. Gradients live in the avatar's own <defs>, so ids only need to be
+  // unique per page: a counter does that.
+  let gradSeq = 0;
+  const R = { defs: null, soft: true, cache: null };
+  function fillOf(col) {
+    if (!R.soft || !R.defs || !/^#[0-9a-f]{6}$/i.test(col)) return col;
+    if (R.cache.has(col)) return R.cache.get(col);
+    const id = `alg${++gradSeq}`;
+    const gr = s('radialGradient', { id, cx: '0.36', cy: '0.3', r: '0.78', fx: '0.32', fy: '0.24' });
+    gr.append(s('stop', { offset: '0', 'stop-color': tint(col, 0.36) }), s('stop', { offset: '0.55', 'stop-color': col }), s('stop', { offset: '1', 'stop-color': shade(col, 0.32) }));
+    R.defs.append(gr);
+    const url = `url(#${id})`;
+    R.cache.set(col, url);
+    return url;
+  }
+  function poly(points, fill, flat) {
+    return s('polygon', { points: points.map(([x, y]) => P(x, y)).join(' '), fill: flat ? fill : fillOf(fill) });
   }
   // Godot's draw_arc: angles in radians, y down, from a0 to a1.
   function arc(cx, cy, r, a0, a1, stroke, w) {
@@ -126,9 +143,23 @@
     const large = a1 - a0 > Math.PI ? 1 : 0;
     return s('path', { d: `M${P(x0, y0)} A${r} ${r} 0 ${large} 1 ${P(x1, y1)}`, fill: 'none', stroke, 'stroke-width': w, 'stroke-linecap': 'round' });
   }
-  const circle = (cx, cy, r, fill) => s('circle', { cx, cy, r, fill });
-  const rect = (x, y, w, h, fill) => s('rect', { x, y, width: w, height: h, fill });
+  const flatCircle = (cx, cy, r, fill) => s('circle', { cx, cy, r, fill });
+  // A shaded ball in soft style: gradient fill plus the specular glint the world draws.
+  function circle(cx, cy, r, fill) {
+    const c = s('circle', { cx, cy, r, fill: fillOf(fill) });
+    if (!R.soft || r < 5) return c;
+    const g = s('g', {});
+    g.append(c, s('circle', { cx: cx - r * 0.3, cy: cy - r * 0.41, r: r * 0.13, fill: 'rgba(255,255,255,0.5)' }));
+    return g;
+  }
+  function rect(x, y, w, h, fill, rr) {
+    const a = { x, y, width: w, height: h, fill: fillOf(fill) };
+    if (R.soft) a.rx = a.ry = rr === undefined ? Math.min(6, w / 2, h / 2) : rr;
+    return s('rect', a);
+  }
+  const flatRect = (x, y, w, h, fill) => s('rect', { x, y, width: w, height: h, fill });
   const line = (x0, y0, x1, y1, stroke, w) => s('line', { x1: x0, y1: y0, x2: x1, y2: y1, stroke, 'stroke-width': w, 'stroke-linecap': 'round' });
+  const ellipse = (cx, cy, rx, ry, fill) => s('ellipse', { cx, cy, rx, ry, fill: fillOf(fill) });
   function semi(cx, cy, r) {
     const pts = [];
     for (let i = 0; i <= 12; i++) {
@@ -136,6 +167,18 @@
       pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]);
     }
     return pts;
+  }
+  const HORN = '#f2e6c9';
+  // Godot's Color.from_hsv(h + 0.45) iris: a complementary hue so eyes pop on any body.
+  function iris(col) {
+    const [r, g, b] = hexToRgb(col).map((v) => v / 255);
+    const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn;
+    let h = 0;
+    if (d) h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+    h = (h / 6 + 0.45 + 1) % 1;
+    const v = 0.72, sat = 0.55, k = (n) => (n + h * 6) % 6;
+    const f = (n) => v - v * sat * Math.max(0, Math.min(k(n), 4 - k(n), 1));
+    return rgbToHex([f(5) * 255, f(3) * 255, f(1) * 255]);
   }
 
   function drawBody(g, body, col) {
@@ -146,26 +189,26 @@
         g.append(circle(0, -20, 19, col), circle(-8, -2, 4, sh), circle(8, -2, 4, sh));
         return { h: [0, -26], r: 16, neck: -10 };
       case 'boxy':
-        g.append(rect(-17, -21, 34, 25, col), rect(-15, -44, 30, 24, col), rect(-19, -37, 4, 9, sh), rect(15, -37, 4, 9, sh), rect(-6, -15, 12, 8, sh));
+        g.append(rect(-17, -21, 34, 25, col, 5), rect(-15, -44, 30, 24, col), rect(-19, -37, 4, 9, sh, 2), rect(15, -37, 4, 9, sh, 2), rect(-6, -15, 12, 8, sh, 2));
         return { h: [0, -32], r: 14, neck: -20 };
       case 'slim':
-        g.append(circle(0, -36, 10, col), rect(-10, -36, 20, 40, col), line(-10, -18, 10, -18, sh, 2));
+        g.append(rect(-10, -36, 20, 40, col, 9), circle(0, -36, 10, col), line(-10, -18, 10, -18, sh, 2));
         return { h: [0, -34], r: 10, neck: -22 };
       case 'drone': {
         const hy = -34;
-        g.append(circle(0, hy, 15, col), rect(-20, hy - 1, 40, 4, sh), line(0, hy - 15, 0, hy - 21, sh, 2), line(-15, hy - 22, 15, hy - 22, tint(col, 0.25), 2.5), circle(0, hy + 19, 3.5, 'rgba(245,179,0,0.35)'));
+        g.append(rect(-20, hy - 1, 40, 4, sh, 2), circle(0, hy, 15, col), line(0, hy - 15, 0, hy - 21, sh, 2), line(-15, hy - 22, 15, hy - 22, tint(col, 0.25), 2.5), flatCircle(0, hy + 19, 3.5, 'rgba(245,179,0,0.35)'));
         return { h: [0, hy], r: 15, neck: hy + 15, noAntenna: true };
       }
       case 'cat':
-        g.append(rect(-12, -22, 24, 24, col), circle(0, -30, 13, col),
-          poly([[-13, -33], [-11, -51], [-2, -41]], col), poly([[13, -33], [11, -51], [2, -41]], col),
-          poly([[-10, -36], [-10, -46], [-5, -40]], tint(col, 0.3)), poly([[10, -36], [10, -46], [5, -40]], tint(col, 0.3)),
-          arc(20, -10, 9, Math.PI * 0.5, Math.PI * 1.7, col, 3), line(-4, -25, -14, -26, sh, 1), line(4, -25, 14, -26, sh, 1));
+        g.append(rect(-12, -22, 24, 24, col, 9),
+          poly([[-13, -33], [-11, -51], [-2, -41]], col), poly([[13, -33], [11, -51], [2, -41]], col), circle(0, -30, 13, col),
+          poly([[-10, -38], [-10, -47], [-5, -41]], R.soft ? '#f4a3b5' : tint(col, 0.3), true), poly([[10, -38], [10, -47], [5, -41]], R.soft ? '#f4a3b5' : tint(col, 0.3), true),
+          arc(20, -10, 9, Math.PI * 0.5, Math.PI * 1.7, col, 3.5), line(-4, -25, -14, -26, sh, 1), line(4, -25, 14, -26, sh, 1));
         return { h: [0, -30], r: 13, neck: -18, noAntenna: true };
       case 'owl':
-        g.append(circle(0, -22, 18, col), circle(0, -15, 11, tint(col, 0.28)),
-          poly([[-15, -34], [-13, -46], [-6, -39]], col), poly([[15, -34], [13, -46], [6, -39]], col),
-          poly([[-3, -27], [3, -27], [0, -22]], '#f5b300'));
+        g.append(poly([[-15, -34], [-13, -46], [-6, -39]], col), poly([[15, -34], [13, -46], [6, -39]], col),
+          circle(0, -22, 18, col), circle(0, -15, 11, tint(col, 0.28)),
+          poly([[-3, -27], [3, -27], [0, -22]], '#f5b300', true));
         return { h: [0, -31], r: 15, neck: -14, noAntenna: true };
       case 'ghost': {
         const pts = [];
@@ -179,10 +222,94 @@
         g.append(gp);
         return { h: [0, -28], r: 14, neck: -16, noAntenna: true };
       }
+      case 'blob': {
+        const by = -24;
+        g.append(poly([[-13, by - 15], [-9, by - 26], [-4, by - 18]], tint(col, 0.15)), poly([[13, by - 15], [9, by - 26], [4, by - 18]], tint(col, 0.15)), ellipse(0, by, 23, 21, col));
+        return { h: [0, by - 3], r: 17, neck: by + 14, noAntenna: true };
+      }
+      case 'furball': {
+        const fy = -24;
+        const fur = [];
+        for (let i = 0; i < 40; i++) {
+          const a = (Math.PI * 2 * i) / 40, rad = 21 + (i % 2 === 0 ? 3.5 : 0);
+          fur.push([Math.cos(a) * rad, fy + Math.sin(a) * rad]);
+        }
+        g.append(poly([[-9, fy - 18], [-14, fy - 31], [-3, fy - 20]], HORN), poly([[9, fy - 18], [14, fy - 31], [3, fy - 20]], HORN), poly(fur, col));
+        return { h: [0, fy - 3], r: 17, neck: fy + 14, noAntenna: true };
+      }
+      case 'horned': {
+        g.append(rect(-22, -32, 44, 36, col, 15), ellipse(0, -11, 12, 10, tint(col, 0.3)));
+        for (const sx of [-1, 1]) {
+          g.append(poly([[sx * 10, -45], [sx * 21, -52], [sx * 25, -64], [sx * 18, -57], [sx * 6, -49]], HORN), poly([[sx * 14, -35], [sx * 23, -41], [sx * 15, -31]], shade(col, 0.1)));
+        }
+        g.append(circle(0, -34, 16, col));
+        return { h: [0, -34], r: 16, neck: -18, noAntenna: true };
+      }
+      case 'slime': {
+        const sy = -22;
+        const pts = [];
+        for (let i = 0; i <= 16; i++) {
+          const a = Math.PI + (Math.PI * i) / 16;
+          pts.push([Math.cos(a) * 21, sy + Math.sin(a) * 22]);
+        }
+        for (let i = 0; i < 9; i++) pts.push([21 - (i * 42) / 8, sy + 20 + (i % 3 === 1 ? 5 : 0)]);
+        const sp = poly(pts, col);
+        sp.setAttribute('fill-opacity', '0.9');
+        g.append(sp, flatCircle(-9, sy + 8, 1.6, 'rgba(255,255,255,0.3)'), flatCircle(2, sy - 2, 2, 'rgba(255,255,255,0.3)'));
+        return { h: [0, sy - 6], r: 17, neck: sy + 10, noAntenna: true };
+      }
+      case 'octo': {
+        for (let i = 0; i < 6; i++) {
+          const x0 = -15 + i * 6;
+          const pts = [];
+          for (let j = 0; j < 7; j++) pts.push(P(x0 + Math.sin(i + j * 0.7) * 2.5 * j / 6 + x0 * 0.04 * j, -22 + j * 4.5));
+          g.append(s('polyline', { points: pts.join(' '), fill: 'none', stroke: shade(col, 0.12), 'stroke-width': 5, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' }));
+        }
+        g.append(circle(0, -32, 18, col));
+        return { h: [0, -30], r: 16, neck: -16, noAntenna: true };
+      }
+      case 'yeti': {
+        const ty = -36;
+        const pts = [];
+        for (let i = 0; i <= 12; i++) {
+          const a = Math.PI + (Math.PI * i) / 12, rr = 17 + (i % 2 === 0 ? 2.5 : 0);
+          pts.push([Math.cos(a) * rr, ty + Math.sin(a) * rr]);
+        }
+        for (let i = 0; i <= 10; i++) pts.push([19 + (i % 2 === 0 ? 2.5 : 0), ty + i * 4]);
+        for (let i = 0; i <= 10; i++) pts.push([-19 - (i % 2 === 0 ? 2.5 : 0), ty + 40 - i * 4]);
+        g.append(poly(pts, col), ellipse(0, -34, 12.5, 11.5, tint(col, 0.45)));
+        return { h: [0, -35], r: 12, neck: -20, noAntenna: true };
+      }
+      case 'dino': {
+        const spike = shade(col, 0.15);
+        g.append(poly([[12, -12], [31, -17], [15, -2]], col));
+        for (const [x, y, a] of [[4, -47, -1.3], [11, -42, -0.8], [15, -33, -0.3], [18, -23, 0.1]]) {
+          const dx = Math.cos(a), dy = Math.sin(a);
+          g.append(poly([[x + dy * 4, y - dx * 4], [x + dx * 8, y + dy * 8], [x - dy * 4, y + dx * 4]], spike));
+        }
+        g.append(circle(2, -16, 16, col), ellipse(0, -11, 8, 9, tint(col, 0.3)), circle(-2, -34, 14, col));
+        return { h: [-2, -34], r: 14, neck: -20, noAntenna: true };
+      }
+      case 'mushroom': {
+        const cap = [];
+        for (let i = 0; i <= 16; i++) {
+          const a = Math.PI + (Math.PI * i) / 16;
+          cap.push([Math.cos(a) * 25, -28 + Math.sin(a) * 19]);
+        }
+        for (let i = 1; i <= 5; i++) cap.push([25 - (i * 50) / 6, -28 + 3 * Math.sin((Math.PI * i) / 6)]);
+        g.append(rect(-12, -30, 24, 34, isLight() ? '#efe2c8' : '#f3e9d6', 10), poly(cap, col));
+        for (const [x, y] of [[-12, -36], [3, -42], [14, -33], [-3, -31]]) g.append(flatCircle(x, y, y < -35 ? 3.2 : 2.4, 'rgba(255,255,255,0.85)'));
+        return { h: [0, -17], r: 11, neck: -6, noAntenna: true };
+      }
       default:
-        g.append(rect(-13, -24, 26, 26, col), circle(c[0], c[1], 13, col));
+        g.append(rect(-13, -24, 26, 26, col, 7), circle(c[0], c[1], 13, col));
         return { h: [0, -30], r: 13, neck: -18 };
     }
+  }
+
+  function glossyEye(g, x, y, er, col, e) {
+    g.append(flatCircle(x, y + 0.8, er + 0.9, 'rgba(0,0,0,0.18)'), flatCircle(x, y, er, '#fff'), flatCircle(x, y, er * 0.62, iris(col)), flatCircle(x, y, er * 0.34, e),
+      flatCircle(x + er * 0.22, y - er * 0.28, Math.max(er * 0.2, 1), 'rgba(255,255,255,0.95)'));
   }
 
   function drawEyes(g, eyes, h, r, col) {
@@ -191,10 +318,10 @@
     const [hx, hy] = h;
     switch (eyes) {
       case 'visor':
-        g.append(rect(hx - r * 0.72, hy - 4, r * 1.44, 7, e), circle(hx + r * 0.2, hy - 0.5, 2.2, tint(col, 0.5)));
+        g.append(flatRect(hx - r * 0.72, hy - 4, r * 1.44, 7, e), flatCircle(hx + r * 0.2, hy - 0.5, 2.2, tint(col, 0.5)));
         return;
       case 'wide':
-        for (const sx of [-1, 1]) g.append(circle(hx + sx * d, hy - 1, 4.6, '#fff'), circle(hx + sx * d, hy - 1, 2.3, e));
+        for (const sx of [-1, 1]) g.append(flatCircle(hx + sx * d, hy - 1, 4.6, '#fff'), flatCircle(hx + sx * d, hy - 1, 2.3, e));
         return;
       case 'sleepy':
         for (const sx of [-1, 1]) g.append(line(hx + sx * d - 3.5, hy, hx + sx * d + 3.5, hy, e, 2));
@@ -203,11 +330,38 @@
         for (const sx of [-1, 1]) g.append(arc(hx + sx * d, hy + 1, 3.5, Math.PI, Math.PI * 2, e, 2));
         return;
       case 'mono':
-        g.append(circle(hx, hy - 1, 6, '#fff'), circle(hx, hy - 1, 3, e));
+        g.append(flatCircle(hx, hy - 1, 6, '#fff'), flatCircle(hx, hy - 1, 3, e));
         return;
+      case 'big': {
+        const er = Math.max(r * 0.31, 4);
+        for (const sx of [-1, 1]) glossyEye(g, hx + sx * r * 0.41, hy - 1, er, col, e);
+        return;
+      }
+      case 'cyclops':
+        glossyEye(g, hx, hy - 2, Math.max(r * 0.5, 6), col, e);
+        return;
+      case 'googly': {
+        const gr = Math.max(r * 0.3, 4);
+        for (const sx of [-1, 1]) {
+          const x = hx + sx * r * 0.42, y = hy - 2;
+          g.append(flatCircle(x, y, gr, '#fff'), s('circle', { cx: x, cy: y, r: gr, fill: 'none', stroke: e, 'stroke-opacity': 0.6, 'stroke-width': 1 }),
+            flatCircle(x + sx * gr * 0.2, y + gr * 0.3, gr * 0.46, e));
+        }
+        return;
+      }
       default:
-        g.append(rect(hx - d - 2, hy - 3, 4, 5, e), rect(hx + d - 2, hy - 3, 4, 5, e));
+        g.append(flatRect(hx - d - 2, hy - 3, 4, 5, e), flatRect(hx + d - 2, hy - 3, 4, 5, e));
     }
+  }
+
+  // Soft style faces get a smile and blush, like _draw_face in the world (idle mood).
+  function drawFace(g, look, h, r) {
+    if (look.eyes === 'visor' || ['drone', 'owl', 'boxy'].includes(look.body)) return;
+    const e = isLight() ? '#0d1219' : '#02080d';
+    const [hx, hy] = h;
+    const my = hy + r * (look.eyes === 'cyclops' ? 0.74 : 0.52);
+    if (look.body !== 'mushroom') for (const sx of [-1, 1]) g.append(flatCircle(hx + sx * r * 0.66, hy + r * 0.3, r * 0.15, 'rgba(255,107,128,0.28)'));
+    g.append(arc(hx, my - r * 0.1, r * 0.2, Math.PI * 0.15, Math.PI * 0.85, e, 1.6));
   }
 
   function drawAccessory(g, acc, h, r, neck, col) {
@@ -218,12 +372,12 @@
     const [hx, hy] = h;
     switch (acc) {
       case 'headset':
-        g.append(arc(hx, hy, r + 3, Math.PI * 1.08, Math.PI * 1.92, dark, 3), rect(hx - r - 5, hy - 5, 6, 11, dark), rect(hx + r - 1, hy - 5, 6, 11, dark),
-          line(hx + r + 1, hy + 5, hx + r * 0.4, hy + r * 0.75, dark, 1.5), circle(hx + r * 0.4, hy + r * 0.75, 2.2, dark));
+        g.append(arc(hx, hy, r + 3, Math.PI * 1.08, Math.PI * 1.92, dark, 3), flatRect(hx - r - 5, hy - 5, 6, 11, dark), flatRect(hx + r - 1, hy - 5, 6, 11, dark),
+          line(hx + r + 1, hy + 5, hx + r * 0.4, hy + r * 0.75, dark, 1.5), flatCircle(hx + r * 0.4, hy + r * 0.75, 2.2, dark));
         return;
       case 'cap': {
         const cc = col.toLowerCase() === red ? '#4c9dff' : red;
-        g.append(poly(semi(hx, hy - r * 0.3, r + 1), cc), rect(hx, hy - r * 0.34, r + 10, 3.5, shade(cc, 0.2)));
+        g.append(poly(semi(hx, hy - r * 0.3, r + 1), cc), flatRect(hx, hy - r * 0.34, r + 10, 3.5, shade(cc, 0.2)));
         return;
       }
       case 'glasses':
@@ -232,21 +386,21 @@
         return;
       case 'beret': {
         const bc = isLight() ? '#5a4a8b' : '#3a2f5b';
-        const e = s('ellipse', { cx: hx - 2, cy: hy - r * 0.82, rx: r * 1.02, ry: r * 0.38, fill: bc, transform: `rotate(-10 ${hx - 2} ${hy - r * 0.82})` });
-        g.append(e, circle(hx - 1, hy - r * 1.22, 2.2, bc));
+        const be = s('ellipse', { cx: hx - 2, cy: hy - r * 0.82, rx: r * 1.02, ry: r * 0.38, fill: fillOf(bc), transform: `rotate(-10 ${hx - 2} ${hy - r * 0.82})` });
+        g.append(be, flatCircle(hx - 1, hy - r * 1.22, 2.2, bc));
         return;
       }
       case 'hardhat':
-        g.append(poly(semi(hx, hy - r * 0.22, r + 2), gold), rect(hx - r - 5, hy - r * 0.26, 2 * r + 10, 3.5, shade(gold, 0.15)), line(hx, hy - r * 1.22 - 1, hx, hy - r * 0.3, shade(gold, 0.25), 2));
+        g.append(poly(semi(hx, hy - r * 0.22, r + 2), gold), flatRect(hx - r - 5, hy - r * 0.26, 2 * r + 10, 3.5, shade(gold, 0.15)), line(hx, hy - r * 1.22 - 1, hx, hy - r * 0.3, shade(gold, 0.25), 2));
         return;
       case 'bowtie': {
         const ny = neck + 2;
-        g.append(poly([[hx, ny], [hx - 8, ny - 5], [hx - 8, ny + 5]], red), poly([[hx, ny], [hx + 8, ny - 5], [hx + 8, ny + 5]], red), circle(hx, ny, 2.4, shade(red, 0.25)));
+        g.append(poly([[hx, ny], [hx - 8, ny - 5], [hx - 8, ny + 5]], red), poly([[hx, ny], [hx + 8, ny - 5], [hx + 8, ny + 5]], red), flatCircle(hx, ny, 2.4, shade(red, 0.25)));
         return;
       }
       case 'crown': {
         const y = hy - r + 1;
-        g.append(poly([[hx - 10, y], [hx - 11, y - 10], [hx - 5, y - 4], [hx, y - 12], [hx + 5, y - 4], [hx + 11, y - 10], [hx + 10, y]], gold), circle(hx, y - 12, 1.8, red));
+        g.append(poly([[hx - 10, y], [hx - 11, y - 10], [hx - 5, y - 4], [hx, y - 12], [hx + 5, y - 4], [hx + 11, y - 10], [hx + 10, y]], gold), flatCircle(hx, y - 12, 1.8, red));
         return;
       }
       case 'monocle':
@@ -255,26 +409,70 @@
       case 'scarf': {
         const [rr, gg, bb] = hexToRgb(col);
         const sc = rgbToHex([255 - rr * 0.6, 255 - gg * 0.6, 255 - bb * 0.6]);
-        g.append(rect(hx - r * 0.95, neck - 2, r * 1.9, 6, sc), rect(hx + r * 0.25, neck + 2, 5, 13, shade(sc, 0.1)));
+        g.append(rect(hx - r * 0.95, neck - 2, r * 1.9, 6, sc, 3), rect(hx + r * 0.25, neck + 2, 5, 13, shade(sc, 0.1), 2));
         return;
       }
+      case 'horns':
+        for (const sx of [-1, 1]) g.append(poly([[hx + sx * r * 0.35, hy - r * 0.8], [hx + sx * r * 0.95, hy - r * 1.55], [hx + sx * r * 0.8, hy - r * 0.7]], HORN));
+        return;
+      case 'bow': {
+        const bw = '#ff6fa8', bx = hx + r * 0.45, by = hy - r * 0.88;
+        g.append(poly([[bx, by], [bx - 9, by - 6], [bx - 9, by + 6]], bw), poly([[bx, by], [bx + 9, by - 6], [bx + 9, by + 6]], bw), flatCircle(bx, by, 2.6, shade(bw, 0.15)));
+        return;
+      }
+      case 'flower': {
+        const fx = hx - r * 0.5, fy = hy - r * 0.9;
+        for (let i = 0; i < 5; i++) {
+          const a = (Math.PI * 2 * i) / 5;
+          g.append(flatCircle(fx + Math.cos(a) * 4.2, fy + Math.sin(a) * 4.2, 3.2, '#fff4fb'));
+        }
+        g.append(flatCircle(fx, fy, 2.8, gold));
+        return;
+      }
+      case 'partyhat': {
+        const top = [hx + r * 0.2, hy - r * 2.1], bl = [hx - r * 0.55, hy - r * 0.78], br = [hx + r * 0.75, hy - r * 0.62];
+        const at = (p, k) => [p[0] + (top[0] - p[0]) * k, p[1] + (top[1] - p[1]) * k];
+        const [a1, b1, a2, b2] = [at(bl, 0.4), at(br, 0.4), at(bl, 0.7), at(br, 0.7)];
+        g.append(poly([bl, top, br], '#7b61ff'), line(a1[0], a1[1], b1[0], b1[1], '#ffd23f', 2), line(a2[0], a2[1], b2[0], b2[1], '#3ddc97', 2), flatCircle(top[0], top[1], 3, '#ff5d8f'));
+        return;
+      }
+      case 'goggles':
+        g.append(line(hx - r - 1, hy - r * 0.45, hx + r + 1, hy - r * 0.45, '#3b3b46', 3));
+        for (const sx of [-1, 1]) {
+          const gx = hx + sx * d, gy = hy - r * 0.55;
+          g.append(circle(gx, gy, 5.6, '#c9a227'), flatCircle(gx, gy, 4, 'rgba(127,214,255,0.85)'), flatCircle(gx - 1.4, gy - 1.6, 1.2, 'rgba(255,255,255,0.9)'));
+        }
+        return;
       default:
     }
   }
 
   /** An agent as an SVG element; look defaults to the saved/default look for name. */
   function avatar(name, opts = {}) {
-    const look = opts.look || L.looks[name] || { body: 'classic', eyes: 'dots', accessory: 'none', color: 'class' };
+    const look = opts.look || L.looks[name] || { body: 'classic', eyes: 'dots', accessory: 'none', color: 'class', style: 'soft' };
     const cls = opts.cls || classOf(name);
     const col = ink(lookColor(look.color, cls));
     const size = opts.size || 48;
-    const svg = s('svg', { viewBox: '-32 -60 64 66', width: size, height: size, class: 'avatar', role: 'img', 'aria-label': `${name}: ${look.body}, ${look.eyes} eyes, ${look.accessory}` });
-    const g = s('g', {});
-    const f = drawBody(g, look.body, col);
-    if (!f.noAntenna) g.append(line(f.h[0], f.h[1] - f.r, f.h[0], f.h[1] - f.r - 7, col, 2), circle(f.h[0], f.h[1] - f.r - 8, 3, col));
-    drawEyes(g, look.eyes, f.h, f.r, col);
-    drawAccessory(g, look.accessory, f.h, f.r, f.neck, col);
-    svg.append(g);
+    const soft = look.style !== 'flat';
+    const svg = s('svg', { viewBox: '-32 -66 64 72', width: size, height: size, class: 'avatar', role: 'img', 'aria-label': `${name}: ${look.body}, ${look.eyes} eyes, ${look.accessory}${soft ? '' : ', flat'}` });
+    const defs = s('defs', {});
+    svg.append(defs);
+    R.defs = defs;
+    R.soft = soft;
+    R.cache = new Map();
+    try {
+      if (soft) svg.append(s('ellipse', { cx: 0, cy: 3, rx: 20, ry: 4, fill: 'rgba(0,0,0,0.18)' }));
+      const g = s('g', {});
+      const f = drawBody(g, look.body, col);
+      if (!f.noAntenna) g.append(line(f.h[0], f.h[1] - f.r, f.h[0], f.h[1] - f.r - 7, col, 2), circle(f.h[0], f.h[1] - f.r - 8, 3, col));
+      drawEyes(g, look.eyes, f.h, f.r, col);
+      if (soft) drawFace(g, look, f.h, f.r);
+      drawAccessory(g, look.accessory, f.h, f.r, f.neck, col);
+      svg.append(g);
+    } finally {
+      R.defs = null;
+      R.cache = null;
+    }
     return svg;
   }
 
@@ -342,7 +540,7 @@
     const head = el('div', 'looks-head');
     head.append(el('h2', 'section-title', '// AGENT LOOKS'));
     head.append(el('p', 'board-hint', L.writable
-      ? 'Pick a body, eyes, something to wear and a color for each agent. Changes save to looks.json in the workspace and show in the world and on the board at once.'
+      ? 'Pick a body (classic or monster), eyes, something to wear, a color and a style (soft shaded or flat) for each agent. Changes save to looks.json in the workspace and show in the world and on the board at once.'
       : 'This console is read-only (started without --allow-board-writes): changes preview here but are not saved. Or run: node _workspace.mjs look set <agent> --body owl'));
     wrap.append(head);
     const grid = el('div', 'looks-grid');
@@ -367,17 +565,26 @@
     title.append(el('span', '', name.replace(/^loop-/, '')), el('span', 'board-chip', classOf(name)));
     card.append(title);
     const look = L.looks[name];
-    const lists = { body: L.catalog.bodies, eyes: L.catalog.eyes, accessory: L.catalog.accessories, color: L.catalog.colors };
-    for (const part of ['body', 'eyes', 'accessory', 'color']) {
+    const lists = { body: L.catalog.bodies, eyes: L.catalog.eyes, accessory: L.catalog.accessories, color: L.catalog.colors, style: L.catalog.styles || ['soft', 'flat'] };
+    const monsters = new Set(L.catalog.monsters || []);
+    for (const part of ['body', 'eyes', 'accessory', 'color', 'style']) {
       const row = el('label', 'look-row');
       row.append(el('span', 'look-part', PART_LABEL[part]));
       const sel = el('select');
       sel.setAttribute('aria-label', `${name} ${PART_LABEL[part].toLowerCase()}`);
-      for (const opt of lists[part]) {
-        const o = el('option', '', opt);
-        o.value = opt;
-        if (look[part] === opt) o.selected = true;
-        sel.append(o);
+      // bodies split into the classic cast and the monsters, so the long list stays scannable
+      const groups = part === 'body' && monsters.size
+        ? [['Classic', lists.body.filter((b) => !monsters.has(b))], ['Monsters', lists.body.filter((b) => monsters.has(b))]]
+        : [[null, lists[part]]];
+      for (const [label, opts] of groups) {
+        const parent = label ? el('optgroup') : sel;
+        if (label) { parent.label = label; sel.append(parent); }
+        for (const opt of opts) {
+          const o = el('option', '', opt);
+          o.value = opt;
+          if ((look[part] || (part === 'style' ? 'soft' : '')) === opt) o.selected = true;
+          parent.append(o);
+        }
       }
       sel.addEventListener('change', () => change(name, part, sel.value));
       row.append(sel);

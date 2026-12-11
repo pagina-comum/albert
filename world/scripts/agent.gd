@@ -25,6 +25,7 @@ var look_body: String = "classic"
 var look_eyes: String = "dots"
 var look_accessory: String = "none"
 var look_color: String = "class"
+var look_style: String = "soft"
 ## Drawn at full color even when idle (the looks gallery and the console's previews).
 var awake: bool = false
 var home: Vector2 = Vector2.ZERO
@@ -53,6 +54,11 @@ var _stamp: String = ""
 var _stamp_color: Color = Color.WHITE
 var _stamp_until: float = 0.0
 var _hover: bool = false
+var _soft: bool = true
+## After a verdict the agent reacts for a moment: hops and grins on PASS, slumps on FAIL.
+var _mood: String = ""
+var _mood_until: float = 0.0
+const LIGHT_DIR := Vector2(-0.55, -0.75)
 
 
 func setup(name_: String, class_: String, model_: String, color_: Color, home_: Vector2) -> void:
@@ -115,11 +121,12 @@ func set_look(look: Dictionary) -> void:
 	look_eyes = String(look.get("eyes", look_eyes))
 	look_accessory = String(look.get("accessory", look_accessory))
 	look_color = String(look.get("color", look_color))
+	look_style = String(look.get("style", look_style))
 	color = WorldPalette.look_color(look_color, class_color)
 
 
 func look() -> Dictionary:
-	return {"body": look_body, "eyes": look_eyes, "accessory": look_accessory, "color": look_color}
+	return {"body": look_body, "eyes": look_eyes, "accessory": look_accessory, "color": look_color, "style": look_style}
 
 
 func has_bubble() -> bool:
@@ -152,6 +159,12 @@ func stamp(text: String, col: Color) -> void:
 	_stamp = text
 	_stamp_color = col
 	_stamp_until = _t + STAMP_SECONDS
+	if text == "PASS":
+		_mood = "happy"
+		_mood_until = _t + 2.6
+	elif text not in ["ZZZ", "PLAN"]:
+		_mood = "sad"
+		_mood_until = _t + 3.0
 
 
 func clear_spans() -> void:
@@ -174,44 +187,72 @@ func current_summary() -> String:
 func _draw() -> void:
 	var font := ThemeDB.fallback_font
 	var busy := is_busy()
-	var bob := sin(_t * (6.0 if busy else 1.6)) * (1.5 if busy else 2.5)
-	var base := WorldPalette.ink(color)
-	var body_col := base if busy or awake else (base.darkened(0.45) if not WorldPalette.light else base.lightened(0.25))
 	if agent_name == "albert":
 		_draw_core(font, busy)
 		return
+	_soft = look_style != "flat"
+	var happy := _mood == "happy" and _t < _mood_until
+	var sad := _mood == "sad" and _t < _mood_until
+	var bob := sin(_t * (6.0 if busy else 1.6)) * (1.5 if busy else 2.5)
+	if happy:
+		bob -= absf(sin(_t * 9.0)) * 6.0 # a few celebratory hops after a PASS
+	elif sad:
+		bob += 2.5 # slumps a little after a FAIL
+	var base := WorldPalette.ink(color)
+	var body_col := base if busy or awake else (base.darkened(0.45) if not WorldPalette.light else base.lightened(0.25))
+	if _soft and not (busy or awake):
+		# shading needs some light to read, so soft idle agents dim less than flat ones
+		body_col = base.darkened(0.22) if not WorldPalette.light else base.lightened(0.1)
 
-	# The robot sits behind its desk: body first, then the desk over its lower half, then
+	# The agent sits behind its desk: body first, then the desk over its lower half, then
 	# the monitor beside it. The desk is drawn relative to home so it stays put when the
 	# agent walks over to another desk.
 	var at_desk := home - position
 	var c := Vector2(0, -30 + bob)
 	if _hover:
 		draw_circle(c + Vector2(0, 10), 36, Color(base, 0.10))
+	if _soft:
+		# contact shadow: under the desk at home, on the floor while walking
+		draw_colored_polygon(_ellipse(Vector2(0, 3), 22, 5, 20), Color(0, 0, 0, 0.22 if not WorldPalette.light else 0.12))
+		# squash and stretch around the feet: typing bounces, idle breathes, walking leans
+		var k := sin(_t * (12.0 if busy else 1.6)) * (0.035 if busy else 0.02)
+		var lean := 0.0
+		if state == State.WALKING:
+			lean = clampf((_walk_target.x - position.x) / 300.0, -0.1, 0.1)
+		draw_set_transform(Vector2.ZERO, lean, Vector2(1.0 - k * 0.6, 1.0 + k))
 	var blink := 1.0 if fmod(_t, 4.3) > 0.12 else 0.2
 	var f := _draw_body(c, body_col, busy)
 	var h: Vector2 = f["head"]
 	var r: float = f["r"]
 	if not f.get("no_antenna", false):
 		draw_line(h + Vector2(0, -r), h + Vector2(0, -r - 7), body_col, 2.0)
-		draw_circle(h + Vector2(0, -r - 8), 3, WorldPalette.gold() if busy else body_col)
+		_ball(h + Vector2(0, -r - 8), 3.2, WorldPalette.gold() if busy else body_col)
 	_draw_eyes(h, r, blink, body_col)
+	if _soft:
+		_draw_face(h, r, busy, happy, sad)
 	_draw_accessory(h, r, float(f["neck"]), body_col)
 	var typing := busy and state != State.WALKING
 	if typing:
 		var hand := sin(_t * 18.0) * 3.0
 		var sh := Vector2(h.x, float(f["neck"]))
-		draw_line(sh + Vector2(-13, 2), sh + Vector2(-19, 16 + hand), body_col, 3.0)
-		draw_line(sh + Vector2(13, 2), sh + Vector2(19, 16 - hand), body_col, 3.0)
+		draw_line(sh + Vector2(-13, 2), sh + Vector2(-19, 16 + hand), body_col, 3.5 if _soft else 3.0)
+		draw_line(sh + Vector2(13, 2), sh + Vector2(19, 16 - hand), body_col, 3.5 if _soft else 3.0)
 		var a := _t * 4.0
 		draw_arc(h, r + 6, a, a + 2.0, 16, Color(WorldPalette.gold(), 0.9), 2.0)
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 	var desk := Rect2(at_desk + Vector2(-desk_size.x / 2.0, -2), desk_size)
-	draw_rect(desk, WorldPalette.desk_fill())
+	if _soft:
+		_box(desk, WorldPalette.desk_fill(), 5.0)
+	else:
+		draw_rect(desk, WorldPalette.desk_fill())
 	draw_rect(desk, Color(base, 0.45 if WorldPalette.light else 0.35), false, 1.0)
 	var mon := Rect2(at_desk + Vector2(24, -24), Vector2(30, 21))
 	var glow := 0.2 + (0.5 + 0.2 * sin(_t * 9.0) if typing else 0.0)
 	draw_rect(mon, Color(base, glow))
 	draw_rect(mon, Color(base, 0.8), false, 1.0)
+	if _soft and typing:
+		# screen light spilling onto the agent's side
+		draw_circle(at_desk + Vector2(30, -18), 18, Color(base, 0.08))
 	draw_line(at_desk + Vector2(39, -3), at_desk + Vector2(39, -1), Color(base, 0.8), 2.0)
 
 	# name and model
@@ -223,56 +264,133 @@ func _draw() -> void:
 	_draw_stamp(font, c)
 
 
+# ---------------------------------------------------------------- soft shading
+
+## A shaded sphere: a dark rim, layers that brighten toward the light, a specular glint and a
+## little bounce light from below. Flat style draws a plain disc.
+func _ball(c: Vector2, r: float, col: Color, alpha: float = 1.0) -> void:
+	if not _soft:
+		draw_circle(c, r, Color(col, alpha))
+		return
+	draw_circle(c, r, Color(col.darkened(0.3), alpha))
+	var light := LIGHT_DIR.normalized()
+	for i in 6:
+		var t := float(i) / 5.0
+		var rr := r * (0.97 - 0.12 * float(i))
+		var cc := col.darkened(0.1).lerp(col.lightened(0.32), t)
+		draw_circle(c + light * (r - rr) * 0.75, rr, Color(cc, alpha))
+	if r > 6.0:
+		draw_arc(c, r * 0.86, PI * 0.25, PI * 0.75, 12, Color(col.lightened(0.45), 0.22 * alpha), maxf(r * 0.08, 1.0))
+	draw_circle(c + light * r * 0.52, maxf(r * 0.13, 1.0), Color(1, 1, 1, 0.5 * alpha))
+
+
+## Any outline, shaded by per-vertex color: lit toward the top left, shadowed bottom right.
+func _shape(pts: PackedVector2Array, col: Color, alpha: float = 1.0) -> void:
+	if not _soft:
+		draw_colored_polygon(pts, Color(col, alpha))
+		return
+	var bb := Rect2(pts[0], Vector2.ZERO)
+	for p in pts:
+		bb = bb.expand(p)
+	var cen := bb.get_center()
+	var ext := maxf(bb.size.x, bb.size.y) * 0.5 + 0.001
+	var light := LIGHT_DIR.normalized()
+	var cols := PackedColorArray()
+	for p in pts:
+		var k := clampf(((p - cen) / ext).dot(light), -1.0, 1.0)
+		var cc := col.lightened(0.3 * k) if k > 0.0 else col.darkened(-0.32 * k)
+		cols.append(Color(cc, alpha))
+	draw_polygon(pts, cols)
+
+
+## A rounded box, shaded like _shape, with a soft highlight along its top edge.
+func _box(rc: Rect2, col: Color, radius: float = 6.0, alpha: float = 1.0) -> void:
+	if not _soft:
+		draw_rect(rc, Color(col, alpha))
+		return
+	_shape(_rounded(rc, radius), col, alpha)
+	draw_line(rc.position + Vector2(radius, 2.5), Vector2(rc.end.x - radius, rc.position.y + 2.5), Color(1, 1, 1, 0.22 * alpha), 2.0)
+
+
+func _rounded(rc: Rect2, radius: float) -> PackedVector2Array:
+	var rr := minf(radius, minf(rc.size.x, rc.size.y) * 0.5)
+	var pts := PackedVector2Array()
+	var corners := [
+		[Vector2(rc.end.x - rr, rc.position.y + rr), -PI * 0.5],
+		[Vector2(rc.end.x - rr, rc.end.y - rr), 0.0],
+		[Vector2(rc.position.x + rr, rc.end.y - rr), PI * 0.5],
+		[Vector2(rc.position.x + rr, rc.position.y + rr), PI],
+	]
+	for cn in corners:
+		for i in 5:
+			var a: float = float(cn[1]) + PI * 0.5 * float(i) / 4.0
+			pts.append((cn[0] as Vector2) + Vector2(cos(a), sin(a)) * rr)
+	return pts
+
+
+func _ellipse(c: Vector2, rx: float, ry: float, n: int = 24) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	for i in n:
+		var a := TAU * float(i) / float(n)
+		pts.append(c + Vector2(cos(a) * rx, sin(a) * ry))
+	return pts
+
+
+func _iris(col: Color) -> Color:
+	return Color.from_hsv(fmod(col.h + 0.45, 1.0), 0.55, 0.72)
+
+
 # ---------------------------------------------------------------- looks
 
 ## Draws the silhouette and returns where the face goes: head center, head radius, neck y,
 ## and whether the body brings its own topper instead of the antenna.
 func _draw_body(c: Vector2, col: Color, busy: bool) -> Dictionary:
 	var shade := col.darkened(0.3)
+	var horn := Color("#f2e6c9")
 	match look_body:
 		"round":
-			draw_circle(c + Vector2(0, 10), 19, col)
-			draw_circle(c + Vector2(-8, 28), 4, shade)
-			draw_circle(c + Vector2(8, 28), 4, shade)
+			_ball(c + Vector2(0, 10), 19, col)
+			_ball(c + Vector2(-8, 28), 4, shade)
+			_ball(c + Vector2(8, 28), 4, shade)
 			return {"head": c + Vector2(0, 4), "r": 16.0, "neck": c.y + 20}
 		"boxy":
-			draw_rect(Rect2(c + Vector2(-17, 9), Vector2(34, 25)), col)
-			draw_rect(Rect2(c + Vector2(-15, -14), Vector2(30, 24)), col)
-			draw_rect(Rect2(c + Vector2(-19, -7), Vector2(4, 9)), shade)
-			draw_rect(Rect2(c + Vector2(15, -7), Vector2(4, 9)), shade)
-			draw_rect(Rect2(c + Vector2(-6, 15), Vector2(12, 8)), shade)
+			_box(Rect2(c + Vector2(-17, 9), Vector2(34, 25)), col, 5)
+			_box(Rect2(c + Vector2(-15, -14), Vector2(30, 24)), col, 6)
+			_box(Rect2(c + Vector2(-19, -7), Vector2(4, 9)), shade, 2)
+			_box(Rect2(c + Vector2(15, -7), Vector2(4, 9)), shade, 2)
+			_box(Rect2(c + Vector2(-6, 15), Vector2(12, 8)), shade, 2)
 			return {"head": c + Vector2(0, -2), "r": 14.0, "neck": c.y + 10}
 		"slim":
-			draw_circle(c + Vector2(0, -6), 10, col)
-			draw_rect(Rect2(c + Vector2(-10, -6), Vector2(20, 40)), col)
+			_box(Rect2(c + Vector2(-10, -6), Vector2(20, 40)), col, 9)
+			_ball(c + Vector2(0, -6), 10, col)
 			draw_line(c + Vector2(-10, 12), c + Vector2(10, 12), shade, 2.0)
 			return {"head": c + Vector2(0, -4), "r": 10.0, "neck": c.y + 8}
 		"drone":
 			var hv := c + Vector2(0, sin(_t * 3.0) * 3.0 - 4)
-			draw_circle(hv, 15, col)
-			draw_rect(Rect2(hv + Vector2(-20, -1), Vector2(40, 4)), shade)
+			_box(Rect2(hv + Vector2(-20, -1), Vector2(40, 4)), shade, 2)
+			_ball(hv, 15, col)
 			draw_line(hv + Vector2(0, -15), hv + Vector2(0, -21), shade, 2.0)
 			var px := cos(_t * (24.0 if busy else 9.0)) * 15.0
 			draw_line(hv + Vector2(-px, -22), hv + Vector2(px, -22), col.lightened(0.25), 2.5)
 			draw_circle(hv + Vector2(0, 19), 3.5 + sin(_t * 12.0), Color(WorldPalette.gold(), 0.55 if busy else 0.2))
 			return {"head": hv, "r": 15.0, "neck": hv.y + 15, "no_antenna": true}
 		"cat":
-			draw_rect(Rect2(c + Vector2(-12, 8), Vector2(24, 24)), col)
-			draw_circle(c, 13, col)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(-13, -3), c + Vector2(-11, -21), c + Vector2(-2, -11)]), col)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(13, -3), c + Vector2(11, -21), c + Vector2(2, -11)]), col)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(-10, -6), c + Vector2(-10, -16), c + Vector2(-5, -10)]), col.lightened(0.3))
-			draw_colored_polygon(PackedVector2Array([c + Vector2(10, -6), c + Vector2(10, -16), c + Vector2(5, -10)]), col.lightened(0.3))
+			_box(Rect2(c + Vector2(-12, 8), Vector2(24, 24)), col, 9)
 			var sway := sin(_t * 2.5) * 0.4
-			draw_arc(c + Vector2(20, 20), 9, PI * 0.5 + sway, PI * 1.7 + sway, 12, col, 3.0)
+			draw_arc(c + Vector2(20, 20), 9, PI * 0.5 + sway, PI * 1.7 + sway, 12, col, 3.5)
+			_shape(PackedVector2Array([c + Vector2(-13, -3), c + Vector2(-11, -21), c + Vector2(-2, -11)]), col)
+			_shape(PackedVector2Array([c + Vector2(13, -3), c + Vector2(11, -21), c + Vector2(2, -11)]), col)
+			_ball(c, 13, col)
+			draw_colored_polygon(PackedVector2Array([c + Vector2(-10, -8), c + Vector2(-10, -17), c + Vector2(-5, -11)]), Color("#f4a3b5") if _soft else col.lightened(0.3))
+			draw_colored_polygon(PackedVector2Array([c + Vector2(10, -8), c + Vector2(10, -17), c + Vector2(5, -11)]), Color("#f4a3b5") if _soft else col.lightened(0.3))
 			draw_line(c + Vector2(-4, 5), c + Vector2(-14, 4), shade, 1.0)
 			draw_line(c + Vector2(4, 5), c + Vector2(14, 4), shade, 1.0)
 			return {"head": c, "r": 13.0, "neck": c.y + 12, "no_antenna": true}
 		"owl":
-			draw_circle(c + Vector2(0, 8), 18, col)
-			draw_circle(c + Vector2(0, 15), 11, col.lightened(0.28))
-			draw_colored_polygon(PackedVector2Array([c + Vector2(-15, -4), c + Vector2(-13, -16), c + Vector2(-6, -9)]), col)
-			draw_colored_polygon(PackedVector2Array([c + Vector2(15, -4), c + Vector2(13, -16), c + Vector2(6, -9)]), col)
+			_shape(PackedVector2Array([c + Vector2(-15, -4), c + Vector2(-13, -16), c + Vector2(-6, -9)]), col)
+			_shape(PackedVector2Array([c + Vector2(15, -4), c + Vector2(13, -16), c + Vector2(6, -9)]), col)
+			_ball(c + Vector2(0, 8), 18, col)
+			_ball(c + Vector2(0, 15), 11, col.lightened(0.28))
 			draw_colored_polygon(PackedVector2Array([c + Vector2(-3, 3), c + Vector2(3, 3), c + Vector2(0, 8)]), WorldPalette.gold())
 			return {"head": c + Vector2(0, -1), "r": 15.0, "neck": c.y + 16, "no_antenna": true}
 		"ghost":
@@ -285,12 +403,129 @@ func _draw_body(c: Vector2, col: Color, busy: bool) -> Dictionary:
 				var x := 14.0 - float(i) * 28.0 / 6.0
 				var y := 28.0 + (4.0 if i % 2 == 0 else -1.0) + sin(_t * 4.0 + float(i)) * 1.5
 				pts.append(g + Vector2(x, y))
-			draw_colored_polygon(pts, Color(col, 0.92))
+			_shape(pts, col, 0.92)
 			return {"head": g + Vector2(0, 2), "r": 14.0, "neck": g.y + 14, "no_antenna": true}
+		"blob":
+			# a wide, wobbly jelly with two nub horns
+			var b := c + Vector2(0, 6)
+			_shape(PackedVector2Array([b + Vector2(-13, -15), b + Vector2(-9, -26), b + Vector2(-4, -18)]), col.lightened(0.15))
+			_shape(PackedVector2Array([b + Vector2(13, -15), b + Vector2(9, -26), b + Vector2(4, -18)]), col.lightened(0.15))
+			_shape(_ellipse(b, 23.0 + sin(_t * 2.2) * 0.8, 21.0 - sin(_t * 2.2) * 0.8, 28), col)
+			return {"head": b + Vector2(0, -3), "r": 17.0, "neck": b.y + 14, "no_antenna": true}
+		"furball":
+			# a round fluff with a ragged outline that ripples, and two little horns
+			var fb := c + Vector2(0, 6)
+			_shape(PackedVector2Array([fb + Vector2(-9, -18), fb + Vector2(-14, -31), fb + Vector2(-3, -20)]), horn)
+			_shape(PackedVector2Array([fb + Vector2(9, -18), fb + Vector2(14, -31), fb + Vector2(3, -20)]), horn)
+			var fur := PackedVector2Array()
+			for i in 40:
+				var a := TAU * float(i) / 40.0
+				var rad := 21.0 + (3.5 if i % 2 == 0 else 0.0) + sin(_t * 3.0 + float(i)) * 0.6
+				fur.append(fb + Vector2(cos(a), sin(a)) * rad)
+			_shape(fur, col)
+			return {"head": fb + Vector2(0, -3), "r": 17.0, "neck": fb.y + 14, "no_antenna": true}
+		"horned":
+			# a big friendly beast: broad shoulders, a pale belly, curled horns
+			_box(Rect2(c + Vector2(-22, -2), Vector2(44, 36)), col, 15)
+			_shape(_ellipse(c + Vector2(0, 19), 12, 10, 20), col.lightened(0.3))
+			for s in [-1.0, 1.0]:
+				_shape(PackedVector2Array([c + Vector2(s * 10, -15), c + Vector2(s * 21, -22), c + Vector2(s * 25, -34), c + Vector2(s * 18, -27), c + Vector2(s * 6, -19)]), horn)
+				_shape(PackedVector2Array([c + Vector2(s * 14, -5), c + Vector2(s * 23, -11), c + Vector2(s * 15, -1)]), col.darkened(0.1))
+			_ball(c + Vector2(0, -4), 16, col)
+			return {"head": c + Vector2(0, -4), "r": 16.0, "neck": c.y + 12, "no_antenna": true}
+		"slime":
+			# a translucent dome that drips, with bubbles drifting inside
+			var sb := c + Vector2(0, 8)
+			var pts2 := PackedVector2Array()
+			for i in 17:
+				var a := PI + PI * float(i) / 16.0
+				pts2.append(sb + Vector2(cos(a) * 21.0, sin(a) * 22.0))
+			for i in 9:
+				var x := 21.0 - float(i) * 42.0 / 8.0
+				var drip := (5.0 + sin(_t * 1.7 + float(i) * 1.3) * 3.0) if i % 3 == 1 else 0.0
+				pts2.append(sb + Vector2(x, 20.0 + drip))
+			_shape(pts2, col, 0.88)
+			for i in 3:
+				var y := fmod(_t * 6.0 + float(i) * 9.0, 26.0)
+				draw_circle(sb + Vector2(-9.0 + float(i) * 9.0, 16.0 - y), 1.6 + float(i) * 0.4, Color(1, 1, 1, 0.3))
+			return {"head": sb + Vector2(0, -6), "r": 17.0, "neck": sb.y + 10, "no_antenna": true}
+		"octo":
+			# a domed head over six waving tentacles
+			for i in 6:
+				var x0 := -15.0 + float(i) * 6.0
+				var tent := PackedVector2Array()
+				for j in 7:
+					var y := float(j) * 4.5
+					tent.append(c + Vector2(x0 + sin(_t * 2.6 + float(i) + float(j) * 0.7) * 2.5 * float(j) / 6.0 + (x0 * 0.04 * float(j)), 8.0 + y))
+				draw_polyline(tent, col.darkened(0.12), 5.0, true)
+				if _soft:
+					draw_circle(tent[3], 1.2, Color(1, 1, 1, 0.35))
+			_ball(c + Vector2(0, -2), 18, col)
+			return {"head": c + Vector2(0, 0), "r": 16.0, "neck": c.y + 14, "no_antenna": true}
+		"yeti":
+			# tall and shaggy, with a pale face patch
+			var fur2 := PackedVector2Array()
+			var top := c + Vector2(0, -6)
+			for i in 13:
+				var a := PI + PI * float(i) / 12.0
+				var rr := 17.0 + (2.5 if i % 2 == 0 else 0.0)
+				fur2.append(top + Vector2(cos(a), sin(a)) * rr)
+			for i in 11:
+				var y := float(i) * 4.0
+				fur2.append(top + Vector2(19.0 + (2.5 if i % 2 == 0 else 0.0), y))
+			for i in 11:
+				var y2 := 40.0 - float(i) * 4.0
+				fur2.append(top + Vector2(-19.0 - (2.5 if i % 2 == 0 else 0.0), y2))
+			_shape(fur2, col)
+			_shape(_ellipse(c + Vector2(0, -4), 12.5, 11.5, 22), col.lightened(0.45))
+			return {"head": c + Vector2(0, -5), "r": 12.0, "neck": c.y + 10, "no_antenna": true}
+		"dino":
+			# a chubby little dinosaur: tail, belly, spikes down its back
+			_shape(PackedVector2Array([c + Vector2(12, 18), c + Vector2(31, 13), c + Vector2(15, 28)]), col)
+			var spike := Color.from_hsv(fmod(col.h + 0.08, 1.0), clampf(col.s + 0.1, 0.0, 1.0), clampf(col.v * 0.85, 0.0, 1.0))
+			for sp in [[Vector2(4, -17), -1.3], [Vector2(11, -12), -0.8], [Vector2(15, -3), -0.3], [Vector2(18, 7), 0.1]]:
+				var p0: Vector2 = c + (sp[0] as Vector2)
+				var dir := Vector2(cos(float(sp[1])), sin(float(sp[1])))
+				_shape(PackedVector2Array([p0 - dir.orthogonal() * 4.0, p0 + dir * 8.0, p0 + dir.orthogonal() * 4.0]), spike)
+			_ball(c + Vector2(2, 14), 16, col)
+			_shape(_ellipse(c + Vector2(0, 19), 8, 9, 18), col.lightened(0.3))
+			_ball(c + Vector2(-2, -4), 14, col)
+			return {"head": c + Vector2(-2, -4), "r": 14.0, "neck": c.y + 10, "no_antenna": true}
+		"mushroom":
+			# a cream stem with a face, under a spotted cap
+			_box(Rect2(c + Vector2(-12, 0), Vector2(24, 34)), Color("#f3e9d6") if not WorldPalette.light else Color("#efe2c8"), 10)
+			var cap := PackedVector2Array()
+			for i in 17:
+				var a := PI + PI * float(i) / 16.0
+				cap.append(c + Vector2(cos(a) * 25.0, 2.0 + sin(a) * 19.0))
+			for i in 5:
+				cap.append(c + Vector2(25.0 - float(i + 1) * 50.0 / 6.0, 2.0 + 3.0 * sin(PI * float(i + 1) / 6.0)))
+			_shape(cap, col)
+			for sp2 in [Vector2(-12, -6), Vector2(3, -12), Vector2(14, -3), Vector2(-3, -1)]:
+				draw_circle(c + sp2, 3.2 if sp2.y < -5 else 2.4, Color(1, 1, 1, 0.85))
+			return {"head": c + Vector2(0, 13), "r": 11.0, "neck": c.y + 24, "no_antenna": true}
 		_:
-			draw_rect(Rect2(c + Vector2(-13, 6), Vector2(26, 26)), col)
-			draw_circle(c, 13, col)
+			_box(Rect2(c + Vector2(-13, 6), Vector2(26, 26)), col, 7)
+			_ball(c, 13, col)
 			return {"head": c, "r": 13.0, "neck": c.y + 12}
+
+
+func _glossy_eye(p: Vector2, er: float, blink: float, col: Color) -> void:
+	var e := WorldPalette.eye()
+	if blink < 1.0:
+		# closed: a lid in the body's color with a lash line
+		draw_circle(p, er + 0.5, col)
+		draw_arc(p, er * 0.75, PI * 0.15, PI * 0.85, 8, e, 1.6)
+		return
+	draw_circle(p + Vector2(0, 0.8), er + 0.9, Color(0, 0, 0, 0.18))
+	draw_circle(p, er, Color(1, 1, 1, 0.97))
+	var gaze := Vector2(sin(_t * 0.6) * er * 0.22, cos(_t * 0.45) * er * 0.1)
+	if is_busy():
+		gaze = Vector2(er * 0.18, er * 0.22) # eyes on the monitor
+	draw_circle(p + gaze, er * 0.62, _iris(col))
+	draw_circle(p + gaze, er * 0.34, e)
+	draw_circle(p + gaze + Vector2(er * 0.22, -er * 0.28), maxf(er * 0.2, 1.0), Color(1, 1, 1, 0.95))
+	draw_circle(p + gaze + Vector2(-er * 0.25, er * 0.22), maxf(er * 0.09, 0.6), Color(1, 1, 1, 0.8))
 
 
 func _draw_eyes(h: Vector2, r: float, blink: float, col: Color) -> void:
@@ -302,10 +537,14 @@ func _draw_eyes(h: Vector2, r: float, blink: float, col: Color) -> void:
 			draw_rect(Rect2(h + Vector2(-r * 0.72, -4), Vector2(r * 1.44, 7)), e)
 			var x := sin(_t * 3.0) * r * 0.5
 			draw_circle(h + Vector2(x, -0.5), 2.2, Color(1.0, 0.36, 0.36) if is_busy() else col.lightened(0.5))
+			if _soft:
+				draw_line(h + Vector2(-r * 0.6, -3), h + Vector2(-r * 0.1, -3), Color(1, 1, 1, 0.25), 1.0)
 		"wide":
 			for s in [-1.0, 1.0]:
 				draw_circle(h + Vector2(s * d, -1), 4.6, white)
 				draw_circle(h + Vector2(s * d + sin(_t * 0.7) * 1.2, -1), 2.3 * maxf(blink, 0.4), e)
+				if _soft:
+					draw_circle(h + Vector2(s * d + 1.2, -2.4), 0.9, white)
 		"sleepy":
 			for s in [-1.0, 1.0]:
 				draw_line(h + Vector2(s * d - 3.5, 0), h + Vector2(s * d + 3.5, 0), e, 2.0)
@@ -316,9 +555,53 @@ func _draw_eyes(h: Vector2, r: float, blink: float, col: Color) -> void:
 		"mono":
 			draw_circle(h + Vector2(0, -1), 6.0, white)
 			draw_circle(h + Vector2(sin(_t * 0.9) * 1.5, -1), 3.0 * maxf(blink, 0.3), e)
+			if _soft:
+				draw_circle(h + Vector2(1.8, -3), 1.2, white)
+		"big":
+			var er := maxf(r * 0.31, 4.0)
+			for s in [-1.0, 1.0]:
+				_glossy_eye(h + Vector2(s * r * 0.41, -1), er, blink, col)
+		"cyclops":
+			_glossy_eye(h + Vector2(0, -2), maxf(r * 0.5, 6.0), blink, col)
+		"googly":
+			var gr := maxf(r * 0.3, 4.0)
+			for s in [-1.0, 1.0]:
+				var p := h + Vector2(s * r * 0.42, -2)
+				draw_circle(p, gr, white)
+				draw_arc(p, gr, 0, TAU, 16, Color(e, 0.6), 1.0)
+				# loose pupils that roll and settle with gravity
+				var wob := Vector2(sin(_t * 2.3 + s) * gr * 0.35, gr * 0.38 - absf(sin(_t * 3.1)) * gr * 0.3)
+				draw_circle(p + wob, gr * 0.46, e)
 		_:
 			draw_rect(Rect2(h + Vector2(-d - 2, -3), Vector2(4, 5 * blink)), e)
 			draw_rect(Rect2(h + Vector2(d - 2, -3), Vector2(4, 5 * blink)), e)
+			if _soft and blink >= 1.0:
+				draw_rect(Rect2(h + Vector2(-d - 1, -2.5), Vector2(1.2, 1.2)), white)
+				draw_rect(Rect2(h + Vector2(d - 1, -2.5), Vector2(1.2, 1.2)), white)
+
+
+## Soft style gives faces a mouth that reacts, and blushing cheeks.
+func _draw_face(h: Vector2, r: float, busy: bool, happy: bool, sad: bool) -> void:
+	if look_eyes == "visor" or look_body in ["drone", "owl", "boxy"]:
+		return
+	var e := WorldPalette.eye()
+	var m := h + Vector2(0, r * (0.74 if look_eyes == "cyclops" else 0.52))
+	if look_body != "mushroom":
+		for s in [-1.0, 1.0]:
+			draw_circle(h + Vector2(s * r * 0.66, r * 0.3), r * 0.15, Color(1.0, 0.42, 0.5, 0.28))
+	if happy:
+		var pts := PackedVector2Array()
+		for i in 9:
+			var a := PI * float(i) / 8.0
+			pts.append(m + Vector2(cos(a) * r * 0.28, sin(a) * r * 0.24 - 0.5))
+		draw_colored_polygon(pts, Color("#5a1a24"))
+		draw_circle(m + Vector2(0, r * 0.14), r * 0.1, Color("#f27a8c"))
+	elif sad:
+		draw_arc(m + Vector2(0, r * 0.22), r * 0.2, PI * 1.15, PI * 1.85, 8, e, 1.6)
+	elif busy:
+		draw_circle(m, r * 0.08 + 0.7, Color("#5a1a24")) # an "o" of concentration
+	else:
+		draw_arc(m + Vector2(0, -r * 0.1), r * 0.2, PI * 0.15, PI * 0.85, 8, e, 1.6)
 
 
 func _semi(center: Vector2, radius: float) -> PackedVector2Array:
@@ -343,7 +626,7 @@ func _draw_accessory(h: Vector2, r: float, neck: float, col: Color) -> void:
 			draw_circle(h + Vector2(r * 0.4, r * 0.75), 2.2, ink)
 		"cap":
 			var cc := red if not col.is_equal_approx(red) else Color("#4c9dff")
-			draw_colored_polygon(_semi(h + Vector2(0, -r * 0.3), r + 1), cc)
+			_shape(_semi(h + Vector2(0, -r * 0.3), r + 1), cc)
 			draw_rect(Rect2(h + Vector2(0, -r * 0.34), Vector2(r + 10, 3.5)), cc.darkened(0.2))
 		"glasses":
 			for s in [-1.0, 1.0]:
@@ -355,10 +638,10 @@ func _draw_accessory(h: Vector2, r: float, neck: float, col: Color) -> void:
 			for i in 20:
 				var a := TAU * float(i) / 20.0
 				pts.append(h + Vector2(-2, -r * 0.82) + Vector2(cos(a) * r * 1.02, sin(a) * r * 0.38).rotated(-0.18))
-			draw_colored_polygon(pts, bc)
-			draw_circle(h + Vector2(-1, -r * 1.22), 2.2, bc)
+			_shape(pts, bc)
+			_ball(h + Vector2(-1, -r * 1.22), 2.2, bc)
 		"hardhat":
-			draw_colored_polygon(_semi(h + Vector2(0, -r * 0.22), r + 2), gold)
+			_shape(_semi(h + Vector2(0, -r * 0.22), r + 2), gold)
 			draw_rect(Rect2(h + Vector2(-r - 5, -r * 0.26), Vector2(2 * r + 10, 3.5)), gold.darkened(0.15))
 			draw_line(h + Vector2(0, -r * 0.22 - r - 1), h + Vector2(0, -r * 0.3), gold.darkened(0.25), 2.0)
 		"bowtie":
@@ -371,15 +654,48 @@ func _draw_accessory(h: Vector2, r: float, neck: float, col: Color) -> void:
 			var pts2 := PackedVector2Array([
 				Vector2(h.x - 10, y), Vector2(h.x - 11, y - 10), Vector2(h.x - 5, y - 4), Vector2(h.x, y - 12),
 				Vector2(h.x + 5, y - 4), Vector2(h.x + 11, y - 10), Vector2(h.x + 10, y)])
-			draw_colored_polygon(pts2, gold)
+			_shape(pts2, gold)
 			draw_circle(Vector2(h.x, y - 12), 1.8, red)
 		"monocle":
 			draw_arc(h + Vector2(d, -1), 5.5, 0, TAU, 16, gold, 1.8)
 			draw_line(h + Vector2(d + 4, 3), h + Vector2(r * 0.7, r + 6), Color(gold, 0.8), 1.0)
 		"scarf":
 			var sc := Color.from_hsv(fmod(col.h + 0.5, 1.0), 0.65, 0.88)
-			draw_rect(Rect2(Vector2(h.x - r * 0.95, neck - 2), Vector2(r * 1.9, 6)), sc)
-			draw_rect(Rect2(Vector2(h.x + r * 0.25, neck + 2), Vector2(5, 13)), sc.darkened(0.1))
+			_box(Rect2(Vector2(h.x - r * 0.95, neck - 2), Vector2(r * 1.9, 6)), sc, 3)
+			_box(Rect2(Vector2(h.x + r * 0.25, neck + 2), Vector2(5, 13)), sc.darkened(0.1), 2)
+		"horns":
+			var hc := Color("#f2e6c9")
+			for s in [-1.0, 1.0]:
+				_shape(PackedVector2Array([h + Vector2(s * r * 0.35, -r * 0.8), h + Vector2(s * r * 0.95, -r * 1.55),
+					h + Vector2(s * r * 0.8, -r * 0.7)]), hc)
+		"bow":
+			var bw := Color("#ff6fa8")
+			var b := h + Vector2(r * 0.45, -r * 0.88)
+			_shape(PackedVector2Array([b, b + Vector2(-9, -6), b + Vector2(-9, 6)]), bw)
+			_shape(PackedVector2Array([b, b + Vector2(9, -6), b + Vector2(9, 6)]), bw)
+			_ball(b, 2.6, bw.darkened(0.15))
+		"flower":
+			var f := h + Vector2(-r * 0.5, -r * 0.9)
+			var sway := sin(_t * 1.8) * 0.15
+			for i in 5:
+				var a := TAU * float(i) / 5.0 + sway
+				_ball(f + Vector2(cos(a), sin(a)) * 4.2, 3.2, Color("#fff4fb"))
+			_ball(f, 2.8, gold)
+		"partyhat":
+			var top := h + Vector2(r * 0.2, -r * 2.1)
+			var base_l := h + Vector2(-r * 0.55, -r * 0.78)
+			var base_r := h + Vector2(r * 0.75, -r * 0.62)
+			_shape(PackedVector2Array([base_l, top, base_r]), Color("#7b61ff"))
+			draw_line(base_l.lerp(top, 0.4), base_r.lerp(top, 0.4), Color("#ffd23f"), 2.0)
+			draw_line(base_l.lerp(top, 0.7), base_r.lerp(top, 0.7), Color("#3ddc97"), 2.0)
+			_ball(top, 3.0, Color("#ff5d8f"))
+		"goggles":
+			draw_line(h + Vector2(-r - 1, -r * 0.45), h + Vector2(r + 1, -r * 0.45), Color("#3b3b46"), 3.0)
+			for s in [-1.0, 1.0]:
+				var g := h + Vector2(s * d, -r * 0.55)
+				_ball(g, 5.6, Color("#c9a227"))
+				draw_circle(g, 4.0, Color("#7fd6ff", 0.85))
+				draw_circle(g + Vector2(-1.4, -1.6), 1.2, Color(1, 1, 1, 0.9))
 
 
 func _draw_core(font: Font, busy: bool) -> void:

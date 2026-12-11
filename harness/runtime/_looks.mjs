@@ -3,19 +3,31 @@
 // (it stays the only module that writes the workspace); the console serves them; the Godot
 // world and the console's SVG avatars both draw from the same names.
 //
-// A look is four choices, each from the catalog:
-//   body       the silhouette (classic robot, round, boxy, slim, drone, cat, owl, ghost)
-//   eyes       dots, visor, wide, sleepy, happy, mono
-//   accessory  none, headset, cap, glasses, beret, hardhat, bowtie, crown, monocle, scarf
+// A look is five choices, each from the catalog:
+//   body       the silhouette: robots (classic, round, boxy, slim, drone), animals (cat, owl),
+//              ghost, and monsters (blob, furball, horned, slime, octo, yeti, dino, mushroom)
+//   eyes       dots, visor, wide, sleepy, happy, mono, big, cyclops, googly
+//   accessory  none, headset, cap, glasses, beret, hardhat, bowtie, crown, monocle, scarf,
+//              horns, bow, flower, partyhat, goggles
 //   color      "class" (the agent's class color: producers amber, critics violet, ...) or a
 //              palette name, or "#rrggbb"
+//   style      "soft" (shaded, glossy eyes, a mouth that reacts: the animated-film look) or
+//              "flat" (the original vector look, cheaper to draw)
 //
 // A background is a preset floor, an optional tint and an optional image file name. The
 // project's background wins over its customer's, which wins over the default grid.
 
-export const BODIES = ["classic", "round", "boxy", "slim", "drone", "cat", "owl", "ghost"];
-export const EYES = ["dots", "visor", "wide", "sleepy", "happy", "mono"];
-export const ACCESSORIES = ["none", "headset", "cap", "glasses", "beret", "hardhat", "bowtie", "crown", "monocle", "scarf"];
+export const BODIES = [
+  "classic", "round", "boxy", "slim", "drone", "cat", "owl", "ghost",
+  "blob", "furball", "horned", "slime", "octo", "yeti", "dino", "mushroom",
+];
+export const MONSTERS = ["blob", "furball", "horned", "slime", "octo", "yeti", "dino", "mushroom"];
+export const EYES = ["dots", "visor", "wide", "sleepy", "happy", "mono", "big", "cyclops", "googly"];
+export const ACCESSORIES = [
+  "none", "headset", "cap", "glasses", "beret", "hardhat", "bowtie", "crown", "monocle", "scarf",
+  "horns", "bow", "flower", "partyhat", "goggles",
+];
+export const STYLES = ["soft", "flat"];
 
 // Picked to stay readable on both the dark and the light theme.
 export const PALETTE = {
@@ -40,6 +52,8 @@ export const CATALOG = Object.freeze({
   bodies: BODIES,
   eyes: EYES,
   accessories: ACCESSORIES,
+  styles: STYLES,
+  monsters: MONSTERS,
   colors: COLORS,
   palette: PALETTE,
   background_presets: BACKGROUND_PRESETS,
@@ -47,26 +61,27 @@ export const CATALOG = Object.freeze({
 
 // Every roster agent starts with a look that hints at the job, so the office reads at a
 // glance before anyone customizes anything.
+// The office is a mixed crew: a few robots, a few animals, and a cast of friendly monsters.
 export const DEFAULT_LOOKS = Object.freeze({
-  "loop-planner": { body: "slim", eyes: "visor", accessory: "glasses", color: "class" },
-  "loop-product-owner": { body: "round", eyes: "happy", accessory: "crown", color: "rose" },
-  "loop-project-manager": { body: "classic", eyes: "wide", accessory: "headset", color: "sky" },
-  "loop-worker": { body: "classic", eyes: "dots", accessory: "cap", color: "class" },
-  "loop-designer": { body: "round", eyes: "happy", accessory: "beret", color: "class" },
-  "loop-data-scientist": { body: "boxy", eyes: "wide", accessory: "glasses", color: "class" },
-  "loop-researcher": { body: "owl", eyes: "wide", accessory: "none", color: "class" },
-  "loop-devops": { body: "boxy", eyes: "visor", accessory: "hardhat", color: "class" },
-  "refactor-worker": { body: "classic", eyes: "dots", accessory: "headset", color: "class" },
-  "loop-verifier-dev": { body: "slim", eyes: "mono", accessory: "headset", color: "class" },
-  "loop-qa": { body: "round", eyes: "wide", accessory: "glasses", color: "class" },
-  "loop-skeptic-research": { body: "owl", eyes: "sleepy", accessory: "monocle", color: "class" },
-  "code-reviewer": { body: "cat", eyes: "dots", accessory: "bowtie", color: "class" },
-  "security-reviewer": { body: "boxy", eyes: "visor", accessory: "none", color: "class" },
-  "performance-reviewer": { body: "drone", eyes: "mono", accessory: "none", color: "class" },
-  "loop-cleanup": { body: "drone", eyes: "happy", accessory: "none", color: "class" },
-  "loop-scribe": { body: "ghost", eyes: "happy", accessory: "scarf", color: "class" },
-  "doc-writer": { body: "ghost", eyes: "dots", accessory: "beret", color: "class" },
-  "codebase-locator": { body: "drone", eyes: "visor", accessory: "none", color: "class" },
+  "loop-planner": { body: "slim", eyes: "visor", accessory: "glasses", color: "class", style: "soft" },
+  "loop-product-owner": { body: "round", eyes: "big", accessory: "crown", color: "rose", style: "soft" },
+  "loop-project-manager": { body: "classic", eyes: "big", accessory: "headset", color: "sky", style: "soft" },
+  "loop-worker": { body: "furball", eyes: "big", accessory: "cap", color: "class", style: "soft" },
+  "loop-designer": { body: "blob", eyes: "cyclops", accessory: "beret", color: "class", style: "soft" },
+  "loop-data-scientist": { body: "octo", eyes: "big", accessory: "goggles", color: "class", style: "soft" },
+  "loop-researcher": { body: "owl", eyes: "wide", accessory: "none", color: "class", style: "soft" },
+  "loop-devops": { body: "yeti", eyes: "big", accessory: "hardhat", color: "class", style: "soft" },
+  "refactor-worker": { body: "dino", eyes: "big", accessory: "headset", color: "class", style: "soft" },
+  "loop-verifier-dev": { body: "horned", eyes: "big", accessory: "headset", color: "class", style: "soft" },
+  "loop-qa": { body: "slime", eyes: "googly", accessory: "glasses", color: "class", style: "soft" },
+  "loop-skeptic-research": { body: "owl", eyes: "sleepy", accessory: "monocle", color: "class", style: "soft" },
+  "code-reviewer": { body: "cat", eyes: "big", accessory: "bowtie", color: "class", style: "soft" },
+  "security-reviewer": { body: "boxy", eyes: "visor", accessory: "none", color: "class", style: "soft" },
+  "performance-reviewer": { body: "drone", eyes: "mono", accessory: "none", color: "class", style: "soft" },
+  "loop-cleanup": { body: "mushroom", eyes: "happy", accessory: "none", color: "class", style: "soft" },
+  "loop-scribe": { body: "ghost", eyes: "big", accessory: "scarf", color: "class", style: "soft" },
+  "doc-writer": { body: "ghost", eyes: "dots", accessory: "beret", color: "class", style: "soft" },
+  "codebase-locator": { body: "drone", eyes: "visor", accessory: "none", color: "class", style: "soft" },
 });
 
 // FNV-1a: stable across runs and platforms, so an unknown agent keeps the same face.
@@ -88,6 +103,7 @@ export function defaultLook(name) {
     eyes: EYES[(h >>> 8) % EYES.length],
     accessory: ACCESSORIES[(h >>> 16) % ACCESSORIES.length],
     color: "class",
+    style: "soft",
   };
 }
 
@@ -95,7 +111,7 @@ const HEX = /^#[0-9a-fA-F]{6}$/;
 
 /** Checks a (partial) look; throws a message a person can act on. Returns the cleaned patch. */
 export function validateLook(patch) {
-  if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("a look is an object: {body, eyes, accessory, color}");
+  if (!patch || typeof patch !== "object" || Array.isArray(patch)) throw new Error("a look is an object: {body, eyes, accessory, color, style}");
   const out = {};
   const pick = (key, allowed) => {
     if (patch[key] === undefined) return;
@@ -106,13 +122,14 @@ export function validateLook(patch) {
   pick("body", BODIES);
   pick("eyes", EYES);
   pick("accessory", ACCESSORIES);
+  pick("style", STYLES);
   if (patch.color !== undefined) {
     const c = String(patch.color);
     if (!COLORS.includes(c) && !HEX.test(c)) throw new Error(`color must be one of ${COLORS.join(", ")} or #rrggbb`);
     out.color = c;
   }
   for (const k of Object.keys(patch)) {
-    if (!["body", "eyes", "accessory", "color"].includes(k)) throw new Error(`unknown look field ${k}`);
+    if (!["body", "eyes", "accessory", "color", "style"].includes(k)) throw new Error(`unknown look field ${k}`);
   }
   return out;
 }

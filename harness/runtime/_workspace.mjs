@@ -733,7 +733,7 @@ const HELP = `usage: node _workspace.mjs <command> ...
   customer background <cust> [--preset grid|office|blueprint|night|garden|dots|plain] [--tint #rrggbb] [--image file.png] | --clear
   project background <cust> <proj> [same flags]        the project's floor wins over the customer's
   look get [<agent>]
-  look set <agent> [--body B] [--eyes E] [--accessory A] [--color C]    see _looks.mjs for the catalog
+  look set <agent> [--body B] [--eyes E] [--accessory A] [--color C] [--style soft|flat]    see _looks.mjs
   look reset <agent>
   init-demo`;
 
@@ -814,7 +814,7 @@ export function cli(argv, out = (o) => process.stdout.write((typeof o === "strin
     case "customer background": need(1); return out(setCustomerBackground(pos[0], backgroundFlags(flags)));
     case "project background": need(2); return out(setProjectBackground(pos[0], pos[1], backgroundFlags(flags)));
     case "look get": return out(pos[0] ? readLooks()[pos[0]] || null : readLooks());
-    case "look set": need(1); return out(setLook(pos[0], { ...(flags.body ? { body: flags.body } : {}), ...(flags.eyes ? { eyes: flags.eyes } : {}), ...(flags.accessory ? { accessory: flags.accessory } : {}), ...(flags.color ? { color: flags.color } : {}) }));
+    case "look set": need(1); return out(setLook(pos[0], { ...(flags.body ? { body: flags.body } : {}), ...(flags.eyes ? { eyes: flags.eyes } : {}), ...(flags.accessory ? { accessory: flags.accessory } : {}), ...(flags.color ? { color: flags.color } : {}), ...(flags.style ? { style: flags.style } : {}) }));
     case "look reset": need(1); return out(setLook(pos[0], null));
     case "init-demo": return out(initDemo());
     default:

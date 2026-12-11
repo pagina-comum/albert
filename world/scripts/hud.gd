@@ -166,6 +166,12 @@ func _draw_customiser(font: Font, a: Node2D, r: Rect2) -> void:
 	var reset := Rect2(r.position.x + 14, r.position.y + 62, 52, 14)
 	draw_string(font, reset.position + Vector2(0, 11), "RESET", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, DIM)
 	_buttons.append([reset, "reset", 0])
+	# soft (shaded, rounded, expressive) or flat (the original crisp shapes)
+	var style := Rect2(r.position.x + 330, r.position.y + 4, 86, 16)
+	draw_rect(style, Color(CYAN, 0.06))
+	draw_rect(style, Color(CYAN, 0.3), false, 1.0)
+	draw_string(font, style.position + Vector2(0, 12), "STYLE: " + String(look.get("style", "soft")).to_upper(), HORIZONTAL_ALIGNMENT_CENTER, style.size.x, 9, TEXT)
+	_buttons.append([style, "style", 1])
 	if _look_msg != "" and _t < _look_msg_until:
 		draw_string(font, r.position + Vector2(80, 73), _look_msg, HORIZONTAL_ALIGNMENT_LEFT, 330, 9, GOLD if _look_msg != "saved" else GREEN)
 
