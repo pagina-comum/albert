@@ -85,6 +85,8 @@
 .board-card {
   padding: var(--s2) var(--s3); background: var(--bg-panel-2); border: 1px solid var(--cyan-16);
   border-left: 2px solid var(--cyan-45); border-radius: var(--radius); display: flex; flex-direction: column; gap: var(--s1);
+  /* Imported cards carry long issue URLs in their notes; break them instead of spilling over. */
+  min-width: 0; overflow-wrap: anywhere;
 }
 .board-card[draggable="true"] { cursor: grab; }
 .board-card.prio-1 { border-left-color: var(--red); }

@@ -24,14 +24,24 @@ T switches between the dark and the light theme.
 
 ## Looks, themes and floors
 
-Every agent has a **look**: a body (classic, round, boxy, slim, drone, cat, owl, ghost), eyes
-(dots, visor, wide, sleepy, happy, mono), something to wear (headset, cap, glasses, beret,
-hardhat, bowtie, crown, monocle, scarf or none) and a color (its class color, a palette name
-or `#rrggbb`). Each agent ships with its own default, so the office is readable at a glance.
+Every agent has a **look**: a body, eyes, something to wear, a style and a color (its class
+color, a palette name or `#rrggbb`). Each agent ships with its own default, so the office is
+readable at a glance.
+
+- **Bodies.** Classic: classic, round, boxy, slim, drone, cat, owl, ghost. Monsters: blob,
+  furball, horned, slime, octo, yeti, dino, mushroom.
+- **Eyes.** dots, visor, wide, sleepy, happy, mono, big, cyclops, googly.
+- **Wears.** headset, cap, glasses, beret, hardhat, bowtie, crown, monocle, scarf, horns,
+  bow, flower, partyhat, goggles, or none.
+- **Style.** `soft` shades each shape as a lit form, with glossy eyes, blush, a contact
+  shadow and squash and stretch while walking. `flat` is the original look.
+- **Moods.** An agent grins after a PASS stamp, frowns after a FAIL and opens its mouth
+  while busy, then relaxes after a few seconds.
 
 - **Restyle in the world.** Click an agent: the panel has `< >` arrows for BODY, EYES, WEARS
-  and COLOR, plus RESET. Each click saves through the console, so the change shows in every
-  open world and on the console's board. A read-only console answers "preview only".
+  and COLOR, a STYLE toggle (soft or flat), plus RESET. Each click saves through the
+  console, so the change shows in every open world and on the console's board.
+  A read-only console answers "preview only".
 - **Restyle in the console.** The LOOKS tab has one card per agent with the same choices.
 - **Theme.** `--theme=light` on the desktop, `?theme=light` in a browser. Inside the console
   the world follows the console's DARK/LIGHT button live.
@@ -48,6 +58,15 @@ xvfb-run godot --path world --rendering-driver opengl3 -- --gallery --theme=ligh
 ```
 
 ![Every look: bodies, eyes, accessories and colors](../previews/looks-gallery-dark.png)
+
+The monsters up close, happy, busy and sad:
+
+```
+xvfb-run godot --path world --rendering-driver opengl3 -- --showcase --theme=dark \
+  --screenshot=/tmp/monsters.png --after=2
+```
+
+![Eight monsters in the soft style](../previews/world-monsters-dark.png)
 
 ![The office on three floors (office, a project image, garden), dark and light](../previews/world-floors.png)
 

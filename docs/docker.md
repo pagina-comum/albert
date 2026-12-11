@@ -53,7 +53,10 @@ Edit `.env`:
      avoids that.
    - **API key.** `ANTHROPIC_API_KEY` bills per token instead of using a subscription.
 3. Optional `GH_TOKEN`, a fine-grained token for the repositories in your projects folder,
-   so runs can push branches and open pull requests with `gh`.
+   so runs can push branches and open pull requests with `gh`. It also lets the GitHub
+   integration comment on and close imported issues.
+4. Optional `CLICKUP_TOKEN`, a ClickUp personal token, for projects connected to a ClickUp
+   list. `ALBERT_SYNC_SECONDS` sets how often both integrations sync (300 by default).
 
 Then:
 

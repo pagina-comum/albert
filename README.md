@@ -87,6 +87,25 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 - **The product team in the world.** Their desks sit by YOU, and their planning shows as
   speech bubbles and packets to the agents they assign.
 
+### New in 2.3
+
+- **Monsters and a soft shaded style.** Eight original monster bodies (blob, furball,
+  horned, slime, octo, yeti, dino, mushroom) join the eight classic ones, with new eyes
+  (big, cyclops, googly) and wears (horns, bow, flower, party hat, goggles). The new
+  **soft** style shades every agent like a toy: rounded forms, light from the top left,
+  glossy eyes, blush, a contact shadow and a little squash and stretch. Agents also show a
+  mood: a grin on PASS, a frown on FAIL, an "o" while busy. **flat** keeps the old look.
+- **GitHub and ClickUp.** Connect a project to a GitHub repository or a ClickUp list: issues
+  or tasks with a chosen label or tag become BACKLOG cards, and Albert posts back when a card
+  starts, needs you, and finishes (and can close the issue or set a ClickUp status). Tokens
+  stay in `.env`, never in the workspace.
+- **COSTS.** Tokens and money per customer and project: today, this week and this month,
+  daily spend stacked by customer, budgets with warnings at 80% and 100%, pause and resume,
+  the split by model tier and the most expensive runs. The dispatcher will not start a card
+  whose customer or project is paused or over its weekly budget, and says why on the card.
+- **OPS menu.** Trace, Comms, Sessions and Graph live under one OPS button in the rail, so
+  the main views are Fleet, Board, World, Costs and Looks.
+
 ---
 
 ## See it
@@ -131,6 +150,16 @@ shows its agent, its model, what it runs after (gold while it waits) and the PM'
 
 ![Board planned by the product team: cards assigned to worker, designer and researcher, with dependencies](previews/kanban-planned.png)
 
+**Integrations**: a project connected to GitHub. Labeled issues arrive in BACKLOG with a
+GH badge and an EVENT tag; SYNC NOW asks the runner to sync at once.
+
+![Board with the GitHub and ClickUp panel open and two imported issues in BACKLOG](previews/board-integrations-dark.png)
+
+**Costs**: spend per customer and project against their budgets, the daily trend, the model
+tier split and the most expensive runs.
+
+![Costs view: KPI tiles, daily spend stacked by customer, customer and project budgets](previews/costs-dark.png)
+
 **Looks**: restyle any agent and set customer and project floors.
 
 ![Looks tab: one card per agent with body, eyes, wears and color](previews/looks-editor-dark.png)
@@ -143,6 +172,10 @@ working right now and their narration.
 **World**: the same run in a Godot office, live over the console's event stream.
 
 ![Albert World: agents at their desks grouped as planning, producers, critics and maintenance, with packets flowing to the core](assets/world.png)
+
+The monsters in the soft style, happy, busy and sad:
+
+![Eight monsters in the soft shaded style with their moods](previews/world-monsters-dark.png)
 
 Each project's floor, dark and light, and every look the agents can wear:
 

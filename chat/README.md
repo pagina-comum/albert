@@ -18,9 +18,9 @@ Pick a chat profile in the header, or start a message with an @mention:
 
 | Profile | @mention | Who answers | What it may change |
 |---|---|---|---|
-| Concierge (default) | `@albert` | the concierge | inbox messages, single cards, schedules, resumes |
+| Concierge (default) | `@albert` | the concierge | inbox messages, single cards, schedules, resumes, tracker syncs |
 | Product team | `@team` | the Product Owner, then the Project Manager with the PO's reply | both of theirs |
-| Product owner | `@po` | `loop-product-owner` | adds BACKLOG cards (`add_backlog`) |
+| Product owner | `@po` | `loop-product-owner` | adds BACKLOG cards (`add_backlog`), pulls GitHub or ClickUp issues (`sync_tracker`) |
 | Project manager | `@pm` | `loop-project-manager` | assigns, orders and releases cards (`update_card`, `move_card`), creates customers and projects |
 
 Each voice is its own headless Claude Code session, and its MCP server carries only its own

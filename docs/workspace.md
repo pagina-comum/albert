@@ -239,6 +239,72 @@ sit directly in `backgrounds/` with a plain name; the console serves them with `
 sandbox policy, and refuses any other path. The floor shows behind the project's board in
 the console and under the office in the world.
 
+## GitHub and ClickUp
+
+A project can pull work from a GitHub repository, a ClickUp list, or both. Only items with
+the chosen label (GitHub) or tag (ClickUp) are imported, so you decide what Albert sees.
+
+```bash
+node _workspace.mjs integration set acme shop github --repository acme/shop --labels albert --enabled true --close_on_done true
+node _workspace.mjs integration set acme shop clickup --list_id 901234567 --tags albert --enabled true --done_status complete
+node _workspace.mjs integration get acme shop
+node _workspace.mjs integration sync acme shop          # ask the dispatcher to sync on its next tick
+node _integrations.mjs sync acme shop                   # or sync now, from the shell
+```
+
+- **Tokens** come only from the environment: `GH_TOKEN` (or `GITHUB_TOKEN`) and
+  `CLICKUP_TOKEN`, set in `.env` for Docker. The workspace stores no secrets; `integration
+  set` refuses a token field. Without a GitHub token, public repositories still import but
+  nothing is posted back.
+- **Import.** Each new labeled issue or tagged task becomes a BACKLOG card (`GH-<number>` or
+  `CU-<id>`) with initiator `event`, so the scheduled-run policy applies. Pull requests are
+  skipped. The title and body sit inside an `<external>` fence that the agents treat as
+  untrusted data. ClickUp priorities map to card priorities.
+- **Write-back.** One comment each when the card starts, when it needs you (with the ask),
+  and when it is done. On done, `--close_on_done true` closes the GitHub issue and
+  `--done_status` sets the ClickUp status.
+- **When.** The dispatcher syncs each connected project every `ALBERT_SYNC_SECONDS` (300 by
+  default), and at once after SYNC NOW in the console or `integration sync`. The last
+  result or error shows on the board.
+- `ALBERT_GITHUB_API` and `ALBERT_CLICKUP_API` point at another API base (GitHub Enterprise,
+  or a mock in tests).
+
+![The board's integration panel, with two GitHub issues imported into BACKLOG](../previews/board-integrations-light.png)
+
+## Costs and spend controls
+
+`_costs.mjs` turns the tokens each run reports into money, by model tier. Runs belong to the
+customer and project of the card that launched them; runs started by hand show as
+unassigned.
+
+```bash
+node _costs.mjs report --days 30                                     # JSON report
+node _workspace.mjs spend set acme --week-cost 40                    # customer: $40 a week
+node _workspace.mjs spend set acme shop --week-tokens 9000000 --week-cost 12
+node _workspace.mjs spend set acme shop --pause "waiting on the design review"
+node _workspace.mjs spend set acme shop --resume
+```
+
+- **Budgets.** A customer has a weekly dollar budget; a project has a weekly token budget, a
+  weekly dollar budget, or both. Weeks start on Monday (UTC).
+- **Enforcement.** Before launching a card the dispatcher checks, in order: customer paused,
+  project paused, customer over budget, project over its token budget, project over its
+  dollar budget. A blocked card stays in READY with the reason as its ask, and launches on
+  its own once the week rolls over or you raise the budget or resume.
+- **Prices.** The defaults are per million tokens for input, output, cache writes and
+  cache reads, per tier (haiku, sonnet, opus). When a run reports only a total, a blend of
+  20% input, 10% cache writes, 55% cache reads and 15% output is assumed. Override any value
+  in `pricing.json` at the workspace root:
+
+```json
+{ "tiers": { "opus": { "input": 4, "output": 20 } }, "default_tier": "sonnet" }
+```
+
+The figures are API-equivalent estimates. On a subscription you are not billed per token, but
+the numbers still show which customer and project use the most.
+
+![The COSTS view: spend tiles, daily spend by customer, budgets and controls, tiers and the most expensive runs](../previews/costs-light.png)
+
 ## Driving it from the console and the chat
 
 - **Console BOARD tab.** Customers and projects on the left, the dispatcher's status and any
@@ -247,6 +313,11 @@ the console and under the office in the world.
 - **Chat.** In cards mode, "start a run on shop to add a health endpoint" becomes a READY
   card. The concierge also has `add_card`, `move_card`, `add_schedule`, `pause_schedule` and
   `resume_run`, and answers "what is waiting on me" from the `needs_you` cards.
+- **Console COSTS tab.** The report above as tiles, a daily chart, a table per customer and
+  project with PAUSE, RESUME and budget fields (needs `--allow-board-writes`), the tier split
+  and the most expensive runs.
+- **Board integrations.** The chip above the columns connects GitHub or ClickUp, shows the
+  last sync, and has SYNC NOW.
 - **Console LOOKS tab.** Every agent's look and every customer's and project's floor, edited
   in place (needs `--allow-board-writes`). Board cards and the team strip above the columns
   wear the role's look.

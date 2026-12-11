@@ -102,8 +102,15 @@ header with 421 (DNS-rebinding guard).
 6. **Trace** - one run as a flame chart of spans, who is working now, and the agents' narration.
    See `docs/tracing.md`.
 7. **World** - the Godot office view (`world/`), when its web export is present.
-8. **Looks** - every agent's look (body, eyes, accessory, color) and every customer's and
-   project's floor, edited in place. See `docs/workspace.md`.
+8. **Costs** - tokens and estimated money per customer and project: today, week and month,
+   daily spend stacked by customer, budgets with pause and resume, the model tier split and
+   the most expensive runs. 7, 30 or 90 days. See `docs/workspace.md`.
+9. **Looks** - every agent's look (body, eyes, accessory, style, color) and every customer's
+   and project's floor, edited in place. See `docs/workspace.md`.
+
+The rail shows Fleet, Board, World, Costs and Looks. **OPS** opens a menu with Trace, Comms,
+Sessions and Graph; the button shows which of them is open. Arrow keys, Home and End move in
+the menu, Escape closes it.
 
 The **DARK/LIGHT** button in the top bar switches the theme. The choice is kept in the
 browser (`albert.theme`); with none saved, the console follows the system setting. The world
@@ -147,4 +154,9 @@ counts Bash calls by tool name, not what they ran).
 - `POST /api/looks/:agent` (a partial look, or `{"reset": true}`),
   `POST /api/customers/:c/background` and `POST /api/customers/:c/projects/:p/background`
   (`{"preset", "tint", "image"}`, or `{"clear": true}`). Same guard as the board writes.
+- `GET /api/costs?days=30` - the cost report (7 to 90 days)
+- `POST /api/costs/controls` (`{"customer", "project"?, "paused"?, "paused_reason"?,
+  "week_token_budget"?, "week_cost_budget"?}`) and
+  `POST /api/customers/:c/projects/:p/integrations/(github|clickup)` and `.../integrations/sync`.
+  Same guard as the board writes.
 - `GET /world/...` - the Godot web export

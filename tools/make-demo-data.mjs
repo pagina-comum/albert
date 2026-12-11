@@ -667,6 +667,31 @@ function demoBackgroundPng(w, h) {
   W.setSpendControls('acme', null, { week_cost_budget: 40 });
   W.setSpendControls('globex', 'site', { week_token_budget: 9000000, week_cost_budget: 12 });
   W.setSpendControls('acme', 'widgets', { paused: true, paused_reason: 'waiting on the design review' });
+  // Integrations for the board chip and the imported-card badges: the shop pulls labeled
+  // GitHub issues, the Globex site pulls tagged ClickUp tasks. The cards are written the way
+  // _integrations.mjs writes them, so the demo needs no network.
+  W.setIntegration('acme', 'store', 'github', { enabled: true, repository: 'acme/store', labels: ['albert'], close_on_done: true });
+  W.recordSync('acme', 'store', 'github', { ok: true, imported: 2, written: 1 });
+  W.addCard('acme', 'store', {
+    id: 'GH-142', title: '#142 Coupon codes ignore the minimum basket', column: 'backlog', priority: 2, initiator: 'event',
+    goal: 'Resolve GitHub issue #142 in acme/store: Coupon codes ignore the minimum basket',
+    labels: ['github', 'bug'], note: 'imported from https://github.com/acme/store/issues/142',
+    external: { source: 'github', ref: 'acme/store#142', url: 'https://github.com/acme/store/issues/142', number: 142 },
+  }, { by: 'dispatcher' });
+  W.addCard('acme', 'store', {
+    id: 'GH-147', title: '#147 Show stock levels on the product page', column: 'backlog', priority: 3, initiator: 'event',
+    goal: 'Resolve GitHub issue #147 in acme/store: Show stock levels on the product page',
+    labels: ['github', 'feature'], note: 'imported from https://github.com/acme/store/issues/147',
+    external: { source: 'github', ref: 'acme/store#147', url: 'https://github.com/acme/store/issues/147', number: 147 },
+  }, { by: 'dispatcher' });
+  W.setIntegration('globex', 'site', 'clickup', { enabled: true, list_id: '901234567', tags: ['albert'], done_status: 'complete' });
+  W.recordSync('globex', 'site', 'clickup', { ok: true, imported: 1, written: 0 });
+  W.addCard('globex', 'site', {
+    id: 'CU-86c1x2', title: 'Refresh the careers page copy', column: 'backlog', priority: 3, initiator: 'event',
+    goal: 'Complete ClickUp task 86c1x2: Refresh the careers page copy',
+    labels: ['clickup', 'content'], note: 'imported from ClickUp https://app.clickup.com/t/86c1x2',
+    external: { source: 'clickup', ref: '86c1x2', url: 'https://app.clickup.com/t/86c1x2', task_id: '86c1x2' },
+  }, { by: 'dispatcher' });
   historyRuns();
 
   writeJson(join(RUNS_ROOT, '_dispatcher.json'), {
