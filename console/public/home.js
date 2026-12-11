@@ -10,6 +10,9 @@
 (function () {
   'use strict';
 
+  // The visible name and subject tag (ALBERT_BRAND_NAME on the server, via /brand.js).
+  const BRAND_NAME = (window.AlbertBrand && window.AlbertBrand.name) || 'Albert';
+  const BRAND_TAG = (window.AlbertBrand && window.AlbertBrand.tag) || 'albert';
   // allowed_hours is stored as {start, end, days:[0..6], 0 = Sunday} so the dispatcher
   // can compare it directly; people read it as "07:00-23:00 Mon-Fri".
   const DAY = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
@@ -346,7 +349,7 @@
   }
 
   function instruct(d) {
-    const p = panel('home-instruct', '// INSTRUCT ALBERT');
+    const p = panel('home-instruct', `// INSTRUCT ${BRAND_NAME.toUpperCase()}`);
     const f = el('form', 'home-form');
     const ta = el('textarea');
     ta.rows = 4;
@@ -405,7 +408,7 @@
     const mail = d.dispatcher && d.dispatcher.mail;
     const inbound = d.notifications.settings.inbound;
     if (inbound.enabled && mail && mail.imap) {
-      p.append(el('p', 'board-hint', `You can also email ${mail.inbox || mail.from || 'the Albert mailbox'}. Put [albert customer/project] in the subject to name the project; emails wait below until you accept them. Replies to a notification answer that card directly.`));
+      p.append(el('p', 'board-hint', `You can also email ${mail.inbox || mail.from || `the ${BRAND_NAME} mailbox`}. Put [${BRAND_TAG} customer/project] in the subject to name the project; emails wait below until you accept them. Replies to a notification answer that card directly.`));
     }
     return p;
   }
@@ -467,7 +470,7 @@
 
   function upNext(d) {
     const p = panel('home-next', '// UP NEXT');
-    if (!d.todo.length && !d.upcoming.length) p.append(empty('Nothing queued. Add work with INSTRUCT ALBERT or on a board.'));
+    if (!d.todo.length && !d.upcoming.length) p.append(empty(`Nothing queued. Add work with INSTRUCT ${BRAND_NAME.toUpperCase()} or on a board.`));
     for (const t of d.todo) {
       const row = el('button', 'home-todo');
       row.type = 'button';
@@ -525,7 +528,7 @@
     row.append(text('Digest hour', String(s.email.digest_hour), (v) => { s.email.digest_hour = v; }, '8'), text('Time zone', s.email.timezone, (v) => { s.email.timezone = v; }, 'Europe/Lisbon'));
     f.append(row);
     f.append(el('div', 'home-sub', 'INSTRUCTIONS BY EMAIL'));
-    f.append(check('Read the Albert mailbox for instructions and replies', () => s.inbound.enabled, (v) => { s.inbound.enabled = v; }));
+    f.append(check(`Read the ${BRAND_NAME} mailbox for instructions and replies`, () => s.inbound.enabled, (v) => { s.inbound.enabled = v; }));
     f.append(text('Accept email from', s.inbound.allow_from.join(', '), (v) => { s.inbound.allow_from = v; }, 'empty: the addresses above'));
     const go = el('button', 'board-form-go', 'SAVE');
     go.type = 'submit';

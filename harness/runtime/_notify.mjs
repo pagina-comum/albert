@@ -38,6 +38,13 @@ import { readJsonOr, updateJson } from "./_store.mjs";
 import { fetchNew, isAddress, parseMessage, sendMail, stripQuoted } from "./_mail.mjs";
 import * as I from "./_instruct.mjs";
 import * as W from "./_workspace.mjs";
+import { brandFromEnv, tagAlternation } from "./_brand.mjs";
+
+// The visible name (ALBERT_BRAND_NAME). Read once: the runner restarts to pick up a new .env.
+const BRAND = brandFromEnv();
+// Tags accepted in subjects: the current brand plus "albert", so replies to mail sent before
+// a rename still land on their card.
+const TAGS = tagAlternation(BRAND);
 
 export const EVENT_KINDS = ["needs_you", "card_done", "card_blocked", "sleeping", "budget", "sync_error", "instruction", "digest"];
 const FEED_KEEP = 400;
@@ -156,7 +163,7 @@ export function mailConfigFromEnv(env = process.env) {
       rejectUnauthorized: env.ALBERT_IMAP_TLS_VERIFY !== "false",
     } : null,
     from: env.ALBERT_MAIL_FROM || (isAddress(smtpUser) ? smtpUser : ""),
-    fromName: String(env.ALBERT_MAIL_FROM_NAME || "Albert").replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, 40),
+    fromName: String(env.ALBERT_MAIL_FROM_NAME || brandFromEnv(env).name).replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, 40),
     // Where replies and emailed instructions go (Reply-To); when set, only mail addressed
     // there is read, so sharing the inbox with the owner's own mail is safe.
     inbox: inbox || null,
@@ -199,12 +206,12 @@ export function mailKey(config = mailConfigFromEnv()) {
 const sig = (key, c, p, id) => createHmac("sha256", key).update(`${c}/${p}/${id}`).digest("hex").slice(0, 12);
 
 export function subjectRef(c, p, id, key) {
-  return `[albert ${c}/${p}/${id} k=${sig(key, c, p, id)}]`;
+  return `[${BRAND.tag} ${c}/${p}/${id} k=${sig(key, c, p, id)}]`;
 }
 
 /** { customer, project, card, valid } for a subject carrying a reference, else null. */
 export function parseRef(subject, key) {
-  const m = String(subject || "").match(/\[albert ([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\/([A-Za-z0-9._@:-]+) k=([0-9a-f]{12})\]/);
+  const m = String(subject || "").match(new RegExp(`\\[(?:${TAGS}) ([A-Za-z0-9._-]+)\\/([A-Za-z0-9._-]+)\\/([A-Za-z0-9._@:-]+) k=([0-9a-f]{12})\\]`, "i"));
   if (!m) return null;
   const want = Buffer.from(sig(key, m[1], m[2], m[3]));
   const got = Buffer.from(m[4]);
@@ -335,7 +342,7 @@ export function detect({ now = Date.now(), config = mailConfigFromEnv() } = {}) 
             `Goal: ${String(card.goal || "").slice(0, 600)}`,
             "",
             "Reply to this email to answer. Your reply is added to the card and handed to its run; a run",
-            "paused at a checkpoint resumes. Keep the [albert ...] reference in the subject.",
+            `paused at a checkpoint resumes. Keep the [${BRAND.tag} ...] reference in the subject.`,
             `Console: ${cardLink(config, p.customer, p.id)}`,
           ].join("\n"),
         });
@@ -424,7 +431,7 @@ export async function scan({ now = Date.now(), config = mailConfigFromEnv(), set
     const digestKey = `digest:${local.day}`;
     if (!keys[digestKey] && local.hour >= settings.email.digest_hour) {
       keys[digestKey] = new Date(now).toISOString();
-      if (!firstScan) fresh.push({ kind: "digest", key: digestKey, title: `Albert daily summary for ${local.day}`, text: null });
+      if (!firstScan) fresh.push({ kind: "digest", key: digestKey, title: `${BRAND.name} daily summary for ${local.day}`, text: null });
     }
     return { keys };
   });
@@ -488,7 +495,7 @@ export async function deliver({ config = mailConfigFromEnv(), settings = readSet
           from: config.fromName ? `${config.fromName} <${config.from}>` : config.from,
           to,
           replyTo: config.inbox || undefined,
-          subject: `[Albert] ${item.title}${item.ref?.card && REPLYABLE.has(item.kind) ? ` ${subjectRef(item.ref.customer, item.ref.project, item.ref.card, key)}` : ""}`,
+          subject: `[${BRAND.name}] ${item.title}${item.ref?.card && REPLYABLE.has(item.kind) ? ` ${subjectRef(item.ref.customer, item.ref.project, item.ref.card, key)}` : ""}`,
           text: item.text || item.title,
           headers: { "X-Albert-Kind": item.kind },
         });
@@ -531,7 +538,7 @@ export function ingest(msg, { settings = readSettings(), config = mailConfigFrom
   const text = stripQuoted(msg.text).slice(0, 4000) || msg.subject;
   if (!text) return null;
   const ref = parseRef(msg.subject, key);
-  if (ref && !ref.valid) return I.submitInstruction({ ...base, text, status: "rejected", result: "the [albert ...] reference in the subject is not one Albert sent" }, { apply: false });
+  if (ref && !ref.valid) return I.submitInstruction({ ...base, text, status: "rejected", result: `the [${BRAND.tag} ...] reference in the subject is not one ${BRAND.name} sent` }, { apply: false });
   if (ref) {
     try {
       return I.submitInstruction({ ...base, text, action: "answer", target: ref }, { by: "email", apply: true });
@@ -540,9 +547,11 @@ export function ingest(msg, { settings = readSettings(), config = mailConfigFrom
     }
   }
   // "[albert acme/shop] Add a sitemap" names the project; the person accepting confirms it.
-  const m = String(msg.subject).match(/\[albert ([A-Za-z0-9._-]+)\/([A-Za-z0-9._-]+)\]/);
+  const m = String(msg.subject).match(new RegExp(`\\[(?:${TAGS}) ([A-Za-z0-9._-]+)\\/([A-Za-z0-9._-]+)\\]`, "i"));
   const target = m && W.getProject(m[1], m[2]) ? { customer: m[1], project: m[2] } : {};
-  const body = msg.subject && !text.startsWith(msg.subject.replace(/\[albert [^\]]*\]\s*/, "")) ? `${msg.subject.replace(/\[albert [^\]]*\]\s*/, "")}\n\n${text}` : text;
+  const tagRe = new RegExp(`\\[(?:${TAGS}) [^\\]]*\\]\\s*`, "i");
+  const subj = msg.subject ? msg.subject.replace(tagRe, "") : "";
+  const body = subj && !text.startsWith(subj) ? `${subj}\n\n${text}` : text;
   return I.submitInstruction({ ...base, text: body.trim(), action: "backlog", target }, { apply: false });
 }
 

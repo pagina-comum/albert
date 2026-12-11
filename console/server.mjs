@@ -39,7 +39,7 @@ const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_W
 // The installed copy in the store wins, but only when it is the current set: a store installed
 // by 2.0 has _workspace.mjs without _looks.mjs, and mixing its modules with this console's
 // expectations would fail at the first looks or floor request.
-const STORE_RUNTIME_OK = ['_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
+const STORE_RUNTIME_OK = ['_brand.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
 const RUNTIME_DIR = path.resolve(argValue('--runtime', STORE_RUNTIME_OK ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
 const BOARD_WRITES = args.includes('--allow-board-writes');
 // Host header allowlist. Published from Docker the console listens on 0.0.0.0, and a hostile
@@ -59,6 +59,14 @@ const POLL_MS = Number(argValue('--poll', process.env.ALBERT_CONSOLE_POLL_MS || 
 // The runtime modules read their roots from the environment; point them at this console's.
 process.env.ALBERT_STORE_ROOT = STORE_ROOT;
 process.env.ALBERT_WORKSPACE_ROOT = WORKSPACE_ROOT;
+// The visible name (ALBERT_BRAND_NAME, see harness/runtime/_brand.mjs). The repo's copy is
+// read, not the store's: it is pure, and an older store install must not hide a rename.
+let BRAND = { name: 'Albert', acronym: 'A.L.B.E.R.T.', expansion: 'Agentic Loop Broker for Execution, Reasoning & Tasking', tag: 'albert' };
+try {
+  BRAND = (await import('../harness/runtime/_brand.mjs')).brandFromEnv();
+} catch (e) {
+  console.error(`brand module unavailable (${e.message}); showing the default name`);
+}
 let W = null; // _workspace.mjs
 let T = null; // _trace.mjs
 let L = null; // _looks.mjs
@@ -175,7 +183,7 @@ function parseFrontmatter(text) {
 
 async function buildRoster() {
   const agents = [
-    { name: 'albert', class: 'orchestrator', role: 'Agentic Loop Broker for Execution, Reasoning & Tasking', model: 'session', tools: [] },
+    { name: 'albert', class: 'orchestrator', role: BRAND.expansion || 'Orchestrator', model: 'session', tools: [] },
   ];
   let files = [];
   try {
@@ -1114,7 +1122,14 @@ const server = http.createServer(async (req, res) => {
         trace: !!T,
         board_writes: BOARD_WRITES,
         looks: !!(W && L),
+        brand: BRAND,
       });
+    }
+    // Loaded by index.html before anything renders, so the title and wordmark never flash
+    // the old name. JSON escapes quotes; "<" is escaped too so no value can close the tag.
+    if (pathname === '/brand.js') {
+      res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
+      return res.end(`window.AlbertBrand = ${JSON.stringify(BRAND).replace(/</g, '\\u003c')};\n`);
     }
     if (pathname === '/api/workspace') return sendJson(res, 200, buildWorkspace());
     if (pathname === '/api/looks') {

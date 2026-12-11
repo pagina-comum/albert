@@ -313,6 +313,7 @@ var _gallery_rows: Array = []
 
 ## --theme=light on the desktop, ?theme=light in the browser; the console's iframe passes it.
 func _init_theme() -> void:
+	_init_brand()
 	var want := ""
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--theme="):
@@ -320,6 +321,19 @@ func _init_theme() -> void:
 	if want == "":
 		want = _url_param("theme")
 	_set_theme(want == "light")
+
+
+## --brand=Amalia on the desktop, ?brand= in the browser. Letters (accents included), digits
+## and spaces survive; the name only reaches draw_string, never a path.
+func _init_brand() -> void:
+	var want := ""
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--brand="):
+			want = arg.substr(8)
+	if want == "" and OS.has_feature("web"):
+		var q: Variant = JavaScriptBridge.eval("(new URLSearchParams(window.location.search).get('brand') || '').replace(/[^\\p{L}\\p{N} ]/gu, '').slice(0, 24)", true)
+		want = String(q) if q != null else ""
+	WorldBrand.apply(want)
 
 
 ## Browser builds take ?run= and ?theme= from the page URL, mirroring --run= and --theme=.
@@ -812,16 +826,16 @@ func _unhandled_input(event: InputEvent) -> void:
 func _draw() -> void:
 	var font := ThemeDB.fallback_font
 	if not _gallery_rows.is_empty() and String(_gallery_rows[0][0]) == "SHOWCASE":
-		draw_string(font, Vector2(60, 56), "ALBERT WORLD  :  THE MONSTER CREW", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, WorldPalette.accent())
+		draw_string(font, Vector2(60, 56), WorldBrand.title("THE MONSTER CREW"), HORIZONTAL_ALIGNMENT_LEFT, -1, 22, WorldPalette.accent())
 		return
 	if not _gallery_rows.is_empty() and String(_gallery_rows[0][0]) == "MOODS":
-		draw_string(font, Vector2(60, 56), "ALBERT WORLD  :  MOODS", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, WorldPalette.accent())
+		draw_string(font, Vector2(60, 56), WorldBrand.title("MOODS"), HORIZONTAL_ALIGNMENT_LEFT, -1, 22, WorldPalette.accent())
 		draw_string(font, Vector2(60, 84), "Working at the laptop, asleep through a usage limit, fuming when something breaks, hopping on a PASS, waiting when a card needs you.", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, WorldPalette.dim())
 		return
 	if not _gallery_rows.is_empty():
 		for row in _gallery_rows.size():
 			_zone(font, Rect2(60, 88 + row * GALLERY_ROW_H, 1480, GALLERY_ROW_H - 10), String(_gallery_rows[row][0]), WorldPalette.accent())
-		draw_string(font, Vector2(60, 50), "ALBERT WORLD  :  LOOKS", HORIZONTAL_ALIGNMENT_LEFT, -1, 20, WorldPalette.accent())
+		draw_string(font, Vector2(60, 50), WorldBrand.title("LOOKS"), HORIZONTAL_ALIGNMENT_LEFT, -1, 20, WorldPalette.accent())
 		draw_string(font, Vector2(60, 74), "Every agent is a body, eyes, something to wear, a color and a style. Click an agent in the world to restyle it.", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, WorldPalette.dim())
 		return
 	_zone(font, Rect2(250, 140, 160, 190), "PLANNING", CLASS_COLORS["planner"])

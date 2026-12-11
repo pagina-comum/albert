@@ -1,6 +1,6 @@
 'use strict';
 
-/* ALBERT CONSOLE frontend. Vanilla JS, no dependencies.
+/* Console frontend (ALBERT CONSOLE by default; the name is a setting, see BRAND). Vanilla JS, no dependencies.
    All dynamic text flows through esc() + textContent; no innerHTML with data. */
 
 /* PRIVACY CONTRACT (Claude Code sessions).
@@ -36,13 +36,30 @@ function el(tag, cls, text) {
 // The harness emits the orchestrator as "controller"; older data says "chief". Resolve all
 // spellings to one id so lookups, filters and heartbeats agree.
 const ALBERT_ID = 'albert';
+// The visible name, from /brand.js (ALBERT_BRAND_NAME on the server). The internal id stays
+// 'albert': it keys events, looks and run files written under that name.
+const BRAND = Object.assign({ name: 'Albert', acronym: 'A.L.B.E.R.T.', expansion: '' }, window.AlbertBrand || {});
+(function applyBrand() {
+  const upper = String(BRAND.name).toUpperCase();
+  document.title = upper + ' CONSOLE';
+  const word = document.getElementById('brandWord');
+  if (word) word.textContent = upper;
+  const wm = document.querySelector('.wordmark');
+  if (wm) wm.setAttribute('aria-label', BRAND.name + ' Console');
+  for (const n of document.querySelectorAll('[data-brand]')) {
+    n.textContent = (n.dataset.brand === 'acronym' ? BRAND.acronym : upper) + (n.dataset.brandSuffix || '');
+  }
+  for (const n of document.querySelectorAll('#chatDock, #chatFrame')) {
+    n.setAttribute(n.id === 'chatDock' ? 'aria-label' : 'title', BRAND.name + ' Chat');
+  }
+})();
 const ALBERT_ALIASES = new Set(['albert', 'chief', 'controller', 'orchestrator']);
 function canonAgent(name) {
   const n = String(name || '').toLowerCase().trim();
   return ALBERT_ALIASES.has(n) ? ALBERT_ID : String(name || '');
 }
 function displayAgent(name) {
-  return canonAgent(name) === ALBERT_ID ? 'A.L.B.E.R.T.' : String(name || '').replace(/^loop-/, '').toUpperCase();
+  return canonAgent(name) === ALBERT_ID ? BRAND.acronym : String(name || '').replace(/^loop-/, '').toUpperCase();
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -943,7 +960,7 @@ function graphAgentNodes(index) {
 function applyRoster(list) {
   const agents = Array.isArray(list) ? list.slice() : [];
   if (!agents.some((a) => a && a.name === ALBERT_ID)) {
-    agents.unshift({ name: ALBERT_ID, class: 'orchestrator', role: 'Agentic Loop Broker for Execution, Reasoning & Tasking', model: 'session', tools: [] });
+    agents.unshift({ name: ALBERT_ID, class: 'orchestrator', role: BRAND.expansion || 'Orchestrator', model: 'session', tools: [] });
   }
   state.roster = agents.filter((a) => a && a.name);
   state.byName = new Map(state.roster.map((a) => [a.name, a]));
@@ -1270,7 +1287,7 @@ function agentCard(agent, isWorking) {
   }
 
   const body = el('div', 'agent-body');
-  body.appendChild(el('h3', 'agent-name', canonAgent(agent.name) === ALBERT_ID ? 'A.L.B.E.R.T.' : agent.name.toUpperCase()));
+  body.appendChild(el('h3', 'agent-name', canonAgent(agent.name) === ALBERT_ID ? BRAND.acronym : agent.name.toUpperCase()));
   body.appendChild(el('p', 'agent-role', agent.role || ''));
 
   const meta = el('div', 'agent-meta');
@@ -1313,14 +1330,27 @@ function ambientAgents() {
 function ambientCard(a) {
   const card = addCorners(el('article', 'agent-card amb-card panel'));
   card.dataset.ambient = a.agentType;
+  // Session agents act out their state too: busy in the last minute, asleep after half an
+  // hour, idle between. Their runs carry no verdicts, so there is no happy or angry here.
+  const seen = state.sessionSeen.get(a.agentType);
+  const age = seen == null ? Infinity : Date.now() - seen;
+  const mood = age < 60 * 1000 ? 'working' : age > MOOD_SLEEP_MS ? 'sleeping' : 'idle';
+  card.dataset.mood = mood;
 
-  const emblem = svg('svg', { class: 'emblem', viewBox: '0 0 64 64', 'aria-hidden': 'true' });
-  emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 28, class: 'emb-ring', fill: 'none' }));
-  emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 22, class: 'emb-dash rot-slow', fill: 'none', 'stroke-dasharray': '3 5' }));
-  const gg = ambientGlyph();
-  gg.setAttribute('transform', 'translate(32 32) scale(1.15)');
-  emblem.appendChild(gg);
-  card.appendChild(emblem);
+  const looks = window.AlbertLooks;
+  if (looks && looks.ready) {
+    const wrap = el('div', 'emblem emblem-avatar');
+    wrap.appendChild(looks.avatar(a.agentType, { size: 64, cls: 'guest', mood }));
+    card.appendChild(wrap);
+  } else {
+    const emblem = svg('svg', { class: 'emblem', viewBox: '0 0 64 64', 'aria-hidden': 'true' });
+    emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 28, class: 'emb-ring', fill: 'none' }));
+    emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 22, class: 'emb-dash rot-slow', fill: 'none', 'stroke-dasharray': '3 5' }));
+    const gg = ambientGlyph();
+    gg.setAttribute('transform', 'translate(32 32) scale(1.15)');
+    emblem.appendChild(gg);
+    card.appendChild(emblem);
+  }
 
   const body = el('div', 'agent-body');
   body.appendChild(el('h3', 'agent-name', a.agentType.toUpperCase()));
@@ -1459,7 +1489,7 @@ function feedRow(ev) {
   row.appendChild(el('span', 'badge ' + bcls, blabel));
 
   const route = el('span', 'route');
-  route.appendChild(el('span', 'actor', ev.actor ? (canonAgent(ev.actor) === ALBERT_ID ? 'A.L.B.E.R.T.' : ev.actor) : '-'));
+  route.appendChild(el('span', 'actor', ev.actor ? (canonAgent(ev.actor) === ALBERT_ID ? BRAND.acronym : ev.actor) : '-'));
   route.appendChild(el('span', 'arrow', ' -> '));
   let tcls = 'target';
   if (ev.isSession) {
@@ -1468,7 +1498,7 @@ function feedRow(ev) {
   } else if (state.byName.has(ev.target)) {
     tcls += ' is-agent';
   }
-  route.appendChild(el('span', tcls, ev.target ? (canonAgent(ev.target) === ALBERT_ID ? 'A.L.B.E.R.T.' : ev.target) : '-'));
+  route.appendChild(el('span', tcls, ev.target ? (canonAgent(ev.target) === ALBERT_ID ? BRAND.acronym : ev.target) : '-'));
   row.appendChild(route);
 
   if (ev.iteration != null && Number.isFinite(Number(ev.iteration))) {
@@ -2150,7 +2180,7 @@ function buildLink(linksG, node, x, y, L) {
 // rings, and a triangular reactor heart.
 function buildCore(root, L) {
   const core = svg('g', { class: 'core', transform: 'translate(' + L.coreX + ' ' + L.coreY + ')', tabindex: '0', role: 'button' });
-  core.setAttribute('aria-label', 'A.L.B.E.R.T. orchestrator, open comms feed');
+  core.setAttribute('aria-label', BRAND.acronym + ' orchestrator, open comms feed');
   // The boundary circle rides inside the rotating group so its bounding box is
   // symmetric and fill-box rotation stays centered on the core.
   const orbit = svg('g', { class: 'core-orbit rot-slow' });
@@ -2168,7 +2198,7 @@ function buildCore(root, L) {
   heart.appendChild(svg('path', { d: 'M0 13 L-11.5 -7.5 L11.5 -7.5 Z', class: 'core-tri' }));
   core.appendChild(heart);
   const l1 = svg('text', { y: L.coreR + 36, class: 'core-label', 'text-anchor': 'middle' });
-  l1.textContent = 'A.L.B.E.R.T.';
+  l1.textContent = BRAND.acronym;
   const l2 = svg('text', { y: L.coreR + 54, class: 'core-sublabel', 'text-anchor': 'middle' });
   l2.textContent = 'ORCHESTRATOR';
   core.appendChild(l1);
@@ -2497,7 +2527,7 @@ const TIP_WORK_ROWS = 3;     // recent work items listed per agent
 function showTooltip(agent, e) {
   const tip = $('#tooltip');
   tip.textContent = '';
-  tip.appendChild(el('div', 'tip-name', canonAgent(agent.name) === ALBERT_ID ? 'A.L.B.E.R.T.' : agent.name.toUpperCase()));
+  tip.appendChild(el('div', 'tip-name', canonAgent(agent.name) === ALBERT_ID ? BRAND.acronym : agent.name.toUpperCase()));
   tip.appendChild(el('div', 'tip-role', agent.role || ''));
   const meta = el('div', 'tip-meta');
   meta.appendChild(modelBadge(agent.model));

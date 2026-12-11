@@ -71,7 +71,7 @@ const LIGHT_DIR := Vector2(-0.55, -0.75)
 
 func setup(name_: String, class_: String, model_: String, color_: Color, home_: Vector2) -> void:
 	agent_name = name_
-	display_name = "A.L.B.E.R.T." if name_ == "albert" else name_.trim_prefix("loop-")
+	display_name = WorldBrand.acronym if name_ == "albert" else name_.trim_prefix("loop-")
 	agent_class = class_
 	model = model_
 	color = color_

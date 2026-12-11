@@ -36,9 +36,11 @@
       // Keep one iframe alive across tab switches: reloading the engine costs seconds.
       if (!W.frame) {
         W.frame = el('iframe', 'world-frame');
-        W.frame.title = 'Albert world';
+        W.frame.title = ((window.AlbertBrand && window.AlbertBrand.name) || 'Albert') + ' world';
         // the world reads ?theme once at boot, then follows the console's toggle live
-        W.frame.src = '/world/?theme=' + encodeURIComponent(document.documentElement.dataset.theme || 'dark');
+        // and ?brand once, for its titles and the orchestrator's label
+        const brand = (window.AlbertBrand && window.AlbertBrand.name) || 'Albert';
+        W.frame.src = '/world/?theme=' + encodeURIComponent(document.documentElement.dataset.theme || 'dark') + '&brand=' + encodeURIComponent(brand);
         W.frame.setAttribute('allow', 'fullscreen');
         r.replaceChildren(W.frame);
       }

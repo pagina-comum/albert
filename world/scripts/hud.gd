@@ -63,9 +63,12 @@ func _draw() -> void:
 
 	# top-left: title, connection, followed run
 	_panel(Rect2(16, 14, 430, 104))
-	draw_string(font, Vector2(30, 38), "ALBERT  WORLD", HORIZONTAL_ALIGNMENT_LEFT, -1, 15, CYAN)
-	draw_circle(Vector2(176, 33), 4, GOLD if connected else RED)
-	draw_string(font, Vector2(186, 38), "LIVE" if connected else "OFFLINE", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, GOLD if connected else RED)
+	var title := WorldBrand.name.to_upper() + "  WORLD"
+	draw_string(font, Vector2(30, 38), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, CYAN)
+	# the dot follows the title, whatever the name's length
+	var tx := 30.0 + font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+	draw_circle(Vector2(tx + 14, 33), 4, GOLD if connected else RED)
+	draw_string(font, Vector2(tx + 24, 38), "LIVE" if connected else "OFFLINE", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, GOLD if connected else RED)
 	draw_string(font, Vector2(30, 62), run_id if run_id != "" else "no runs yet", HORIZONTAL_ALIGNMENT_LEFT, 300, 12, TEXT)
 	draw_string(font, Vector2(340, 62), status.to_upper(), HORIZONTAL_ALIGNMENT_RIGHT, 92, 12, _status_color(status))
 	var spent := float(progress.get("tokens_spent", 0))

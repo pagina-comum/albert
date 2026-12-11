@@ -714,3 +714,4 @@ button.home-todo:hover .home-todo-title { color: var(--cyan-hi); }
 .look-moods-panel .looks-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
 .mood-strip { padding-top: var(--s2); }
 @media (max-width: 900px) { .mood-strip { grid-template-columns: repeat(3, 1fr); } }
+.wordmark b { font-weight: inherit; }

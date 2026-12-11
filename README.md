@@ -134,6 +134,10 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 - **Gmail.** `ALBERT_GMAIL_ADDRESS` and an app password are all email needs. Albert sends from
   that address and reads only replies sent to `you+albert@gmail.com`, so it can share your
   inbox. See `docs/docker.md`, section 7.
+- **Your name for it.** `ALBERT_BRAND_NAME=Amalia` renames everything people read: the console,
+  the orchestrator ("A.M.A.L.I.A."), the world and email. Identifiers stay, so nothing breaks
+  and replies to older mail still land. The name check and the full rename plan are in
+  `docs/proposals/rename.md`.
 
 ![One agent in every mood](previews/world-moods-dark.gif)
 
