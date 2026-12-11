@@ -38,3 +38,7 @@ desktop.ini
 .vscode/
 .idea/
 *.swp
+
+# Godot editor cache and the web export the console serves (built, not source)
+world/.godot/
+console/world/
