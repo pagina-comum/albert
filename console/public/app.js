@@ -172,6 +172,12 @@ function normEvent(raw, runId) {
     task_id: esc(raw.task_id || ''),
     iteration: raw.iteration,
     summary: esc(raw.summary || ''),
+    // 2.0 span fields: a start without its end means that actor is working right now, exactly,
+    // instead of being inferred from a time window.
+    span_id: esc(raw.span_id || ''),
+    parent_id: esc(raw.parent_id || ''),
+    phase: esc(raw.phase || ''),
+    span_status: esc(raw.span_status || ''),
     ledger: false,
   };
 }
@@ -221,6 +227,12 @@ function badgeFor(ev) {
   if (t === 'checkpoint') return ['CKPT', 'b-gold'];
   if (t === 'notify') return ['NOTIFY', 'b-dim'];
   if (t === 'test.ping') return ['PING', 'b-dim'];
+  if (t === 'thought') return ['THINK', 'b-think'];
+  if (t === 'run.sleeping') return ['SLEEP', 'b-sleep'];
+  if (t === 'run.resumed') return ['RESUME', 'b-verify'];
+  if (t === 'run.queued') return ['QUEUED', 'b-dim'];
+  if (ev.phase === 'start') return [t.replace(/\.run$/, '').toUpperCase().slice(0, 8) + ' >', 'b-dispatch'];
+  if (ev.phase === 'end') return [t.replace(/\.run$/, '').toUpperCase().slice(0, 8) + ' <', ev.span_status === 'ok' ? 'b-verify' : 'b-error'];
   return [t.toUpperCase().slice(0, 10), 'b-dim'];
 }
 
@@ -230,7 +242,8 @@ function filterCat(ev) {
   // previous membership and never gain session rows.
   if (ev.isSession) return 'sessions';
   if (ev.ledger) return /pass|done|fail/.test(t) ? 'verify' : 'system';
-  if (t.endsWith('.dispatched') || t === 'task.picked' || t === 'plan.created') return 'dispatch';
+  if (t.endsWith('.dispatched') || t === 'task.picked' || t === 'plan.created' || ev.phase === 'start') return 'dispatch';
+  if (ev.phase === 'end') return ev.span_status === 'ok' ? 'verify' : 'gate';
   if (t === 'verify.result' || t === 'task.done' || t === 'task.failed') return 'verify';
   if (t === 'gate.result') return 'gate';
   if (t === 'qa.result' || t === 'skeptic.result') return 'qa';
@@ -547,6 +560,10 @@ function computeRunWorking(runId) {
   const runActive = (st === 'running' || st === 'checkpoint') && newest && (now - newest.ms < ALBERT_ACTIVE_MS);
   if (!runActive) return working;
 
+  // Spans first: an actor inside a started-but-not-ended span is working, however long the
+  // work takes. Only pre-2.0 dispatches fall back to the time-window guess below.
+  for (const name of openSpanActors(feed, now)) working.add(name);
+
   const laterActors = new Set();
   const decided = new Set();
   for (const ev of feed) { // newest first: laterActors = actors of strictly newer events
@@ -563,6 +580,22 @@ function computeRunWorking(runId) {
   }
   working.add(ALBERT_ID);
   return working;
+}
+
+// Open spans in a newest-first feed. A start is open until an end with its span id appears;
+// SPAN_MAX_MS still bounds it, so a span whose end line was lost cannot glow for days.
+const SPAN_MAX_MS = 6 * 60 * 60 * 1000;
+function openSpanActors(feed, now) {
+  const ended = new Set();
+  const open = new Set();
+  for (const ev of feed) {
+    if (!ev.span_id) continue;
+    if (ev.phase === 'end') ended.add(ev.span_id);
+    else if (ev.phase === 'start' && !ended.has(ev.span_id) && ev.actor && ev.ms != null && now - ev.ms < SPAN_MAX_MS) {
+      if (ev.type !== 'wake' && ev.type !== 'chunk.run') open.add(ev.actor);
+    }
+  }
+  return open;
 }
 
 // Session working set: the SAME dispatched-without-recent-return rule, read from the
@@ -912,6 +945,10 @@ function pillFor(status) {
   const s = String(status || '').toLowerCase();
   if (s === 'running') return ['RUNNING', 'p-run'];
   if (s === 'checkpoint') return ['CHECKPOINT', 'p-gold'];
+  if (s === 'sleeping') return ['SLEEPING', 'p-sleep'];
+  if (s === 'queued') return ['QUEUED', 'p-dim'];
+  if (s === 'awaiting_deploy_approval' || s === 'needs_you') return ['NEEDS YOU', 'p-gold'];
+  if (s === 'stuck' || s === 'budget_exhausted') return [s.replace('_', ' ').toUpperCase(), 'p-err'];
   if (s === 'done' || s === 'complete' || s === 'completed' || s === 'merged') return [s.toUpperCase(), 'p-ok'];
   if (s === 'failed' || s === 'error' || s === 'stopped' || s === 'aborted') return [s.toUpperCase(), 'p-err'];
   if (!s) return ['UNKNOWN', 'p-dim'];
@@ -3083,8 +3120,9 @@ function renderSessionDetail() {
         const [glyphText, glyphCls] = taskGlyphFor(t);
         row.appendChild(el('span', 't-glyph ' + glyphCls, glyphText));
         row.appendChild(el('span', 't-id num', t.id || ''));
-        const tt = el('span', 't-title', t.title || '');
-        tt.title = t.acceptance || t.title || '';
+        // The planner writes `description`; older stores and hand-written plans use `title`.
+        const tt = el('span', 't-title', t.title || t.description || '');
+        tt.title = t.acceptance || t.title || t.description || '';
         row.appendChild(tt);
         row.appendChild(el('span', 't-role', (t.role || '').toUpperCase()));
         if (t.attempts != null) row.appendChild(el('span', 't-attempts num', 'x' + t.attempts));
@@ -3376,7 +3414,9 @@ function wireModal() {
 
 /* ---------------- views / nav ---------------- */
 
-const VIEWS = ['fleet', 'comms', 'graph', 'sessions'];
+// board, trace and world are rendered by board.js, trace.js and world.js through
+// window.AlbertViews, so this file only routes to them.
+const VIEWS = ['fleet', 'comms', 'graph', 'sessions', 'board', 'trace', 'world'];
 const VIEW_KEY = 'hc.view';
 
 // Remember the last tab so a refresh does not always dump the user back on Graph.
@@ -3412,6 +3452,7 @@ function setView(v) {
       ensureSessionDetail(state.sessionSel).then(renderSessions).catch(() => {});
     }
   } else if (v === 'graph') updateGraph();
+  else if (window.AlbertViews && window.AlbertViews[v]) window.AlbertViews[v].show();
 }
 
 /* ---------------- chat dock (fly-up Albert Chat) ---------------- */
@@ -3536,6 +3577,14 @@ function applyStateUpdate(msg) {
 
 let streamRetryMs = 2000;
 
+// Extension bus: the 2.0 view scripts listen for albert:<name> DOM events instead of opening a
+// second EventSource, so the console keeps exactly one stream per tab.
+function emitExt(name, detail) {
+  try {
+    document.dispatchEvent(new CustomEvent('albert:' + name, { detail }));
+  } catch (e) { /* an extension error must never break the core console */ }
+}
+
 function openStream() {
   const es = new EventSource('/events');
   es.onopen = () => { state.connected = true; streamRetryMs = 2000; renderTopbar(); };
@@ -3569,11 +3618,22 @@ function openStream() {
     buildGraph();
     renderAll();
     hydrateShown();
+    emitExt('init', { dispatcher: snap.dispatcher || null });
   });
   es.addEventListener('harness', (e) => {
     const ev = safeParse(e.data);
-    if (ev) ingestLive(ev);
+    if (ev) {
+      ingestLive(ev);
+      emitExt('harness', ev);
+    }
   });
+  // 2.0 streams consumed by board.js, trace.js and world.js.
+  for (const name of ['board', 'workspace', 'dispatcher']) {
+    es.addEventListener(name, (e) => {
+      const msg = safeParse(e.data);
+      if (msg) emitExt(name, msg);
+    });
+  }
   es.addEventListener('state', (e) => {
     const msg = safeParse(e.data);
     if (msg) applyStateUpdate(msg);
@@ -3624,5 +3684,8 @@ async function boot() {
   fetchUsage();
   setInterval(fetchUsage, USAGE_POLL_MS);
 }
+
+// What the extension views may use. Read-only helpers and state; nothing here writes.
+window.Albert = { state, el, fetchJSON, makePill, fmtRel, setView, esc };
 
 boot();

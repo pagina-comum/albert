@@ -20,7 +20,7 @@
 //       ALBERT_TICK_SECONDS (60), ALBERT_MAX_PARALLEL (2), ALBERT_HEARTBEAT_MINUTES (30),
 //       ALBERT_MIN_WAKE_GAP_SECONDS (20), ALBERT_MAX_CRASHES (3),
 //       ALBERT_HOOK_HOST (127.0.0.1), ALBERT_HOOK_PORT (4402, 0 disables),
-//       ALBERT_GITHUB_POLL_SECONDS (300, 0 disables), plus ALBERT_STORE_ROOT,
+//       ALBERT_GITHUB_POLL_SECONDS (300, 0 disables), ALBERT_OTLP_ENDPOINT (unset), plus ALBERT_STORE_ROOT,
 //       ALBERT_WORKSPACE_ROOT, ALBERT_PROJECTS_DIR.
 
 import { spawn as nodeSpawn, execFile } from "node:child_process";
@@ -43,6 +43,7 @@ import {
   writeJsonAtomic,
   writeTextAtomic,
 } from "./_store.mjs";
+import { pushOtlp } from "./_trace.mjs";
 import * as W from "./_workspace.mjs";
 
 const TERMINAL = new Set(["done", "converged", "stuck", "budget_exhausted", "failed", "stopped"]);
@@ -70,6 +71,9 @@ export function configFromEnv(env = process.env) {
     hookPort: num("ALBERT_HOOK_PORT", 4402),
     githubPollSeconds: num("ALBERT_GITHUB_POLL_SECONDS", 300),
     maxStreamBytes: num("ALBERT_MAX_STREAM_BYTES", 20 * 1024 * 1024),
+    // When set (the compose otel profile sets it to Tempo), every finished run's trace is
+    // exported as OTLP/JSON, so Grafana shows Albert spans next to Claude Code's own.
+    otlpEndpoint: env.ALBERT_OTLP_ENDPOINT || null,
   };
 }
 
@@ -326,6 +330,9 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
         patch: { sleeping_until: sleepingUntil, active_run_id: terminal ? null : runId, last_run_status: progress.status },
       });
       if (terminal && card.schedule_id) scheduleOutcome(p, card.schedule_id, col === "done");
+      if (terminal && config.otlpEndpoint) {
+        pushOtlp(runId, config.otlpEndpoint).catch((e) => log(`trace export for ${runId}: ${e.message}`));
+      }
     }
   }
 

@@ -1,11 +1,20 @@
-// Albert Console backend. Read-only monitor over the /albert run store.
-// Zero dependencies by design: node: builtins only, bound to 127.0.0.1.
+// Albert Console backend. Read-only monitor over the /albert run store, plus the Kanban
+// workspace (customers, projects, boards) and run traces.
+// Zero dependencies by design: node: builtins only, bound to 127.0.0.1 unless --host says
+// otherwise (the Docker image binds 0.0.0.0 inside its container; compose publishes the port on
+// the host's loopback only).
+//
+// The run store is never written from here. The only write path is the Kanban board, and only
+// with --allow-board-writes: adding cards and moving them among the human columns (backlog,
+// ready, blocked, reopen done). Those requests must carry `X-Albert-Board: 1`, a custom header
+// a cross-site page cannot send without a CORS preflight this server never answers, so another
+// tab in your browser cannot drive the board.
 import http from 'node:http';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { buildUsage, snapshotUsage } from './lib/usage-adapter.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -20,7 +29,29 @@ const PORT = Number(argValue('--port', '4400')) || 4400;
 const STORE_ROOT = path.resolve(argValue('--store', path.join(os.homedir(), '.claude', 'agent-runs')));
 const AGENTS_DIR = path.resolve(argValue('--agents', path.join(os.homedir(), '.claude', 'agents')));
 const PROJECTS_ROOT = path.resolve(argValue('--projects', path.join(os.homedir(), '.claude', 'projects')));
+const HOST = argValue('--host', '127.0.0.1');
 const PUBLIC_DIR = path.join(__dirname, 'public');
+// The Godot world view: a static web export. Absent is fine; the WORLD tab says how to build it.
+const WORLD_DIR = path.resolve(argValue('--world', path.join(__dirname, 'world')));
+// Workspace (customers, projects, boards) and the runtime modules that own its rules. The
+// installer puts the runtime in the store folder; from a repo checkout it is ../harness/runtime.
+const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_WORKSPACE_ROOT || path.join(path.dirname(STORE_ROOT), 'albert-workspace')));
+const RUNTIME_DIR = path.resolve(argValue('--runtime', fs.existsSync(path.join(STORE_ROOT, '_workspace.mjs')) ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
+const BOARD_WRITES = args.includes('--allow-board-writes');
+// Docker Desktop does not deliver file events for every volume and host combination, so the
+// container also polls. 0 disables polling (the default on a normal host).
+const POLL_MS = Number(argValue('--poll', process.env.ALBERT_CONSOLE_POLL_MS || '0')) || 0;
+// The runtime modules read their roots from the environment; point them at this console's.
+process.env.ALBERT_STORE_ROOT = STORE_ROOT;
+process.env.ALBERT_WORKSPACE_ROOT = WORKSPACE_ROOT;
+let W = null; // _workspace.mjs
+let T = null; // _trace.mjs
+try {
+  W = await import(pathToFileURL(path.join(RUNTIME_DIR, '_workspace.mjs')).href);
+  T = await import(pathToFileURL(path.join(RUNTIME_DIR, '_trace.mjs')).href);
+} catch (e) {
+  console.error(`runtime modules unavailable in ${RUNTIME_DIR} (${e.message}); board and trace endpoints are off`);
+}
 
 // ---------- helpers ----------
 function stripBom(s) {
@@ -266,6 +297,124 @@ async function buildRunDetail(id) {
   return { id, goal, project, tasks, progress, progressNotes, ledger, iterations, events };
 }
 
+// ---------- workspace (Kanban) ----------
+function boardSummary(board) {
+  const counts = {};
+  for (const c of board.cards || []) counts[c.column] = (counts[c.column] || 0) + 1;
+  return counts;
+}
+
+// Schedules and triggers without secret hashes: the console never needs them.
+function publicSchedules(sched) {
+  return {
+    min_interval_minutes: sched.min_interval_minutes,
+    max_enabled: sched.max_enabled,
+    auto_pause_after_failures: sched.auto_pause_after_failures,
+    schedules: (sched.schedules || []).map((x) => ({
+      id: x.id, cron: x.cron, enabled: x.enabled, next_run_at: x.next_run_at || null,
+      last_fired_at: x.last_fired_at || null, consecutive_failures: x.consecutive_failures || 0,
+      paused_reason: x.paused_reason || null, title: x.card_template?.title || '',
+    })),
+    triggers: (sched.triggers || []).map((x) => ({
+      id: x.id, kind: x.kind, enabled: x.enabled, repository: x.repository || null,
+      events: x.events || [], title: x.card_template?.title || '', last_seen: x.last_seen || null,
+    })),
+  };
+}
+
+function buildWorkspace() {
+  if (!W) return { available: false, customers: [], projects: [] };
+  const ws = W.loadWorkspace();
+  return {
+    available: true,
+    board_writes: BOARD_WRITES,
+    columns: W.COLUMNS,
+    human_columns: [...W.HUMAN_COLUMNS],
+    customers: (ws.customers || []).map((c) => {
+      const full = W.getCustomer(c.id) || c;
+      return {
+        id: c.id, name: full.name || c.id, timezone: full.timezone || null,
+        allowed_hours: full.allowed_hours || null, week_token_budget: full.week_token_budget || null,
+      };
+    }),
+    projects: (ws.projects || []).map((p) => ({
+      id: p.id, customer: p.customer, name: p.name || p.id, path: p.path, base_branch: p.base_branch || null,
+      counts: boardSummary(W.readBoard(p.customer, p.id)),
+    })),
+  };
+}
+
+function buildBoard(cust, proj) {
+  if (!W || !W.getProject(cust, proj)) return null;
+  return {
+    customer: W.getCustomer(cust),
+    project: W.getProject(cust, proj),
+    roles: W.readRoles(cust, proj),
+    board: W.readBoard(cust, proj),
+    schedules: publicSchedules(W.readSchedules(cust, proj)),
+  };
+}
+
+async function buildDispatcher() {
+  const state = await readJson(path.join(STORE_ROOT, '_dispatcher.json'), null);
+  const limit = await readJson(path.join(STORE_ROOT, '_rate_limit.json'), null);
+  const updated = state && Date.parse(state.updated_at || '');
+  return {
+    present: !!state,
+    // The dispatcher writes its state every tick (60 s by default); three missed ticks is down.
+    alive: !!(updated && Date.now() - updated < 3 * 60 * 1000 + 30000),
+    updated_at: state?.updated_at || null,
+    children: state?.children || [],
+    rate_limit: limit && !limit.error ? limit : null,
+  };
+}
+
+async function readBody(req, max = 64 * 1024) {
+  let size = 0;
+  const chunks = [];
+  for await (const c of req) {
+    size += c.length;
+    if (size > max) throw Object.assign(new Error('body too large'), { status: 413 });
+    chunks.push(c);
+  }
+  const text = Buffer.concat(chunks).toString('utf8');
+  return text ? JSON.parse(text) : {};
+}
+
+async function handleBoardWrite(req, res, cust, proj, rest) {
+  if (!BOARD_WRITES) return sendJson(res, 403, { error: 'board writes are off; start the console with --allow-board-writes' });
+  if (req.headers['x-albert-board'] !== '1') return sendJson(res, 403, { error: 'missing X-Albert-Board header' });
+  if (!W || !W.getProject(cust, proj)) return sendJson(res, 404, { error: 'no such project' });
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (e) {
+    return sendJson(res, e.status || 400, { error: e.message });
+  }
+  try {
+    if (rest === 'cards') {
+      // People add cards to backlog or ready only; the initiator is always human here.
+      const fields = {};
+      for (const k of ['title', 'goal', 'success_criteria', 'role', 'model', 'priority', 'labels', 'merge_policy', 'stop_after', 'telemetry', 'column']) {
+        if (body[k] !== undefined) fields[k] = body[k];
+      }
+      if (fields.column && !['backlog', 'ready'].includes(fields.column)) fields.column = 'backlog';
+      const card = W.addCard(cust, proj, { ...fields, initiator: 'human' }, { by: 'console' });
+      broadcast('board', { customer: cust, project: proj });
+      return sendJson(res, 201, { card });
+    }
+    const move = rest.match(/^cards\/([A-Za-z0-9._@:-]+)\/move$/);
+    if (move) {
+      const card = W.moveCard(cust, proj, move[1], String(body.to || ''), { by: 'console', note: body.note ? String(body.note).slice(0, 2000) : undefined });
+      broadcast('board', { customer: cust, project: proj });
+      return sendJson(res, 200, { card });
+    }
+  } catch (e) {
+    return sendJson(res, 400, { error: e.message });
+  }
+  return sendJson(res, 404, { error: 'not found' });
+}
+
 // ---------- sessions ----------
 // Read-only mirror of Claude Code's own transcripts, via lib/session-tailer.mjs.
 // This half is strictly additive: if the tailer module is missing or throws on
@@ -393,11 +542,95 @@ async function processPendingChanges() {
     } else if (base === 'progress.json' && parts.length >= 2) {
       const progress = await readJson(path.join(STORE_ROOT, rel), {});
       broadcast('state', { run_id: parts[0], progress });
+    } else if (base === '_dispatcher.json' || base === '_rate_limit.json') {
+      broadcast('dispatcher', await buildDispatcher());
     } else if (rel === 'index.json' || base === 'index.json') {
       const index = await readJson(path.join(STORE_ROOT, 'index.json'), { active_run_id: null, runs: [] });
       broadcast('state', { run_id: null, progress: null, index });
     }
   }
+}
+
+const pendingBoards = new Set();
+let boardTimer = null;
+
+function startWorkspaceWatcher() {
+  if (!W) return;
+  try {
+    fs.mkdirSync(WORKSPACE_ROOT, { recursive: true });
+    fs.watch(WORKSPACE_ROOT, { recursive: true }, (_t, filename) => {
+      if (!filename) return;
+      // customers/<customer>/projects/<project>/board.json (or schedules.json, roles.json)
+      const parts = filename.toString().split(/[\\/]/);
+      if (parts.length === 5 && parts[0] === 'customers' && parts[2] === 'projects' && /^(board|schedules|roles)\.json$/.test(parts[4])) {
+        pendingBoards.add(`${parts[1]}/${parts[3]}`);
+      } else if (parts[parts.length - 1] === 'workspace.json') {
+        pendingBoards.add('*');
+      }
+      if (boardTimer) clearTimeout(boardTimer);
+      boardTimer = setTimeout(flushBoards, 200);
+    });
+  } catch (e) {
+    console.error(`watch failed for ${WORKSPACE_ROOT}: ${e.message}`);
+  }
+}
+
+function flushBoards() {
+  boardTimer = null;
+  for (const key of pendingBoards) {
+    if (key === '*') broadcast('workspace', buildWorkspace());
+    else {
+      const [customer, project] = key.split('/');
+      broadcast('board', { customer, project });
+    }
+  }
+  pendingBoards.clear();
+}
+
+// Polling fallback for file systems that do not report changes (some Docker Desktop volume
+// setups). It feeds the same pipeline the watcher does, so behaviour is identical.
+const polled = new Map();
+async function pollOnce() {
+  let entries = [];
+  try {
+    entries = await fsp.readdir(STORE_ROOT, { withFileTypes: true });
+  } catch {
+    return;
+  }
+  const check = async (rel) => {
+    try {
+      const st = await fsp.stat(path.join(STORE_ROOT, rel));
+      const sig = `${st.size}:${st.mtimeMs}`;
+      if (polled.get(rel) !== sig) {
+        const known = polled.has(rel);
+        polled.set(rel, sig);
+        if (known) pendingChanges.add(rel);
+      }
+    } catch { /* not there */ }
+  };
+  await check('index.json');
+  await check('_dispatcher.json');
+  await check('_rate_limit.json');
+  for (const e of entries) {
+    if (!e.isDirectory()) continue;
+    await check(path.join(e.name, 'events.jsonl'));
+    await check(path.join(e.name, 'progress.json'));
+  }
+  if (W) {
+    for (const p of W.loadWorkspace().projects || []) {
+      try {
+        const st = await fsp.stat(path.join(WORKSPACE_ROOT, 'customers', p.customer, 'projects', p.id, 'board.json'));
+        const key = `board:${p.customer}/${p.id}`;
+        const sig = `${st.size}:${st.mtimeMs}`;
+        if (polled.get(key) !== sig) {
+          if (polled.has(key)) pendingBoards.add(`${p.customer}/${p.id}`);
+          polled.set(key, sig);
+        }
+      } catch { /* no board yet */ }
+    }
+    if (pendingBoards.size) flushBoards();
+  }
+  if (pendingChanges.size) await processPendingChanges();
 }
 
 function startWatcher() {
@@ -441,12 +674,19 @@ async function handleSse(req, res) {
   } catch {
     usage = null;
   }
+  let dispatcher = null;
+  try {
+    dispatcher = await buildDispatcher();
+  } catch {
+    dispatcher = null;
+  }
   sseSend(res, 'init', {
     runs: runs.runs,
     roster: roster.agents,
     active_run_id: runs.active_run_id,
     sessions: listSessions(),
     usage,
+    dispatcher,
   });
 }
 
@@ -459,14 +699,21 @@ const MIME = {
   '.svg': 'image/svg+xml',
   '.png': 'image/png',
   '.ico': 'image/x-icon',
+  '.wasm': 'application/wasm',
+  '.pck': 'application/octet-stream',
 };
 
 async function serveStatic(res, pathname) {
-  const rel = pathname === '/' ? 'index.html' : pathname.slice(1);
+  let root = PUBLIC_DIR;
+  let rel = pathname === '/' ? 'index.html' : pathname.slice(1);
+  if (pathname === '/world' || pathname.startsWith('/world/')) {
+    root = WORLD_DIR;
+    rel = pathname.replace(/^\/world\/?/, '') || 'index.html';
+  }
   if (rel.split('/').some(isUnsafeSegment)) {
     return sendJson(res, 400, { error: 'invalid path' });
   }
-  const file = path.join(PUBLIC_DIR, ...rel.split('/'));
+  const file = path.join(root, ...rel.split('/'));
   let data;
   try {
     const st = await fsp.stat(file);
@@ -489,6 +736,44 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/roster') return sendJson(res, 200, await buildRoster());
     if (pathname === '/api/runs') return sendJson(res, 200, await buildRuns());
     if (pathname === '/api/sessions') return sendJson(res, 200, { sessions: listSessions() });
+    if (pathname === '/api/config') {
+      return sendJson(res, 200, {
+        world: fs.existsSync(path.join(WORLD_DIR, 'index.html')),
+        workspace: !!W,
+        trace: !!T,
+        board_writes: BOARD_WRITES,
+      });
+    }
+    if (pathname === '/api/workspace') return sendJson(res, 200, buildWorkspace());
+    if (pathname === '/api/dispatcher') return sendJson(res, 200, await buildDispatcher());
+
+    const boardMatch = pathname.match(/^\/api\/customers\/([^/]+)\/projects\/([^/]+)(?:\/(.+))?$/);
+    if (boardMatch) {
+      const [, rawC, rawP, rest = 'board'] = boardMatch;
+      if (isUnsafeSegment(rawC) || isUnsafeSegment(rawP)) return sendJson(res, 400, { error: 'invalid path' });
+      const cust = decodeURIComponent(rawC);
+      const proj = decodeURIComponent(rawP);
+      if (req.method === 'POST') return await handleBoardWrite(req, res, cust, proj, rest);
+      if (rest !== 'board') return sendJson(res, 404, { error: 'not found' });
+      const board = buildBoard(cust, proj);
+      if (!board) return sendJson(res, 404, { error: 'no such project' });
+      return sendJson(res, 200, board);
+    }
+
+    const traceMatch = pathname.match(/^\/api\/runs\/([^/]+)\/trace(\.otlp)?(?:\.json)?$/);
+    if (traceMatch) {
+      const rawId = traceMatch[1];
+      if (isUnsafeSegment(rawId)) return sendJson(res, 400, { error: 'invalid path' });
+      if (!T) return sendJson(res, 503, { error: 'trace module unavailable' });
+      const id = decodeURIComponent(rawId);
+      try {
+        await fsp.stat(path.join(STORE_ROOT, id));
+      } catch {
+        return sendJson(res, 404, { error: 'run not found' });
+      }
+      const trace = T.traceForRun(id);
+      return sendJson(res, 200, traceMatch[2] ? T.toOtlp(trace) : trace);
+    }
 
     // Plan label + local burn. Fully isolated: the adapter degrades internally, this
     // catch is the belt to its braces, and either way nothing here can touch the run
@@ -562,9 +847,14 @@ const server = http.createServer(async (req, res) => {
 
 await initEventsOffsets();
 startWatcher();
-server.listen(PORT, '127.0.0.1', () => {
+startWorkspaceWatcher();
+if (POLL_MS > 0) {
+  pollOnce().catch(() => {});
+  setInterval(() => pollOnce().catch(() => {}), POLL_MS).unref();
+}
+server.listen(PORT, HOST, () => {
   console.log(
-    `albert-console listening on http://127.0.0.1:${PORT} (store: ${STORE_ROOT}, projects: ${PROJECTS_ROOT})`
+    `albert-console listening on http://${HOST}:${PORT} (store: ${STORE_ROOT}, projects: ${PROJECTS_ROOT}, workspace: ${WORKSPACE_ROOT}${BOARD_WRITES ? ', board writes on' : ''})`
   );
   // Started only once the socket is up, so a slow transcript scan cannot delay
   // the server becoming reachable. Not awaited (this callback is sync), so the
