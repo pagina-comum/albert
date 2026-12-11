@@ -3,6 +3,8 @@ console/albert-console.local.json
 albert-console.local.json
 *.local.json
 **/.credentials.json
+# The key that signs email reply references (generated in the workspace when ALBERT_MAIL_SECRET is unset)
+.mail-key
 .env
 .env.*
 

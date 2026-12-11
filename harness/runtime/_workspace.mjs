@@ -40,7 +40,7 @@ export const TELEMETRY = ["summaries", "narrated", "verbose"];
 export const INITIATORS = ["human", "schedule", "event"];
 // Who may write a card besides people and the dispatcher: the chat concierge and the two
 // planning personas. Recorded in history so the board shows who planned what.
-export const AUTHORS = ["user", "console", "chat", "product-owner", "project-manager", "dispatcher"];
+export const AUTHORS = ["user", "console", "chat", "product-owner", "project-manager", "dispatcher", "email"];
 // Fields planning may change after a card exists. Policy (merge, deploy) is deliberately
 // not here: loosening it is a person's call at card creation, never a persona's afterthought.
 export const PLANNING_FIELDS = ["title", "goal", "success_criteria", "role", "model", "priority", "labels", "depends_on"];
@@ -671,6 +671,27 @@ export function moveCard(cust, proj, id, to, { by = "user", note, ask, patch } =
     return board;
   });
   return moved;
+}
+
+/**
+ * A note on a card in any column, without moving it: how an answer to a NEEDS YOU card (from
+ * the console's Home or an email reply) is kept on the card while the dispatcher delivers it
+ * to the run. Notes are capped so a chatty thread cannot grow board.json without bound.
+ */
+export function addCardNote(cust, proj, id, text, { by = "user" } = {}) {
+  const body = String(text || "").trim().slice(0, 4000);
+  if (!body) throw new Error("a note needs text");
+  let out;
+  updateBoard(cust, proj, (board) => {
+    const card = board.cards.find((c) => c.id === id);
+    if (!card) throw new Error(`no such card ${id}`);
+    const now = new Date().toISOString();
+    card.notes = [...(card.notes || []), { ts: now, by: authorOf(by), text: body }].slice(-50);
+    card.updated = now;
+    out = card;
+    return board;
+  });
+  return out;
 }
 
 // --- schedules and triggers -------------------------------------------------------------

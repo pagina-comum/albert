@@ -154,6 +154,20 @@ spans without Grafana. See [tracing.md](tracing.md).
 | Upgrade | `git pull && docker compose build && docker compose up -d` (volumes are kept) |
 | Start over | `docker compose down -v` (deletes every run, board and transcript) |
 
+## 7. Email
+
+Fill the `ALBERT_SMTP_*` lines in `.env` (and `ALBERT_IMAP_*` to answer by email), then
+`docker compose up -d runner`. Open HOME, EMAIL SETTINGS: turn email on, add recipients,
+press SEND TEST EMAIL. The runner sends within a tick; the feed shows EMAILED or EMAIL
+FAILED with the reason. From the command line:
+
+```bash
+docker compose exec runner node /opt/albert/harness/runtime/_notify.mjs send-test-now
+```
+
+Only the runner holds mail credentials. For Gmail use an app password, `smtp.gmail.com`
+port 587 and `imap.gmail.com`. See `docs/workspace.md` for the events and how replies work.
+
 ## Platform notes
 
 - **Windows.** Keep projects on the Windows drive if you edit them in Windows tools. The

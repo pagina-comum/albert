@@ -3458,7 +3458,7 @@ function wireModal() {
 
 // board, trace and world are rendered by board.js, trace.js and world.js through
 // window.AlbertViews, so this file only routes to them.
-const VIEWS = ['fleet', 'comms', 'graph', 'sessions', 'board', 'trace', 'world', 'looks', 'costs'];
+const VIEWS = ['home', 'fleet', 'comms', 'graph', 'sessions', 'board', 'trace', 'world', 'looks', 'costs'];
 // The run-level views live under one OPS button with a fly-out menu, to keep the rail short.
 const OPS_VIEWS = ['trace', 'comms', 'sessions', 'graph'];
 const VIEW_KEY = 'hc.view';
@@ -3470,7 +3470,8 @@ function restoreView() {
     const v = localStorage.getItem(VIEW_KEY);
     if (v && VIEWS.includes(v)) return v;
   } catch (e) { /* storage unavailable */ }
-  return 'graph';
+  // First visit: the overview, which links into every other view.
+  return 'home';
 }
 
 function setView(v) {
@@ -3749,7 +3750,7 @@ function openStream() {
     }
   });
   // 2.0 streams consumed by board.js, trace.js and world.js.
-  for (const name of ['board', 'workspace', 'dispatcher', 'looks']) {
+  for (const name of ['board', 'workspace', 'dispatcher', 'looks', 'home']) {
     es.addEventListener(name, (e) => {
       const msg = safeParse(e.data);
       if (msg) emitExt(name, msg);

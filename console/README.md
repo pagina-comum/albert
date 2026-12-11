@@ -88,8 +88,14 @@ header with 421 (DNS-rebinding guard).
 
 ## Views
 
-1. **Fleet** - A.L.B.E.R.T. (the orchestrator) plus every `loop-*` agent, with class, role, model and
-   heartbeat. An **AMBIENT** section lists agent types seen in ad-hoc Claude Code sessions
+0. **Home** - the first screen: tiles (needs you, working now, ready, done this week, spend
+   today, last 7 days), the NEEDS YOU list with an inline ANSWER, WORKING NOW (each run, its
+   crew, what it is doing and its latest thought), every customer and project, INSTRUCT
+   ALBERT, emailed instructions WAITING FOR APPROVAL, ATTENTION, UP NEXT, NOTIFICATIONS with
+   the email settings, and the recent instructions. See `docs/workspace.md`.
+1. **Fleet** - the roster: A.L.B.E.R.T. (the orchestrator) plus every `loop-*` agent, one card
+   each, grouped by class, with role, model tier, live status and heartbeat. Use it to see who
+   exists and who is busy right now. An **AMBIENT** section lists agent types seen in ad-hoc Claude Code sessions
    (general-purpose, Explore, code-reviewer, ...) which are deliberately kept out of the Graph.
 2. **Comms** - live feed of harness events and session events.
 3. **Graph** - the harness orchestration screen: A.L.B.E.R.T. at the reactor core, `loop-*` agents as
@@ -108,7 +114,7 @@ header with 421 (DNS-rebinding guard).
 9. **Looks** - every agent's look (body, eyes, accessory, style, color) and every customer's
    and project's floor, edited in place. See `docs/workspace.md`.
 
-The rail shows Fleet, Board, World, Costs and Looks. **OPS** opens a menu with Trace, Comms,
+The rail shows Home, Fleet, Board, World, Costs and Looks; Home opens first. **OPS** opens a menu with Trace, Comms,
 Sessions and Graph; the button shows which of them is open. Arrow keys, Home and End move in
 the menu, Escape closes it.
 
@@ -141,7 +147,7 @@ counts Bash calls by tool name, not what they ran).
 - `GET /api/roster`, `GET /api/runs`, `GET /api/runs/:id`, `GET /api/runs/:id/logs/:n/:file`
 - `GET /api/sessions`, `GET /api/sessions/:id`
 - `GET /events` - Server-Sent Events: `init` snapshot, then `harness`/`state` (run store),
-  `session`/`session-state` (Claude Code sessions), and `board`/`workspace`/`dispatcher`, with
+  `session`/`session-state` (Claude Code sessions), and `board`/`workspace`/`dispatcher`/`home`, with
   heartbeats.
 - `GET /api/config` - which optional parts are present (`world`, `workspace`, `trace`, `board_writes`).
 - `GET /api/workspace`, `GET /api/dispatcher`
@@ -159,4 +165,13 @@ counts Bash calls by tool name, not what they ran).
   "week_token_budget"?, "week_cost_budget"?}`) and
   `POST /api/customers/:c/projects/:p/integrations/(github|clickup)` and `.../integrations/sync`.
   Same guard as the board writes.
+- `GET /api/home` - the HOME overview (`harness/runtime/_home.mjs`)
+- `GET /api/instructions`, `POST /api/instructions` (`{"text", "customer"?, "project"?,
+  "action": "backlog"|"ready"|"answer"|"steer", "card"?}`),
+  `POST /api/instructions/:id/accept` (optional `customer`, `project`, `action`, `card`) and
+  `.../reject`
+- `GET /api/notifications/settings`, `POST /api/notifications/settings` (`enabled`, `to`,
+  `events`, `digest_hour`, `timezone`, `inbound`) and `POST /api/notifications/test`.
+  The console stores settings and queues a test; the runner sends. Same guard as the
+  board writes.
 - `GET /world/...` - the Godot web export

@@ -305,6 +305,82 @@ the numbers still show which customer and project use the most.
 
 ![The COSTS view: spend tiles, daily spend by customer, budgets and controls, tiers and the most expensive runs](../previews/costs-light.png)
 
+## Home, instructions and email
+
+The console's **HOME** tab is the overview: what needs you, who is working, every customer
+and project, spend, what starts next and what needs attention. `node _home.mjs` prints the
+same overview as JSON.
+
+### Instructions
+
+An instruction is something you tell Albert to do. It is recorded in `instructions.json`
+at the workspace root, whatever its source, so HOME shows them all in one list.
+
+| Action | What it does |
+|---|---|
+| `backlog` | Adds a card to BACKLOG: the first line is the title, the whole text the goal. |
+| `ready` | The same, straight into READY, so the dispatcher starts it at the next tick. |
+| `answer` | Answers a card that needs you. The answer is added to the card's notes and delivered to its run, which resumes. |
+| `steer` | Sends a note to a running card's run, read at its next wake. |
+
+```bash
+node _instruct.mjs add acme shop --text "Add a size guide to product pages" --action backlog
+node _instruct.mjs add acme shop --card C-7 --action answer --text "Use the blue variant"
+node _instruct.mjs list
+node _instruct.mjs accept I-20261211-ab12 --customer acme --project shop
+node _instruct.mjs reject I-20261211-ab12 --reason "not now"
+```
+
+The console never writes the run store. Answers and steers for a running card are queued
+on the instruction, and the runner's dispatcher delivers them through `_inbox.mjs` at its
+next tick (and resumes a run waiting at a checkpoint).
+
+### Email notifications
+
+The runner sends email; the console only stores the settings. Set the SMTP variables in
+`.env` (see `.env.example`), then on HOME open **EMAIL SETTINGS**: turn email on, name the
+recipients, choose the events and the digest hour, and press **SEND TEST EMAIL**. Or:
+
+```bash
+node _notify.mjs settings --email on --to you@example.com --digest-hour 8 --timezone Europe/Lisbon
+node _notify.mjs send-test-now      # in the runner: sends at once and prints the result
+```
+
+| Event | When |
+|---|---|
+| `needs_you` | A card moves to NEEDS YOU, or its question changes. Replyable. |
+| `card_done` | The dispatcher moves a card to DONE. |
+| `card_blocked` | The dispatcher moves a card to BLOCKED. Replyable. |
+| `sleeping` | A run sleeps on a usage limit (off by default). |
+| `budget` | A card waits because a customer or project budget is reached (once a week). |
+| `sync_error` | A GitHub or ClickUp sync fails. |
+| `instruction` | An emailed instruction is waiting for your approval. |
+| `digest` | Once a day at the digest hour: counts, what needs you, spend. |
+
+Every notification also lands in the HOME feed, emailed or not, so nothing depends on mail
+working. Notifications already true when email is first set up are recorded as a baseline
+and not sent. Failed sends are retried three times, then shown as EMAIL FAILED with the
+reason. Files: `notifications.json` (settings) and `notifications/outbox.json` (the feed).
+
+### Instructions by email
+
+With the IMAP variables set and **inbound** turned on, the runner reads unseen mail every
+`ALBERT_MAIL_POLL_SECONDS`:
+
+- **A reply to a NEEDS YOU or BLOCKED email** answers that card directly. Those emails carry
+  `[albert customer/project/card k=...]` in the subject; `k` is a signature made with
+  `ALBERT_MAIL_SECRET` (or the generated `.mail-key`), so a forged or edited reference is
+  rejected. Quoted text below your reply is dropped.
+- **A new email** becomes an instruction that waits on HOME under WAITING FOR APPROVAL,
+  where you pick the project and the action, then accept or reject it. Put
+  `[albert customer/project]` in the subject to preselect the project.
+
+Only senders in **allowed senders** (or, when that is empty, the notification recipients)
+are read. Mail from anyone else is recorded as rejected without its text. Mail that fails
+SPF, DKIM or DMARC according to your provider's Authentication-Results, automatic replies,
+and Albert's own mail are ignored. An emailed instruction never merges or deploys on its
+own: cards it creates start as human cards under the project's normal policy.
+
 ## Driving it from the console and the chat
 
 - **Console BOARD tab.** Customers and projects on the left, the dispatcher's status and any
@@ -313,6 +389,9 @@ the numbers still show which customer and project use the most.
 - **Chat.** In cards mode, "start a run on shop to add a health endpoint" becomes a READY
   card. The concierge also has `add_card`, `move_card`, `add_schedule`, `pause_schedule` and
   `resume_run`, and answers "what is waiting on me" from the `needs_you` cards.
+- **Console HOME tab.** The overview above, INSTRUCT ALBERT, answers to cards that need you,
+  emailed instructions to accept or reject, and the email settings (needs
+  `--allow-board-writes`).
 - **Console COSTS tab.** The report above as tiles, a daily chart, a table per customer and
   project with PAUSE, RESUME and budget fields (needs `--allow-board-writes`), the tier split
   and the most expensive runs.

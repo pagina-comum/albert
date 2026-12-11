@@ -39,7 +39,7 @@ const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_W
 // The installed copy in the store wins, but only when it is the current set: a store installed
 // by 2.0 has _workspace.mjs without _looks.mjs, and mixing its modules with this console's
 // expectations would fail at the first looks or floor request.
-const STORE_RUNTIME_OK = ['_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
+const STORE_RUNTIME_OK = ['_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
 const RUNTIME_DIR = path.resolve(argValue('--runtime', STORE_RUNTIME_OK ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
 const BOARD_WRITES = args.includes('--allow-board-writes');
 // Host header allowlist. Published from Docker the console listens on 0.0.0.0, and a hostile
@@ -63,11 +63,17 @@ let W = null; // _workspace.mjs
 let T = null; // _trace.mjs
 let L = null; // _looks.mjs
 let C = null; // _costs.mjs
+let H = null; // _home.mjs
+let N = null; // _notify.mjs
+let I = null; // _instruct.mjs
 try {
   W = await import(pathToFileURL(path.join(RUNTIME_DIR, '_workspace.mjs')).href);
   T = await import(pathToFileURL(path.join(RUNTIME_DIR, '_trace.mjs')).href);
   L = await import(pathToFileURL(path.join(RUNTIME_DIR, '_looks.mjs')).href);
   C = await import(pathToFileURL(path.join(RUNTIME_DIR, '_costs.mjs')).href);
+  H = await import(pathToFileURL(path.join(RUNTIME_DIR, '_home.mjs')).href);
+  N = await import(pathToFileURL(path.join(RUNTIME_DIR, '_notify.mjs')).href);
+  I = await import(pathToFileURL(path.join(RUNTIME_DIR, '_instruct.mjs')).href);
 } catch (e) {
   console.error(`runtime modules unavailable in ${RUNTIME_DIR} (${e.message}); board and trace endpoints are off`);
 }
@@ -586,6 +592,15 @@ async function buildDispatcher() {
     children: state?.children || [],
     paused: state?.paused && typeof state.paused.reason === 'string' ? { reason: state.paused.reason.slice(0, 200) } : null,
     rate_limit: limit && !limit.error ? limit : null,
+    // What the runner says about email: whether SMTP and IMAP are configured and the last
+    // error. Only these fields pass; the runner never writes credentials here anyway.
+    mail: state?.mail && typeof state.mail === 'object' ? {
+      smtp: !!state.mail.smtp, imap: !!state.mail.imap,
+      from: typeof state.mail.from === 'string' ? state.mail.from.slice(0, 200) : null,
+      last_error: typeof state.mail.last_error === 'string' ? state.mail.last_error.slice(0, 300) : null,
+      last_poll_at: state.mail.last_poll_at || null, last_sent_at: state.mail.last_sent_at || null,
+      poll_seconds: Number(state.mail.poll_seconds) || null,
+    } : null,
   };
 }
 
@@ -685,6 +700,47 @@ async function handleSpendWrite(req, res) {
     const out = W.setSpendControls(cust, proj, patch);
     broadcast('board', { customer: cust, project: proj });
     return sendJson(res, 200, { ok: true, controls: out });
+  } catch (e) {
+    return sendJson(res, 400, { error: e.message });
+  }
+}
+
+// ---------- home: instructions and notification settings ----------
+// Same guards as board writes. Instructions typed here are applied at once (you are at the
+// keyboard); answers and steers are noted on the card and the runner hands them to the run.
+// Email instructions wait as pending until accepted here. The console never sends mail: the
+// TEST button only queues a message the runner sends on its next tick.
+async function handleHomeWrite(req, res, kind, id = null) {
+  if (writeGuard(req, res)) return;
+  if (!I || !N) return sendJson(res, 503, { error: 'instruction modules unavailable' });
+  let body;
+  try {
+    body = await readBody(req);
+  } catch (e) {
+    return sendJson(res, e.status || 400, { error: e.message });
+  }
+  const target = {};
+  for (const k of ['customer', 'project', 'card']) {
+    if (body[k] === undefined || body[k] === null || body[k] === '') continue;
+    if (isUnsafeSegment(String(body[k]))) return sendJson(res, 400, { error: `${k} must be a plain id` });
+    target[k] = String(body[k]);
+  }
+  try {
+    let out;
+    if (kind === 'instruction') {
+      out = I.submitInstruction({ text: body.text, action: body.action, source: 'console', from: 'console', target }, { by: 'console' });
+    } else if (kind === 'accept') {
+      out = I.applyInstruction(id, { by: 'console', override: { ...target, action: body.action || undefined } });
+    } else if (kind === 'reject') {
+      out = I.rejectInstruction(id, { by: 'console', reason: body.reason ? String(body.reason).slice(0, 300) : '' });
+    } else if (kind === 'settings') {
+      out = N.setSettings({ email: body.email || {}, inbound: body.inbound || {} });
+    } else if (kind === 'test') {
+      out = N.queueTest('console');
+    }
+    broadcast('home', { kind });
+    if (target.customer && target.project) broadcast('board', { customer: target.customer, project: target.project });
+    return sendJson(res, 200, { ok: true, result: out });
   } catch (e) {
     return sendJson(res, 400, { error: e.message });
   }
@@ -844,6 +900,8 @@ function startWorkspaceWatcher() {
         pendingBoards.add('*');
       } else if (parts.length === 1 && parts[0] === 'looks.json') {
         pendingBoards.add('looks');
+      } else if ((parts.length === 1 && /^(instructions|notifications)\.json$/.test(parts[0])) || (parts[0] === 'notifications' && parts[1] === 'outbox.json')) {
+        pendingBoards.add('home');
       }
       if (boardTimer) clearTimeout(boardTimer);
       boardTimer = setTimeout(flushBoards, 200);
@@ -858,6 +916,7 @@ function flushBoards() {
   for (const key of pendingBoards) {
     if (key === '*') broadcast('workspace', buildWorkspace());
     else if (key === 'looks') broadcast('looks', {});
+    else if (key === 'home') broadcast('home', {});
     else {
       const [customer, project] = key.split('/');
       broadcast('board', { customer, project });
@@ -930,6 +989,9 @@ async function pollWorkspace() {
   }
   await seen('ws:workspace', 'workspace.json', '*');
   await seen('ws:looks', 'looks.json', 'looks');
+  await seen('ws:instructions', 'instructions.json', 'home');
+  await seen('ws:notify', 'notifications.json', 'home');
+  await seen('ws:outbox', path.join('notifications', 'outbox.json'), 'home');
   for (const c of ws.customers || []) await seen(`ws:cust:${c.id}`, path.join('customers', c.id, 'customer.json'), '*');
   for (const p of ws.projects || []) {
     for (const f of ['board.json', 'schedules.json', 'roles.json']) {
@@ -1100,6 +1162,33 @@ const server = http.createServer(async (req, res) => {
       return await handleBackgroundWrite(req, res, decodeURIComponent(custBg[1]), null);
     }
     if (pathname === '/api/dispatcher') return sendJson(res, 200, await buildDispatcher());
+    // Home: one overview of customers, projects, what needs you, who is working, spend,
+    // alerts, notifications and instructions.
+    if (pathname === '/api/home') {
+      if (!H) return sendJson(res, 503, { error: 'home module unavailable' });
+      try {
+        return sendJson(res, 200, { ...H.buildHome({ dispatcher: await buildDispatcher() }), writable: BOARD_WRITES });
+      } catch (e) {
+        return sendJson(res, 500, { error: e.message });
+      }
+    }
+    if (pathname === '/api/instructions') {
+      if (req.method !== 'POST') return sendJson(res, 200, { instructions: I ? I.listInstructions({ limit: 100 }) : [] });
+      return await handleHomeWrite(req, res, 'instruction');
+    }
+    const instrMatch = pathname.match(/^\/api\/instructions\/(I-[A-Za-z0-9]+)\/(accept|reject)$/);
+    if (instrMatch) {
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'POST' });
+      return await handleHomeWrite(req, res, instrMatch[2], instrMatch[1]);
+    }
+    if (pathname === '/api/notifications/settings') {
+      if (req.method !== 'POST') return sendJson(res, 200, N ? N.readSettings() : {});
+      return await handleHomeWrite(req, res, 'settings');
+    }
+    if (pathname === '/api/notifications/test') {
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'POST' });
+      return await handleHomeWrite(req, res, 'test');
+    }
     // Tokens and estimated cost per customer, project, tier and day, plus the budgets and
     // pause switches the dispatcher checks before starting a card.
     if (pathname === '/api/costs') {

@@ -694,10 +694,35 @@ function demoBackgroundPng(w, h) {
   }, { by: 'dispatcher' });
   historyRuns();
 
+  // Home: email on, instructions in both directions and a notification history. The feed is
+  // written the way _notify.mjs writes it, from the events the boards above produce, and every
+  // event is marked seen so a runner started on this store does not send them again.
+  process.env.ALBERT_STORE_ROOT = RUNS_ROOT;
+  const N = await import(new URL('../harness/runtime/_notify.mjs', import.meta.url).href);
+  const I = await import(new URL('../harness/runtime/_instruct.mjs', import.meta.url).href);
+  N.setSettings({ email: { enabled: true, to: ['you@example.com'], timezone: 'Europe/Lisbon', digest_hour: 8 }, inbound: { enabled: true } });
+  I.submitInstruction({ text: 'Add a size guide to every product page\nPull sizes from the catalogue API; one table per category.', action: 'backlog', target: { customer: 'acme', project: 'store' } }, { by: 'console' });
+  I.submitInstruction({
+    source: 'email', from: 'you@example.com', subject: '[albert globex/site] Cookie banner copy', message_id: '<demo-1@example.com>',
+    text: 'Cookie banner copy\n\nLegal sent new wording; replace the banner text and keep the two buttons.', action: 'backlog', target: { customer: 'globex', project: 'site' },
+  }, { apply: false });
+  const events = N.detect({ now: NOW });
+  const ago = { needs_you: 1500, card_done: 3 * 3600, sleeping: 3300, card_blocked: 5 * 3600, instruction: 600 };
+  const feed = events.map((ev, i) => ({
+    id: `N-demo${i}`, ts: agoIso(ago[ev.kind] || 7200), kind: ev.kind, key: ev.key, title: ev.title, text: ev.text, ref: ev.ref,
+    email: ['needs_you', 'card_done', 'instruction', 'card_blocked'].includes(ev.kind) ? 'sent' : 'off', attempts: 0, sent_at: agoIso((ago[ev.kind] || 7200) - 20),
+  }));
+  feed.push({ id: 'N-demo-digest', ts: agoIso(4 * 3600), kind: 'digest', key: 'digest:demo', title: `Albert daily summary for ${iso(NOW).slice(0, 10)}`, text: '(digest)', ref: null, email: 'sent', attempts: 0 });
+  feed.sort((a, b) => a.ts.localeCompare(b.ts));
+  mkdirSync(join(WORKSPACE_ROOT, 'notifications'), { recursive: true });
+  writeJson(join(WORKSPACE_ROOT, 'notifications', 'outbox.json'), { items: feed });
+  writeJson(join(WORKSPACE_ROOT, 'notifications', 'seen.json'), { keys: Object.fromEntries([...events.map((e) => e.key), `digest:${iso(NOW).slice(0, 10)}`].map((k) => [k, iso(NOW)])) });
+
   writeJson(join(RUNS_ROOT, '_dispatcher.json'), {
     updated_at: iso(NOW), children: [
       { run_id: 'run-7f3ac2', kind: 'wake', started_at: agoIso(120) },
     ], runs: {}, github: {},
+    mail: { smtp: true, imap: true, from: 'albert@example.com', poll_seconds: 120, last_poll_at: agoIso(60), last_sent_at: agoIso(600), last_error: null },
   });
 }
 

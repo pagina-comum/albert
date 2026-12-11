@@ -13,8 +13,10 @@
 //   6. Launch the best ready card per project under WIP, parallelism, allowed hours and the
 //      weekly token budget. The run id is written onto the card BEFORE launching (Paperclip's
 //      execution lock), so two dispatchers or two ticks can never start the same card twice.
-// It also serves loopback webhooks for event triggers, polls GitHub for github triggers, and
-// syncs GitHub issues and ClickUp tasks with the board (_integrations.mjs).
+// It also serves loopback webhooks for event triggers, polls GitHub for github triggers,
+// syncs GitHub issues and ClickUp tasks with the board (_integrations.mjs), delivers answers
+// and steers from Home or email into run inboxes, reads email instructions and sends
+// notifications (_notify.mjs).
 //
 // CLI:  node _dispatch.mjs run | once | status | resume <run-id>
 // Env:  ALBERT_CLAUDE_BIN (claude), ALBERT_CLAUDE_ARGS (JSON array of extra args),
@@ -46,6 +48,7 @@ import {
 } from "./_store.mjs";
 import { runCosts, spendBlock } from "./_costs.mjs";
 import { syncDue } from "./_integrations.mjs";
+import { mailTick } from "./_notify.mjs";
 import { pushOtlp } from "./_trace.mjs";
 import * as W from "./_workspace.mjs";
 
@@ -563,6 +566,8 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
         await pollGithub();
         // GitHub issues and ClickUp tasks <-> cards; failures are recorded, never fatal
         await syncDue({ now: now(), log }).catch((e) => log(`integration sync: ${e.message}`));
+        // Answers and steers into run inboxes, email instructions in, notifications out.
+        state.mail = await mailTick({ now: now(), state: state.mail || {}, log }).catch((e) => ({ ...(state.mail || {}), last_error: e.message }));
       }
       saveState();
     } finally {

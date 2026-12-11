@@ -794,5 +794,10 @@
       await loadBoard();
       render();
     },
+    // Home's project tiles open the board on that project.
+    select(customer, project) {
+      B.sel = `${customer}/${project}`;
+      saveSel(B.sel);
+    },
   };
 })();

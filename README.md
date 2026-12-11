@@ -106,6 +106,23 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 - **OPS menu.** Trace, Comms, Sessions and Graph live under one OPS button in the rail, so
   the main views are Fleet, Board, World, Costs and Looks.
 
+### New in 2.4
+
+- **HOME.** A new first screen: what needs you (answer it in place), which agents are working
+  and what they are doing and thinking, every customer and project with its columns and
+  budget, spend today and over the last 7 days, what starts next, recurring cards, and an
+  ATTENTION list (dispatcher down, usage limits, budgets, failed syncs, paused work).
+- **Instructions.** Tell Albert what to do from HOME: add a backlog card, start one now, or
+  steer a running card. Emails from allowed senders arrive as instructions too; they wait on
+  HOME for you to accept or reject them, unless they reply to one of Albert's emails, which
+  carry a signed reference and are applied directly.
+- **Email notifications.** The runner emails you when a card needs you, a card finishes or is
+  blocked, a run sleeps on a usage limit, a budget is reached, a sync fails, an instruction is
+  waiting, plus a daily digest. SMTP and IMAP credentials live in `.env`; who gets what is set
+  on HOME. Without SMTP the same notifications show in the console.
+
+![HOME: needs you, working now, customers and projects, instructions, attention and notifications](previews/home-dark.png)
+
 ---
 
 ## See it

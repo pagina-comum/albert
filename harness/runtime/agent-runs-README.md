@@ -21,7 +21,7 @@ committed into that project's own git repo; only the bookkeeping below is global
   - `stream/wake-NNNN.jsonl` - the raw stream of each headless wake the dispatcher ran (capped by `ALBERT_MAX_STREAM_BYTES`).
 - `_rate_limit.json` - store-wide usage limit: while present and not expired, the dispatcher launches nothing new.
 - `_dispatcher.json` - the dispatcher's state, rewritten every tick: live wake processes, crash counts, GitHub poll cursors, pause reason. The console reads it for the BOARD tab.
-- Runtime modules, installed next to the data: `_store.mjs` (shared paths, atomic writes, locks), `_emit.mjs`, `_inbox.mjs`, `_limits.mjs` (usage-limit detection and reset parsing), `_cron.mjs`, `_workspace.mjs` (customers, projects, boards), `_dispatch.mjs` (the dispatcher), `_trace.mjs` (spans and OTLP), `_hook.mjs` (the optional tracing hook).
+- Runtime modules, installed next to the data: `_store.mjs` (shared paths, atomic writes, locks), `_emit.mjs`, `_inbox.mjs`, `_limits.mjs` (usage-limit detection and reset parsing), `_cron.mjs`, `_workspace.mjs` (customers, projects, boards), `_dispatch.mjs` (the dispatcher), `_trace.mjs` (spans and OTLP), `_hook.mjs` (the optional tracing hook), `_looks.mjs` (agent looks and floors), `_integrations.mjs` (GitHub and ClickUp), `_costs.mjs` (tokens and money), `_home.mjs` (the HOME overview), `_instruct.mjs` (instructions), `_notify.mjs` (notifications and email intake) and `_mail.mjs` (SMTP, IMAP and MIME, no dependencies).
 
 Run statuses: `queued`, `running`, `sleeping` (waiting out a usage limit, never counted as stuck),
 `checkpoint`, `awaiting_deploy_approval`, `stuck`, `budget_exhausted`, `converged`, `done`,
