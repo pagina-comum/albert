@@ -319,23 +319,27 @@ becoming an execution detail. Keep the run store exactly as it is; add one direc
 `board.json` is the source of truth; the console renders it and the chat edits it.
 
 ```json
-{ "columns": ["backlog", "ready", "in_progress", "review", "done", "blocked"],
+{ "columns": ["backlog", "ready", "in_progress", "review", "needs_you", "done", "blocked"],
   "wip": { "in_progress": 3 },
   "cards": [
     { "id": "C-17", "title": "Add pagination to users API", "column": "ready",
       "role": "worker", "model": "sonnet", "priority": 2,
       "goal": "...the goal.md text when this card runs...",
+      "success_criteria": "...acceptance criteria, copied into goal.md...",
       "policy": { "merge_policy": "none", "allow_deploy": false, "stop_after": "first_pr" },
-      "run_ids": [], "recurrence": null, "labels": ["api"], "created": "2026-12-11T10:00:00Z" }
+      "initiator": "human", "recurring": false, "ends_when_met": true,
+      "recurrence": null, "triggers": [], "ask": null,
+      "run_ids": [], "labels": ["api"], "created": "2026-12-11T10:00:00Z" }
   ] }
 ```
 
 Rules that keep it honest:
 
 - A card moves to `in_progress` only when the dispatcher starts a run for it; `review` when
-  the run opens a PR or hits `checkpoint`; `done` when the run status is `done` and the PR is
-  merged or `merge_policy` is `none`; `blocked` mirrors `stuck`, `budget_exhausted`,
-  `awaiting-deploy-approval` and `sleeping`.
+  the run opens a PR; `needs_you` when the run hits `checkpoint`, `awaiting-deploy-approval`,
+  `stuck` or `sleeping`, with the run's one-line `ask` on the card; `done` when the run status
+  is `done` and the PR is merged or `merge_policy` is `none`; `blocked` mirrors
+  `budget_exhausted` and a dispatcher refusal (WIP limit, allowed hours, budget).
 - Humans and the chat may move cards between `backlog`, `ready` and `blocked`. Only the
   dispatcher moves cards into `in_progress`, `review` and `done`. Same spirit as "a steer never
   weakens a gate".
@@ -360,45 +364,80 @@ turn them into `thought` and span events for that run without anyone reading tra
 `/albert` for each goal. The one-active-run-per-store constraint becomes one-active-run-per-
 project, which the store already supports because runs are keyed by run id.
 
-### 6.5 What "open bot" turned out to be, and what to borrow
+### 6.5 open.bot (CopilotKit OpenBot): what it has, and what to borrow
 
-No repository named OpenBot ships the Customers -> Projects -> Roles -> Tasks board you
-described. The likely referents, and what each actually has:
+You pointed at `open.bot`, which is CopilotKit's OpenBot (MIT, Bun plus Hono API, React UI,
+PostgreSQL, LangGraph TypeScript engine by default, any AG-UI endpoint as a Bot). Its model,
+from its README, `docs/how-openbot-works.md`, `docs/coworkers.md`, `docs/routines.md` and the
+OpenAPI sources under `api/openapi/`:
 
-| Project | What it is | Hierarchy it ships | Kanban | Recurring |
-|---|---|---|---|---|
-| `nightly-labs/openbot` (16k stars, PolyForm NC like Albert) | Local-first Electron desktop of persistent AI teammates (Codex, Claude, Grok, OpenCode, Gemini, Cursor...) | Agents with workspaces, channels with one task owner, delegation, FIFO queues, SQLite event log | No. Requested in issues 10120 and 15234 (columns To do, In progress, Waiting or Review, Blocked, Done; cards with owner agent, project, due date, blocker, deliverable link, approvals) | Routines, webhook-triggered |
-| `CopilotKit/OpenBot` (15k stars) | Self-hosted "AI bot" platform: Bun, Hono, LangGraph, Postgres | Organizations -> Bots (name plus instructions act as the role) with Conversations, Routines, Memory, Skills, Approvals | No | Routines with a 15-minute floor, 20 enabled max, auto-off after ten failures |
-| `paperclipai/paperclip` (MIT) | "AI company" orchestrator: Node 24 server, React UI, embedded Postgres | **Companies -> Projects and Goals -> Issues**, agents as employees with a boss, title and job description, single assignee plus execution locks | Issues list; board view not confirmed | Routines by cron, webhook or API, each run creates a tracked issue |
-| Hermes Agent Kanban (`NousResearch/hermes-agent`) | Built-in board, one SQLite DB and workspace per board | Board -> tasks with states todo, in_progress, blocked, done, failed | Yes, with heartbeat reclaim | Dispatcher ticks every 60 s and spawns `hermes -p <assignee>` |
-| `warOnSaaS/agent-kanban` | MCP app, markdown items in a private repo | **Clients** as the top folder, `people.yml` roles owner and team, hand-off notes | Yes, rendered inside Claude or ChatGPT | No |
+| OpenBot concept | What it is | Albert equivalent |
+|---|---|---|
+| Organization | Tenant. Every REST path is `/api/v2/organizations/{org}/...`, `default` holds everything pre-tenancy, members have roles, non-members get 404 not 403 | **Customer** (`customers/<cust>/`) |
+| Bot | A durable profile with `name`, `title`, `role_description`, `instructions`, `visibility`, `isolated` computer, owner; declared in a tenant package `agents.yaml` as `built-in`, `remote-ag-ui` or `remote-mastra`, each with a `skills` list | A **role** in `roles.json`: the producer or critic agent, its model cap, its extra gates |
+| Standing role | Sent as the first system message of every run, `standing-role:<bot id>`; "a role grants nothing", tool grants are separate | Agent prompt plus the tool allowlist in the agent's frontmatter, which Albert already separates |
+| Team Bot | A Bot published to named people, groups or teams; uses each person's own app accounts | A role shared across a customer's projects |
+| Delegation | `BotDelegation {mode, model, effort, instructions, agentIds}`: the agents a Bot hands work to, in order, first is default | The haiku, sonnet, opus escalation ladder, per task |
+| Routine | `{botId, cron, timezone, instruction, conversation, enabled, goalId}`; 15-minute floor, 20 enabled per person, ten consecutive failures switch it off; every run is a `RoutineRun {status, stopReason, startedAt, finishedAt, error, source}` | A **recurring card** (section 7) |
+| Goal | `{title, instruction, successCriteria, progress, status, recurring, endsWhenMet, subscriptions}`; triggers from webhook, GitHub, Linear, Sentry, PagerDuty, email, Slack; a run reports progress and only `complete_goal` ends it | A **card with acceptance criteria** that may be re-run by events; maps directly onto `goal.md` acceptance criteria |
+| Check-in (Proactivity) | A Bot "only tells you": watches a source every 1, 4, 12 or 24 hours and raises `CheckInItem`s with feedback | A read-only QA sweep card that files bugs to `backlog` instead of fixing |
+| Tasks list | One ranked list per person: `TaskListEntry {kind, state, speed (now or today), rank, bots, waitingOn, looksDone, ask}` with counts `needsYou`, `beingHandled`, `done`, plus `keep-open` to say a task is not done | The Kanban columns, and the `Needs you` column in particular |
+| Approvals and Cedar policy | Fail-closed rules on `tool.name`, `command`, `file.*`, `run.*`, `initiator.*`; "a rule can refuse a scheduled routine what it would allow a person"; forbid before permit, missing policy permits nothing | `allow_deploy`, `merge_policy`, the steer-cannot-weaken-a-gate rule. Albert has the right instincts but encodes them in prose |
+| Activity and audit | Everything a Bot ran, read, saved, was refused; the gateway writes the audit row before acting | `events.jsonl`, which is after the fact and optional |
 
-If you meant the nightly-labs app, then the board is your design, not theirs, and the two
-feature requests are a useful spec to steal from: their proposed card fields are exactly the
-`board.json` card above plus `due`, `deliverable_link` and `approvals`. If you meant the
-structure itself, Paperclip is the closest shipped implementation and the one worth reading:
-companies map to customers, projects and goals to projects, issues to cards, and its
-"single assignee plus execution lock so competing runs cannot claim the same task" is the
-rule the dispatcher in 6.4 needs (one active run per card, enforced by writing the run id
-onto the card before launching).
+Two things OpenBot deliberately does not have: a Kanban board (its Tasks list is a ranked
+list with states and a morning brief, not columns), and git worktrees, verification or merge
+flow. It is an enterprise "AI coworker" surface over conversations, apps and a browser
+computer; Albert is a software-delivery harness. They are complementary, which is why the
+workspace layer in 6.1 borrows OpenBot's nouns rather than its code.
 
-Concretely borrow:
+Borrow these, concretely:
 
-- From Paperclip: the company -> project -> issue hierarchy, agent "job descriptions" per
-  project (our `roles.json`), the execution lock, and "every routine run creates a tracked
-  issue" (our `C-17@date` materialization).
-- From the nightly-labs feature requests: the column set with `Waiting`, `Blocked` and
-  `Needs you` as first-class states, which map onto Albert's `checkpoint`,
-  `awaiting-deploy-approval`, `sleeping` and `stuck`.
-- From Hermes: a 60-second dispatcher tick and heartbeat reclaim, so a card whose run died
-  without a terminal status returns to `ready` after a timeout instead of sitting in
-  `in_progress` forever.
-- From `agent-kanban`: the hand-off note ("what I did, what is next") written to the card
-  when a run ends without `done`. Albert already has this in `progress.json`; surface it on
-  the card.
+1. **Organization -> Customer, tenant package -> customer folder.** OpenBot seeds a tenant from
+   a directory of YAML (`TENANT_PACKAGE_DIR`, one file per Bot under `agents/`). Albert's
+   `customers/<cust>/` should seed the same way: `customer.json` plus one role file per agent,
+   so a new customer is a folder you copy, not a UI you click through. Keep JSON, not YAML:
+   Node has no built-in YAML parser and the zero-dependency rule stands.
+2. **Role plus grant, kept apart.** A Bot's role is prose, its powers are grants. Albert's
+   `roles.json` should hold `allowed_roles`, `model_cap`, `extra_gates` and `tool_denylist`
+   per project, and the planner should refuse a role not in the list the way OpenBot refuses an
+   unknown `agent.type`.
+3. **Routine semantics.** The 15-minute floor, the per-person enabled cap, and "ten failures
+   in a row switch it off" are exactly the guardrails recurring cards need. Add
+   `schedules.json.max_enabled`, `min_interval_minutes: 60` (Albert runs are heavier than a
+   chat turn), and `auto_pause_after_failures: 3`. Record every firing as a run with `status`
+   and `stop_reason`, which the run store already does.
+4. **Goals with `successCriteria`, `recurring` and `endsWhenMet`.** A card gains the same two
+   booleans. `endsWhenMet` is Albert's `done` stopping rule; `recurring` says a passing run
+   does not retire the card, it waits for the next firing or event. OpenBot refuses both at
+   once; so should the dispatcher.
+5. **Event triggers on cards.** OpenBot's goal triggers are the natural shape for "when a PR
+   opens, review it" or "when Sentry fires, open a fix card". The dispatcher can accept a
+   local webhook (`127.0.0.1` only, like everything else) and GitHub events via the existing
+   `gh` CLI polling rather than a public endpoint.
+6. **`initiator` in policy.** A run started by a schedule should face stricter gates than one
+   a human typed. Add `initiator: human | schedule | event` to `goal.md` and let the
+   controller force `merge_policy: none` and `allow_deploy: false` for `schedule` and `event`
+   unless the project's `roles.json` explicitly relaxes it.
+7. **`looksDone` and `keep-open`.** OpenBot lets a person say "not done yet" and tracks what a
+   Bot claims is done against what the person accepts. That is Albert's premature-victory
+   problem seen from the human side: the KANBAN view should let you push a `done` card back to
+   `ready` with a note, which becomes a new task with the note as its description.
+8. **Tasks list states as columns.** `needsYou`, `beingHandled`, `done` map onto the board;
+   `Needs you` should be a first-class column fed by `checkpoint`, `awaiting-deploy-approval`,
+   `stuck` and `sleeping`, with the `ask` text (what the run needs from you) on the card.
+9. **Audit before action.** OpenBot writes the audit row before the gateway acts. Albert's
+   `producer.dispatched` emit is supposed to happen "at start" but is delegated to the agent.
+   The span-start emit from the controller (section 4) is the same fix: the record exists
+   before the work does.
 
-Please confirm which project you meant. The data model in 6.1 and 6.2 does not depend on
-the answer; the table above is what changes.
+Other projects checked while identifying the referent, for completeness:
+`nightly-labs/openbot` (desktop AI teammates, PolyForm NC, Kanban only as feature requests
+10120 and 15234), `paperclipai/paperclip` (companies, projects, goals, issues, agent job
+descriptions, execution locks, routines), Hermes Agent's built-in Kanban (SQLite per board,
+60-second dispatcher, heartbeat reclaim), and `warOnSaaS/agent-kanban` (clients as top-level
+folders). Paperclip's execution lock and Hermes's heartbeat reclaim are still worth taking for
+the dispatcher in 6.4; the rest is covered by OpenBot's model above.
 
 ## 7. Recurring tasks
 
@@ -430,10 +469,13 @@ fires (`C-17` becomes `C-17@2026-12-12`). Typical recurring cards:
 - "Nightly: QA sweep of the staging URL, file bugs as cards in `backlog`." (`loop-qa` as a
   producer, which is a new allowed role for recurring cards only)
 
-Guardrails for recurring work: a per-customer `allowed_hours` window, a weekly token budget on
-the project (`roles.json.budget.week_tokens`) that the dispatcher checks before launching,
-and the rate-limit sleep from section 5 so an overnight run that hits the window waits
-instead of burning a stuck strike.
+Guardrails for recurring work, several taken from OpenBot's routines: a per-customer
+`allowed_hours` window; a weekly token budget on the project (`roles.json.budget.week_tokens`)
+that the dispatcher checks before launching; a minimum interval and a cap on enabled recurring
+cards per project; automatic pause after three consecutive failed firings, with a `Needs you`
+card explaining why; `initiator: schedule` forcing `merge_policy: none` and `allow_deploy:
+false` unless the project relaxes it; and the rate-limit sleep from section 5 so an overnight
+run that hits the window waits instead of burning a stuck strike.
 
 ## 8. Suggested order of work
 
