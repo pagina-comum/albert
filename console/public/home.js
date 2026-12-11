@@ -394,7 +394,7 @@
     const mail = d.dispatcher && d.dispatcher.mail;
     const inbound = d.notifications.settings.inbound;
     if (inbound.enabled && mail && mail.imap) {
-      p.append(el('p', 'board-hint', `You can also email ${mail.from || 'the Albert mailbox'}. Put [albert customer/project] in the subject to name the project; emails wait below until you accept them. Replies to a notification answer that card directly.`));
+      p.append(el('p', 'board-hint', `You can also email ${mail.inbox || mail.from || 'the Albert mailbox'}. Put [albert customer/project] in the subject to name the project; emails wait below until you accept them. Replies to a notification answer that card directly.`));
     }
     return p;
   }
@@ -553,7 +553,8 @@
     const line = el('div', 'home-mail');
     line.append(el('span', `pill ${s.email.enabled ? 'p-ok' : 'p-dim'}`, s.email.enabled ? `EMAIL ON: ${s.email.to.length ? s.email.to.join(', ') : 'runner default'}` : 'EMAIL OFF'));
     if (mail) {
-      line.append(el('span', `pill ${mail.smtp ? 'p-ok' : 'p-err'}`, mail.smtp ? 'SMTP OK' : 'NO SMTP'));
+      line.append(el('span', `pill ${mail.smtp ? 'p-ok' : 'p-err'}`, mail.smtp ? (mail.provider === 'gmail' ? 'GMAIL OK' : 'SMTP OK') : 'NO EMAIL ACCOUNT'));
+      if (mail.inbox) line.append(el('span', 'pill p-dim', `REPLIES TO ${mail.inbox}`));
       line.append(el('span', `pill ${mail.imap ? 'p-ok' : 'p-dim'}`, mail.imap ? (s.inbound.enabled ? 'READING MAIL' : 'IMAP SET, READING OFF') : 'NO IMAP'));
     } else {
       line.append(el('span', 'board-hint', 'The runner has not reported its mail setup yet.'));

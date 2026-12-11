@@ -68,16 +68,23 @@ services:
       ALBERT_DISPATCH_PAUSED: ${ALBERT_DISPATCH_PAUSED:-}
       # Email: the runner sends notifications (SMTP) and reads replies (IMAP). The console
       # never holds these; it only stores who to email and which events.
+      # Gmail: an address and an app password set up both sending and reading.
+      ALBERT_GMAIL_ADDRESS: ${ALBERT_GMAIL_ADDRESS:-}
+      ALBERT_GMAIL_APP_PASSWORD: ${ALBERT_GMAIL_APP_PASSWORD:-}
+      ALBERT_GMAIL_TAG: ${ALBERT_GMAIL_TAG:-albert}
+      ALBERT_MAIL_FROM_NAME: ${ALBERT_MAIL_FROM_NAME:-Albert}
+      ALBERT_MAIL_INBOX: ${ALBERT_MAIL_INBOX:-}
+      # Any other provider (these override the Gmail values when set).
       ALBERT_SMTP_HOST: ${ALBERT_SMTP_HOST:-}
-      ALBERT_SMTP_PORT: ${ALBERT_SMTP_PORT:-587}
-      ALBERT_SMTP_SECURE: ${ALBERT_SMTP_SECURE:-starttls}
+      ALBERT_SMTP_PORT: ${ALBERT_SMTP_PORT:-}
+      ALBERT_SMTP_SECURE: ${ALBERT_SMTP_SECURE:-}
       ALBERT_SMTP_USER: ${ALBERT_SMTP_USER:-}
       ALBERT_SMTP_PASS: ${ALBERT_SMTP_PASS:-}
       ALBERT_MAIL_FROM: ${ALBERT_MAIL_FROM:-}
       ALBERT_MAIL_TO: ${ALBERT_MAIL_TO:-}
       ALBERT_MAIL_SECRET: ${ALBERT_MAIL_SECRET:-}
       ALBERT_IMAP_HOST: ${ALBERT_IMAP_HOST:-}
-      ALBERT_IMAP_PORT: ${ALBERT_IMAP_PORT:-993}
+      ALBERT_IMAP_PORT: ${ALBERT_IMAP_PORT:-}
       ALBERT_IMAP_USER: ${ALBERT_IMAP_USER:-}
       ALBERT_IMAP_PASS: ${ALBERT_IMAP_PASS:-}
       ALBERT_IMAP_MAILBOX: ${ALBERT_IMAP_MAILBOX:-INBOX}

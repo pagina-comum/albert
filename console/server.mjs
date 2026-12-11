@@ -596,7 +596,9 @@ async function buildDispatcher() {
     // error. Only these fields pass; the runner never writes credentials here anyway.
     mail: state?.mail && typeof state.mail === 'object' ? {
       smtp: !!state.mail.smtp, imap: !!state.mail.imap,
+      provider: ['gmail', 'smtp'].includes(state.mail.provider) ? state.mail.provider : null,
       from: typeof state.mail.from === 'string' ? state.mail.from.slice(0, 200) : null,
+      inbox: typeof state.mail.inbox === 'string' ? state.mail.inbox.slice(0, 200) : null,
       last_error: typeof state.mail.last_error === 'string' ? state.mail.last_error.slice(0, 300) : null,
       last_poll_at: state.mail.last_poll_at || null, last_sent_at: state.mail.last_sent_at || null,
       poll_seconds: Number(state.mail.poll_seconds) || null,

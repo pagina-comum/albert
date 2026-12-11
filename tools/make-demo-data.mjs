@@ -722,7 +722,7 @@ function demoBackgroundPng(w, h) {
     updated_at: iso(NOW), children: [
       { run_id: 'run-7f3ac2', kind: 'wake', started_at: agoIso(120) },
     ], runs: {}, github: {},
-    mail: { smtp: true, imap: true, from: 'albert@example.com', poll_seconds: 120, last_poll_at: agoIso(60), last_sent_at: agoIso(600), last_error: null },
+    mail: { provider: 'gmail', smtp: true, imap: true, from: 'you@example.com', inbox: 'you+albert@example.com', poll_seconds: 120, last_poll_at: agoIso(60), last_sent_at: agoIso(600), last_error: null },
   });
 }
 

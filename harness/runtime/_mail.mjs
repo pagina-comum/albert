@@ -5,7 +5,7 @@
 //
 // SMTP: plain, STARTTLS (587, the default) or implicit TLS (465); AUTH PLAIN or LOGIN. Bodies
 // go out base64 encoded, so no line needs dot-stuffing and any UTF-8 text survives.
-// IMAP: LOGIN, SELECT, UID SEARCH UNSEEN, UID FETCH BODY.PEEK[], UID STORE +FLAGS (\Seen).
+// IMAP: LOGIN, SELECT, UID SEARCH from a saved position (optionally To/Cc one address), UID FETCH BODY.PEEK[], UID STORE +FLAGS (\Seen).
 // Messages are marked seen only after they were read in full, so a dropped connection means
 // the message is fetched again next poll (at-least-once; instruction intake is idempotent on
 // the Message-ID).
@@ -115,11 +115,12 @@ export function encodeHeader(text) {
 }
 
 /** The full RFC 5322 message, CRLF line endings, body base64. */
-export function buildMessage({ from, to, subject, text, headers = {}, messageId, date = new Date() }) {
+export function buildMessage({ from, to, replyTo, subject, text, headers = {}, messageId, date = new Date() }) {
   const id = messageId || `<${Date.now().toString(36)}.${randomBytes(6).toString("hex")}@albert.local>`;
   const lines = [
     `From: ${oneLine(from)}`,
     `To: ${to.map(oneLine).join(", ")}`,
+    ...(replyTo && isAddress(replyTo) ? [`Reply-To: ${oneLine(replyTo)}`] : []),
     `Subject: ${encodeHeader(subject)}`,
     `Date: ${date.toUTCString()}`,
     `Message-ID: ${id}`,
@@ -205,10 +206,16 @@ export async function sendMail(cfg, msg) {
 const quote = (s) => `"${String(s).replace(/[\\"]/g, "\\$&").replace(/[\r\n]/g, "")}"`;
 
 /**
- * Fetch up to `max` unseen messages and mark them seen. cfg: { host, port, secure: "tls"|"none",
- * user, pass, mailbox, timeoutMs, rejectUnauthorized }. Resolves [{ uid, raw: Buffer }].
+ * Fetch messages that arrived since `cursor` ({ uidvalidity, last_uid }) and mark them seen.
+ * A position, not the Seen flag, decides what is new: in a shared inbox (Gmail with a
+ * +albert address) the owner may read a message first, and mail you send to yourself can
+ * arrive already read. Without a cursor, or after the mailbox was rebuilt (UIDVALIDITY
+ * changed), nothing is returned and the cursor starts at the newest message, so old mail is
+ * never replayed. `to` limits the search to mail addressed (To or Cc) to that address.
+ * cfg: { host, port, secure: "tls"|"none", user, pass, mailbox, timeoutMs, rejectUnauthorized }.
+ * Resolves { messages: [{ uid, raw: Buffer }], cursor, baseline }.
  */
-export async function fetchUnseen(cfg, { max = 20 } = {}) {
+export async function fetchNew(cfg, { max = 20, cursor = null, to = null } = {}) {
   if (!cfg?.host || !cfg.user) throw new Error("IMAP host and user are not set");
   const secure = cfg.secure || "tls";
   const timeoutMs = cfg.timeoutMs || 20000;
@@ -237,27 +244,50 @@ export async function fetchUnseen(cfg, { max = 20 } = {}) {
       untagged.push({ line: l });
     }
   };
+  const uidsOf = (rows) => {
+    const out = [];
+    for (const u of rows) {
+      const m = u.line.match(/^\* SEARCH\b(.*)$/i);
+      if (m) out.push(...m[1].trim().split(/\s+/).filter((x) => /^\d+$/.test(x)).map(Number));
+    }
+    return out;
+  };
   try {
     const greet = await r.line();
     if (!/^\* (OK|PREAUTH)/i.test(greet)) throw new Error(`IMAP greeting: ${greet.slice(0, 100)}`);
     await cmd(`LOGIN ${quote(cfg.user)} ${quote(cfg.pass || "")}`);
-    await cmd(`SELECT ${quote(cfg.mailbox || "INBOX")}`);
-    const search = await cmd("UID SEARCH UNSEEN");
-    const uids = [];
-    for (const u of search) {
-      const m = u.line.match(/^\* SEARCH\b(.*)$/i);
-      if (m) uids.push(...m[1].trim().split(/\s+/).filter((x) => /^\d+$/.test(x)).map(Number));
+    const sel = await cmd(`SELECT ${quote(cfg.mailbox || "INBOX")}`);
+    let validity = null;
+    let next = null;
+    for (const u of sel) {
+      const v = u.line.match(/UIDVALIDITY (\d+)/i);
+      if (v) validity = v[1];
+      const x = u.line.match(/UIDNEXT (\d+)/i);
+      if (x) next = Number(x[1]);
     }
-    const out = [];
-    for (const uid of uids.sort((a, b) => a - b).slice(0, max)) {
+    let newest = next ? next - 1 : null;
+    if (!cursor || String(cursor.uidvalidity) !== String(validity)) {
+      if (newest === null) newest = Math.max(0, ...uidsOf(await cmd("UID SEARCH ALL")));
+      await cmd("LOGOUT").catch(() => {});
+      return { messages: [], cursor: { uidvalidity: validity, last_uid: newest }, baseline: true };
+    }
+    const last = Number(cursor.last_uid) || 0;
+    const only = to ? ` OR TO ${quote(to)} CC ${quote(to)}` : "";
+    // "n:*" always matches the newest message, even below n, so filter again here.
+    const found = uidsOf(await cmd(`UID SEARCH UID ${last + 1}:*${only}`)).filter((u) => u > last).sort((a, b) => a - b);
+    const take = found.slice(0, max);
+    const messages = [];
+    for (const uid of take) {
       const got = await cmd(`UID FETCH ${uid} (BODY.PEEK[])`);
       const lit = got.find((g) => g.literal);
-      if (!lit) continue;
-      out.push({ uid, raw: lit.literal });
+      if (lit) messages.push({ uid, raw: lit.literal });
       await cmd(`UID STORE ${uid} +FLAGS (\\Seen)`);
     }
+    // Cut short: resume after the last one taken. Otherwise skip to the newest message, past
+    // the ones the search filtered out, so they are not searched again.
+    const upTo = take.length < found.length ? take[take.length - 1] : Math.max(last, newest ?? 0, ...take);
     await cmd("LOGOUT").catch(() => {});
-    return out;
+    return { messages, cursor: { uidvalidity: validity, last_uid: upTo }, baseline: false };
   } finally {
     socket.end();
   }
@@ -343,6 +373,12 @@ function findText(headers, body, depth = 0) {
 }
 
 /** { from, subject, message_id, in_reply_to, auth_results, text } of a raw message. */
+function addresses(list) {
+  const out = new Set();
+  for (const m of String(list).matchAll(/[^\s<>,;"]+@[^\s<>,;"]+/g)) out.add(m[0].toLowerCase());
+  return [...out];
+}
+
 export function parseMessage(raw) {
   const { headers, body } = splitHead(raw);
   const fromHeader = decodeHeader(headers.from || "");
@@ -356,6 +392,10 @@ export function parseMessage(raw) {
     in_reply_to: (headers["in-reply-to"] || "").trim().slice(0, 300),
     auth_results: String(headers["authentication-results"] || "").toLowerCase(),
     auto: /auto-(generated|replied)/i.test(headers["auto-submitted"] || "") || /bulk|list|junk/i.test(headers.precedence || ""),
+    // Albert's own notifications carry X-Albert-Kind; with Gmail they can come back to the
+    // same inbox, and the sender address alone cannot tell them from the owner's replies.
+    own: !!headers["x-albert-kind"],
+    recipients: addresses(`${decodeHeader(headers.to || "")},${decodeHeader(headers.cc || "")}`),
     text: found ? found.text.replace(/\r\n/g, "\n") : "",
   };
 }

@@ -337,9 +337,12 @@ next tick (and resumes a run waiting at a checkpoint).
 
 ### Email notifications
 
-The runner sends email; the console only stores the settings. Set the SMTP variables in
-`.env` (see `.env.example`), then on HOME open **EMAIL SETTINGS**: turn email on, name the
-recipients, choose the events and the digest hour, and press **SEND TEST EMAIL**. Or:
+The runner sends email; the console only stores the settings. With Gmail, set
+`ALBERT_GMAIL_ADDRESS` and `ALBERT_GMAIL_APP_PASSWORD` in `.env` (step by step in
+`docs/docker.md`, section 7); any other provider takes the `ALBERT_SMTP_*` and
+`ALBERT_IMAP_*` variables. Then on HOME open **EMAIL SETTINGS**: turn email on, name the
+recipients (the Gmail address itself by default), choose the events and the digest hour, and
+press **SEND TEST EMAIL**. Or:
 
 ```bash
 node _notify.mjs settings --email on --to you@example.com --digest-hour 8 --timezone Europe/Lisbon
@@ -364,21 +367,27 @@ reason. Files: `notifications.json` (settings) and `notifications/outbox.json` (
 
 ### Instructions by email
 
-With the IMAP variables set and **inbound** turned on, the runner reads unseen mail every
-`ALBERT_MAIL_POLL_SECONDS`:
+With Gmail (or the IMAP variables) set and **inbound** turned on, the runner reads new mail
+every `ALBERT_MAIL_POLL_SECONDS`. It keeps its place in the mailbox
+(`notifications/inbox.json`), so it reads each message once and never mail from before
+inbound was turned on. Albert's emails carry `Reply-To: you+albert@gmail.com` (or
+`ALBERT_MAIL_INBOX`), and only mail sent to that address is read, so Albert can share your
+own inbox:
 
 - **A reply to a NEEDS YOU or BLOCKED email** answers that card directly. Those emails carry
   `[albert customer/project/card k=...]` in the subject; `k` is a signature made with
   `ALBERT_MAIL_SECRET` (or the generated `.mail-key`), so a forged or edited reference is
   rejected. Quoted text below your reply is dropped.
-- **A new email** becomes an instruction that waits on HOME under WAITING FOR APPROVAL,
+- **A new email to the +albert address** becomes an instruction that waits on HOME under
+  WAITING FOR APPROVAL,
   where you pick the project and the action, then accept or reject it. Put
   `[albert customer/project]` in the subject to preselect the project.
 
 Only senders in **allowed senders** (or, when that is empty, the notification recipients)
 are read. Mail from anyone else is recorded as rejected without its text. Mail that fails
 SPF, DKIM or DMARC according to your provider's Authentication-Results, automatic replies,
-and Albert's own mail are ignored. An emailed instruction never merges or deploys on its
+and Albert's own mail (recognised by its `X-Albert-Kind` header, since with Gmail it comes
+from your own address) are ignored. An emailed instruction never merges or deploys on its
 own: cards it creates start as human cards under the project's normal policy.
 
 ## Driving it from the console and the chat

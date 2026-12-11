@@ -85,8 +85,8 @@ test("SMTP client authenticates, sends one base64 message and keeps headers on o
   assert.equal(parsed.text, "Hello\n.\nend", "the body survives the dot line");
 });
 
-test("IMAP client fetches unseen messages and marks them seen", async () => {
-  const raw = "From: You <you@example.com>\r\nSubject: hi\r\n\r\nbody\r\n";
+test("IMAP client reads from a saved position, only mail to the inbox address, and marks it seen", async () => {
+  const raw = "From: You <you@example.com>\r\nTo: you+albert@example.com\r\nSubject: hi\r\n\r\nbody\r\n";
   const commands = [];
   const server = net.createServer((sock) => {
     sock.write("* OK mock IMAP ready\r\n");
@@ -100,7 +100,9 @@ test("IMAP client fetches unseen messages and marks them seen", async () => {
         const [tag, ...rest] = line.split(" ");
         const cmd = rest.join(" ");
         commands.push(cmd);
-        if (cmd.startsWith("UID SEARCH")) sock.write("* SEARCH 7\r\n");
+        if (cmd.startsWith("SELECT")) sock.write("* 9 EXISTS\r\n* OK [UIDVALIDITY 42] ok\r\n* OK [UIDNEXT 10] ok\r\n");
+        // "5:*" style ranges always include the newest message, so 4 comes back too.
+        if (cmd.startsWith("UID SEARCH")) sock.write("* SEARCH 4 7\r\n");
         if (cmd.startsWith("UID FETCH 7")) sock.write(`* 1 FETCH (UID 7 BODY[] {${Buffer.byteLength(raw)}}\r\n${raw})\r\n`);
         sock.write(`${tag} OK done\r\n`);
         if (cmd === "LOGOUT") sock.end();
@@ -108,18 +110,72 @@ test("IMAP client fetches unseen messages and marks them seen", async () => {
     });
   });
   const port = await listen(server);
-  let got;
+  const cfg = { host: "127.0.0.1", port, secure: "none", user: "me", pass: 'p"w' };
+  let first, got;
   try {
-    got = await M.fetchUnseen({ host: "127.0.0.1", port, secure: "none", user: "me", pass: 'p"w' });
+    first = await M.fetchNew(cfg, {});
+    got = await M.fetchNew(cfg, { cursor: { uidvalidity: "42", last_uid: 4 }, to: "you+albert@example.com" });
   } finally {
     server.close();
   }
-  assert.equal(got.length, 1);
-  assert.equal(got[0].uid, 7);
-  assert.equal(got[0].raw.toString(), raw);
+  assert.equal(first.baseline, true, "the first poll only records the position");
+  assert.deepEqual(first.messages, []);
+  assert.deepEqual(first.cursor, { uidvalidity: "42", last_uid: 9 });
+  assert.equal(got.messages.length, 1, "messages at or below the cursor are not read again");
+  assert.equal(got.messages[0].uid, 7);
+  assert.equal(got.messages[0].raw.toString(), raw);
+  assert.deepEqual(got.cursor, { uidvalidity: "42", last_uid: 9 }, "the cursor skips to the newest message");
   assert.ok(commands[0].startsWith('LOGIN "me" "p\\"w"'), "the password is quoted");
+  assert.ok(commands.includes('UID SEARCH UID 5:* OR TO "you+albert@example.com" CC "you+albert@example.com"'));
   assert.ok(commands.includes("UID STORE 7 +FLAGS (\\Seen)"));
+  assert.ok(!commands.includes("UID STORE 4 +FLAGS (\\Seen)"));
 });
+
+test("Gmail: one address and an app password set up SMTP, IMAP and a +albert inbox", () => {
+  const c = N.mailConfigFromEnv({ ALBERT_GMAIL_ADDRESS: "Me@Gmail.com", ALBERT_GMAIL_APP_PASSWORD: "abcd efgh ijkl mnop" });
+  assert.equal(c.provider, "gmail");
+  assert.deepEqual([c.smtp.host, c.smtp.port, c.smtp.secure, c.smtp.user, c.smtp.pass], ["smtp.gmail.com", 587, "starttls", "me@gmail.com", "abcdefghijklmnop"]);
+  assert.deepEqual([c.imap.host, c.imap.user, c.imap.pass, c.imap.mailbox], ["imap.gmail.com", "me@gmail.com", "abcdefghijklmnop", "INBOX"]);
+  assert.equal(c.from, "me@gmail.com");
+  assert.equal(c.inbox, "me+albert@gmail.com");
+  assert.deepEqual(c.defaultTo, ["me@gmail.com"], "notifications go to the same Gmail unless ALBERT_MAIL_TO says otherwise");
+  assert.equal(N.mailConfigFromEnv({ ALBERT_GMAIL_ADDRESS: "me@gmail.com", ALBERT_GMAIL_TAG: "ops" }).inbox, "me+ops@gmail.com");
+  assert.equal(N.mailConfigFromEnv({ ALBERT_GMAIL_ADDRESS: "me@gmail.com", ALBERT_GMAIL_TAG: "none" }).inbox, null);
+  const o = N.mailConfigFromEnv({ ALBERT_GMAIL_ADDRESS: "me@gmail.com", ALBERT_SMTP_HOST: "relay.local", ALBERT_SMTP_PORT: "25" });
+  assert.equal(o.provider, "smtp", "explicit SMTP settings win over the preset");
+  assert.equal(o.smtp.host, "relay.local");
+  assert.equal(N.mailStatus(c).inbox, "me+albert@gmail.com");
+  assert.ok(!JSON.stringify(N.mailStatus(c)).includes("abcd"), "the status never carries the password");
+  const { raw } = M.buildMessage({ from: "Albert <me@gmail.com>", to: ["me@gmail.com"], replyTo: "me+albert@gmail.com", subject: "x", text: "y", headers: { "X-Albert-Kind": "needs_you" } });
+  const back = M.parseMessage(raw);
+  assert.match(raw, /^Reply-To: me\+albert@gmail\.com$/m);
+  assert.equal(back.own, true, "Albert's own email is recognised by its header");
+  assert.deepEqual(back.recipients, ["me@gmail.com"]);
+});
+
+test("Gmail intake: the owner's replies to +albert count; own mail and the rest of the inbox do not", () => withWs(async () => {
+  const G = { ...CONFIG, provider: "gmail", from: "me@gmail.com", inbox: "me+albert@gmail.com", defaultTo: ["me@gmail.com"] };
+  N.setSettings({ email: { enabled: true, to: ["me@gmail.com"] }, inbound: { enabled: true } });
+  needsYou("C-5", "Ship or hold?", "run-x");
+  const key = N.mailKey(G);
+  const reply = { from: "me@gmail.com", recipients: ["me+albert@gmail.com"], subject: `Re: [Albert] Needs you ${N.subjectRef("acme", "shop", "C-5", key)}`, message_id: "<g1@mail.gmail.com>", auth_results: "", text: "Hold until Monday.", auto: false, own: false };
+  const a = N.ingest(reply, { config: G, key });
+  assert.equal(a.status, "applied", "a reply from the same Gmail address is accepted");
+  assert.equal(N.ingest({ ...reply, message_id: "<g2@x>", own: true }, { config: G, key }), null, "Albert's own notification is skipped");
+  assert.equal(N.ingest({ ...reply, message_id: "<g3@x>", recipients: ["me@gmail.com"] }, { config: G, key }), null, "mail not sent to +albert is left alone");
+  // The poll keeps its position between ticks and asks only for mail to the inbox address.
+  const asked = [];
+  const fetch = async (_cfg, opts) => {
+    asked.push(opts);
+    return { messages: [], cursor: { uidvalidity: "1", last_uid: asked.length * 10 }, baseline: asked.length === 1 };
+  };
+  const GI = { ...G, imap: { host: "imap.gmail.com", user: "me@gmail.com", mailbox: "INBOX" } };
+  await N.pollInbox({ config: GI, fetch });
+  await N.pollInbox({ config: GI, fetch });
+  assert.equal(asked[0].cursor, null);
+  assert.deepEqual(asked[1].cursor, { uidvalidity: "1", last_uid: 10 });
+  assert.equal(asked[1].to, "me+albert@gmail.com");
+}));
 
 test("MIME: multipart, quoted-printable, encoded subject, quoted reply stripped", () => {
   const raw = [
@@ -178,7 +234,7 @@ test("deliver sends with a signed reference, and says why when SMTP is missing",
   await N.deliver({ config: { ...CONFIG, smtp: null } });
   const test = N.listFeed().find((x) => x.kind === "test");
   assert.equal(test.email, "failed");
-  assert.match(test.error, /ALBERT_SMTP_HOST/);
+  assert.match(test.error, /ALBERT_GMAIL_ADDRESS/);
 }));
 
 test("email intake: signed replies answer the card, other mail waits, strangers are refused", () => withWs(async () => {

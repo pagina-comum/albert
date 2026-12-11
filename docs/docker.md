@@ -154,19 +154,55 @@ spans without Grafana. See [tracing.md](tracing.md).
 | Upgrade | `git pull && docker compose build && docker compose up -d` (volumes are kept) |
 | Start over | `docker compose down -v` (deletes every run, board and transcript) |
 
-## 7. Email
+## 7. Email (Gmail)
 
-Fill the `ALBERT_SMTP_*` lines in `.env` (and `ALBERT_IMAP_*` to answer by email), then
-`docker compose up -d runner`. Open HOME, EMAIL SETTINGS: turn email on, add recipients,
-press SEND TEST EMAIL. The runner sends within a tick; the feed shows EMAILED or EMAIL
-FAILED with the reason. From the command line:
+Albert uses a Gmail account to email you and to read your replies. You need the address and
+an app password, nothing else:
+
+1. Turn on 2-Step Verification for the account (Google Account, Security).
+2. Create an app password (Google Account, Security, App passwords; name it "Albert"). Google
+   shows 16 letters in four groups.
+3. In `.env`:
+
+   ```bash
+   ALBERT_GMAIL_ADDRESS=you@gmail.com
+   ALBERT_GMAIL_APP_PASSWORD=abcd efgh ijkl mnop
+   ```
+
+4. `docker compose up -d runner`, open HOME, EMAIL SETTINGS: turn email on (the recipient
+   defaults to the same address), turn on reading the mailbox, press SEND TEST EMAIL.
+
+What happens then:
+
+- Albert sends from `you@gmail.com` to you, with **Reply-To: you+albert@gmail.com**. Gmail
+  delivers `+albert` mail to the same inbox, so you need no second account.
+- Albert reads only mail addressed to `you+albert@gmail.com` (To or Cc), from the moment you
+  turn reading on. The rest of your inbox is never fetched or marked read.
+- Reply to a NEEDS YOU email to answer the card. Write to `you+albert@gmail.com` to give a new
+  instruction; it waits on HOME for you to accept it.
+- Mail from senders other than the recipients (or the **allowed senders** list) is refused,
+  and Gmail's own SPF, DKIM and DMARC verdicts are honoured.
+
+Notes:
+
+- Google Workspace addresses work the same way. If your admin has turned app passwords off,
+  use a personal Gmail account for Albert, or another provider (below).
+- Change the tag with `ALBERT_GMAIL_TAG=ops` (`you+ops@gmail.com`), or set it to `none` with
+  a separate Gmail account just for Albert, which then reads all new mail in that account.
+- Gmail limits a personal account to about 500 messages a day. Albert sends a few dozen at
+  most: one per event, plus the digest.
+- Revoke access any time by deleting the app password in your Google Account.
+- Another provider: set `ALBERT_SMTP_*` and `ALBERT_IMAP_*` instead (see `.env.example`) and
+  `ALBERT_MAIL_INBOX` for the reply address.
+
+From the command line:
 
 ```bash
 docker compose exec runner node /opt/albert/harness/runtime/_notify.mjs send-test-now
 ```
 
-Only the runner holds mail credentials. For Gmail use an app password, `smtp.gmail.com`
-port 587 and `imap.gmail.com`. See `docs/workspace.md` for the events and how replies work.
+Only the runner holds the app password; the console never sees it. See `docs/workspace.md`
+for the events and how replies work.
 
 ## Platform notes
 

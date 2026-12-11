@@ -118,8 +118,9 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
   carry a signed reference and are applied directly.
 - **Email notifications.** The runner emails you when a card needs you, a card finishes or is
   blocked, a run sleeps on a usage limit, a budget is reached, a sync fails, an instruction is
-  waiting, plus a daily digest. SMTP and IMAP credentials live in `.env`; who gets what is set
-  on HOME. Without SMTP the same notifications show in the console.
+  waiting, plus a daily digest. Email goes through Gmail with just an address and an app
+  password in `.env` (any SMTP and IMAP provider also works); who gets what is set on HOME.
+  Without email set up the same notifications show in the console.
 
 ![HOME: needs you, working now, customers and projects, instructions, attention and notifications](previews/home-dark.png)
 

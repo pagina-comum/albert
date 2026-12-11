@@ -35,7 +35,7 @@ import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "n
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readJsonOr, updateJson } from "./_store.mjs";
-import { fetchUnseen, isAddress, parseMessage, sendMail, stripQuoted } from "./_mail.mjs";
+import { fetchNew, isAddress, parseMessage, sendMail, stripQuoted } from "./_mail.mjs";
 import * as I from "./_instruct.mjs";
 import * as W from "./_workspace.mjs";
 
@@ -117,20 +117,37 @@ export function setSettings(patch = {}) {
   return cur;
 }
 
+/**
+ * The runner's mail settings from the environment. ALBERT_GMAIL_ADDRESS plus
+ * ALBERT_GMAIL_APP_PASSWORD is the short way: it fills in Gmail's SMTP and IMAP servers and an
+ * inbox address with a +tag (you+albert@gmail.com) that replies and instructions go to, so
+ * Albert reads only those even in your own inbox. Any ALBERT_SMTP_* or ALBERT_IMAP_* variable
+ * still overrides the preset.
+ */
 export function mailConfigFromEnv(env = process.env) {
-  const smtpUser = env.ALBERT_SMTP_USER || "";
-  const smtpPass = env.ALBERT_SMTP_PASS || "";
+  const gmail = isAddress(env.ALBERT_GMAIL_ADDRESS) ? String(env.ALBERT_GMAIL_ADDRESS).trim().toLowerCase() : "";
+  // Google shows app passwords as four groups of four letters; spaces are not part of it.
+  const gpass = String(env.ALBERT_GMAIL_APP_PASSWORD || "").replace(/\s+/g, "");
+  const smtpUser = env.ALBERT_SMTP_USER || gmail;
+  const smtpPass = env.ALBERT_SMTP_PASS || gpass;
+  const smtpHost = env.ALBERT_SMTP_HOST || (gmail ? "smtp.gmail.com" : "");
+  const imapHost = env.ALBERT_IMAP_HOST || (gmail ? "imap.gmail.com" : "");
+  const tag = String(env.ALBERT_GMAIL_TAG ?? "albert").trim().toLowerCase();
+  const plus = gmail && /^[a-z0-9._-]{1,30}$/.test(tag) && tag !== "none" ? gmail.replace("@", `+${tag}@`) : "";
+  const inbox = isAddress(env.ALBERT_MAIL_INBOX) ? String(env.ALBERT_MAIL_INBOX).trim().toLowerCase() : plus;
+  const defaultTo = String(env.ALBERT_MAIL_TO || "").split(/[,;\s]+/).map((x) => x.trim().toLowerCase()).filter(isAddress);
   return {
-    smtp: env.ALBERT_SMTP_HOST ? {
-      host: env.ALBERT_SMTP_HOST,
-      port: Number(env.ALBERT_SMTP_PORT) || undefined,
-      secure: env.ALBERT_SMTP_SECURE || undefined,
+    provider: gmail && !env.ALBERT_SMTP_HOST ? "gmail" : smtpHost ? "smtp" : null,
+    smtp: smtpHost ? {
+      host: smtpHost,
+      port: Number(env.ALBERT_SMTP_PORT) || (gmail && !env.ALBERT_SMTP_HOST ? 587 : undefined),
+      secure: env.ALBERT_SMTP_SECURE || (gmail && !env.ALBERT_SMTP_HOST ? "starttls" : undefined),
       user: smtpUser,
       pass: smtpPass,
       rejectUnauthorized: env.ALBERT_SMTP_TLS_VERIFY !== "false",
     } : null,
-    imap: env.ALBERT_IMAP_HOST ? {
-      host: env.ALBERT_IMAP_HOST,
+    imap: imapHost ? {
+      host: imapHost,
       port: Number(env.ALBERT_IMAP_PORT) || undefined,
       secure: env.ALBERT_IMAP_SECURE || undefined,
       user: env.ALBERT_IMAP_USER || smtpUser,
@@ -139,7 +156,11 @@ export function mailConfigFromEnv(env = process.env) {
       rejectUnauthorized: env.ALBERT_IMAP_TLS_VERIFY !== "false",
     } : null,
     from: env.ALBERT_MAIL_FROM || (isAddress(smtpUser) ? smtpUser : ""),
-    defaultTo: String(env.ALBERT_MAIL_TO || "").split(/[,;\s]+/).map((x) => x.trim().toLowerCase()).filter(isAddress),
+    fromName: String(env.ALBERT_MAIL_FROM_NAME || "Albert").replace(/[^\p{L}\p{N} ._-]/gu, "").slice(0, 40),
+    // Where replies and emailed instructions go (Reply-To); when set, only mail addressed
+    // there is read, so sharing the inbox with the owner's own mail is safe.
+    inbox: inbox || null,
+    defaultTo: defaultTo.length ? defaultTo : gmail ? [gmail] : [],
     pollSeconds: Number(env.ALBERT_MAIL_POLL_SECONDS) || 120,
     consoleUrl: (env.ALBERT_CONSOLE_URL || "http://127.0.0.1:4400").replace(/\/+$/, ""),
     secret: env.ALBERT_MAIL_SECRET || "",
@@ -149,9 +170,11 @@ export function mailConfigFromEnv(env = process.env) {
 /** What the console may show about mail: never a host's password, only what is configured. */
 export function mailStatus(config) {
   return {
+    provider: config.provider || null,
     smtp: !!config.smtp,
     imap: !!config.imap,
     from: config.from || null,
+    inbox: config.inbox || null,
     poll_seconds: config.pollSeconds,
   };
 }
@@ -457,13 +480,14 @@ export async function deliver({ config = mailConfigFromEnv(), settings = readSet
   let failed = 0;
   for (const item of queued) {
     let patch;
-    if (!config.smtp) patch = { email: "failed", error: "ALBERT_SMTP_HOST is not set in the runner" };
+    if (!config.smtp) patch = { email: "failed", error: "email is not set up in the runner: set ALBERT_GMAIL_ADDRESS and ALBERT_GMAIL_APP_PASSWORD (or ALBERT_SMTP_HOST)" };
     else if (!to.length) patch = { email: "failed", error: "no recipients: add them on Home or set ALBERT_MAIL_TO" };
     else {
       try {
         const r = await send({ ...config.smtp }, {
-          from: config.from,
+          from: config.fromName ? `${config.fromName} <${config.from}>` : config.from,
           to,
+          replyTo: config.inbox || undefined,
           subject: `[Albert] ${item.title}${item.ref?.card && REPLYABLE.has(item.kind) ? ` ${subjectRef(item.ref.customer, item.ref.project, item.ref.card, key)}` : ""}`,
           text: item.text || item.title,
           headers: { "X-Albert-Kind": item.kind },
@@ -496,7 +520,10 @@ export async function deliver({ config = mailConfigFromEnv(), settings = readSet
 export function ingest(msg, { settings = readSettings(), config = mailConfigFromEnv(), key = mailKey(config) } = {}) {
   const allowed = settings.inbound.allow_from.length ? settings.inbound.allow_from : settings.email.to.length ? settings.email.to : config.defaultTo;
   const base = { source: "email", from: msg.from, subject: msg.subject, message_id: msg.message_id || null };
-  if (msg.auto || (config.from && msg.from === config.from.toLowerCase())) return null;
+  // Albert's own notifications (they can land back in a shared Gmail inbox) and automatic
+  // mail are never instructions. With an inbox address, only mail sent to it is read.
+  if (msg.auto || msg.own) return null;
+  if (config.inbox && Array.isArray(msg.recipients) && !msg.recipients.includes(config.inbox)) return null;
   if (!allowed.includes(msg.from)) return I.submitInstruction({ ...base, text: "(not kept: sender not allowed)", status: "rejected", result: "sender is not on the allowed list" }, { apply: false });
   if (/dmarc=fail|spf=fail|dkim=fail/.test(msg.auth_results || "")) {
     return I.submitInstruction({ ...base, text: "(not kept: failed sender authentication)", status: "rejected", result: "the receiving server marked this email as forged" }, { apply: false });
@@ -519,16 +546,31 @@ export function ingest(msg, { settings = readSettings(), config = mailConfigFrom
   return I.submitInstruction({ ...base, text: body.trim(), action: "backlog", target }, { apply: false });
 }
 
-export async function pollInbox({ config = mailConfigFromEnv(), settings = readSettings(), fetch = fetchUnseen, log = () => {} } = {}) {
+const inboxFile = () => join(dir(), "inbox.json");
+
+/**
+ * Read new mail since the saved position (notifications/inbox.json). The first poll only
+ * records where the mailbox is, so mail from before inbound was turned on is never read.
+ */
+export async function pollInbox({ config = mailConfigFromEnv(), settings = readSettings(), fetch = fetchNew, log = () => {} } = {}) {
   if (!settings.inbound.enabled || !config.imap) return 0;
   const key = mailKey(config);
+  const saved = readJsonOr(inboxFile(), {}) || {};
+  const mailbox = `${config.imap.user}@${config.imap.host}/${config.imap.mailbox}`;
+  const cursor = saved.mailbox === mailbox ? saved.cursor || null : null;
+  const got = await fetch(config.imap, { max: 20, cursor, to: config.inbox });
+  const messages = Array.isArray(got) ? got : got.messages || [];
   let n = 0;
-  for (const m of await fetch(config.imap, { max: 20 })) {
+  for (const m of messages) {
     try {
       if (ingest(parseMessage(m.raw), { settings, config, key })) n += 1;
     } catch (e) {
       log(`email ${m.uid}: ${e.message}`);
     }
+  }
+  if (!Array.isArray(got) && got.cursor) {
+    mkdirSync(dir(), { recursive: true });
+    updateJson(inboxFile(), {}, () => ({ mailbox, cursor: got.cursor, polled_at: new Date().toISOString(), baseline_at: got.baseline ? new Date().toISOString() : saved.baseline_at || null }));
   }
   return n;
 }
