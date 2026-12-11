@@ -55,9 +55,17 @@ var _stamp_color: Color = Color.WHITE
 var _stamp_until: float = 0.0
 var _hover: bool = false
 var _soft: bool = true
-## After a verdict the agent reacts for a moment: hops and grins on PASS, slumps on FAIL.
+## After a verdict the agent reacts for a moment: hops and sparkles on PASS, fumes on FAIL.
 var _mood: String = ""
 var _mood_until: float = 0.0
+## Set by the world from the run: asleep while it waits out a usage limit, waiting (a question
+## mark) while the run is paused for you. Agents with nothing to do also doze off by themselves.
+var asleep: bool = false
+var waiting: bool = false
+var _idle_since: float = 0.0
+const DOZE_SECONDS := 75.0
+## Fixed mood for the moods showcase (--moods); empty means "follow the agent's state".
+var pinned_mood: String = ""
 const LIGHT_DIR := Vector2(-0.55, -0.75)
 
 
@@ -72,6 +80,7 @@ func setup(name_: String, class_: String, model_: String, color_: Color, home_: 
 	position = home_
 	_walk_target = home_
 	_t = randf() * 10.0
+	_idle_since = _t
 
 
 func _process(delta: float) -> void:
@@ -83,8 +92,10 @@ func _process(delta: float) -> void:
 	else:
 		position = dest
 		state = State.WORKING if not open_spans.is_empty() else State.IDLE
+	if not open_spans.is_empty():
+		_idle_since = _t
 	var mouse := get_local_mouse_position()
-	_hover = Rect2(Vector2(-45, -60), Vector2(90, 110)).has_point(mouse)
+	_hover = pinned_mood == "" and Rect2(Vector2(-45, -60), Vector2(90, 110)).has_point(mouse)
 	queue_redraw()
 
 
@@ -99,6 +110,12 @@ func _walk_to(dest: Vector2) -> void:
 
 func begin_span(span_id: String, summary: String, target: String, walk_to: Variant = null) -> void:
 	open_spans[span_id] = {"summary": summary, "target": target, "since": Time.get_unix_time_from_system()}
+	# new work wakes the agent up and settles any earlier temper
+	asleep = false
+	waiting = false
+	_idle_since = _t
+	if _mood == "angry":
+		_mood = ""
 	if walk_to is Vector2:
 		_walk_to(walk_to + Vector2(70, 10))
 
@@ -161,10 +178,31 @@ func stamp(text: String, col: Color) -> void:
 	_stamp_until = _t + STAMP_SECONDS
 	if text == "PASS":
 		_mood = "happy"
-		_mood_until = _t + 2.6
-	elif text not in ["ZZZ", "PLAN"]:
-		_mood = "sad"
-		_mood_until = _t + 3.0
+		_mood_until = _t + 3.2
+	elif text == "ZZZ":
+		asleep = true
+	elif text != "PLAN":
+		_mood = "angry"
+		_mood_until = _t + 4.5
+	_idle_since = _t
+
+
+## What the agent acts out now: a fresh verdict first (happy, angry), then work, a run paused
+## for you (waiting), a usage limit or a long quiet spell (sleeping), else idle.
+func current_mood() -> String:
+	if pinned_mood != "":
+		return pinned_mood
+	if _mood != "" and _t < _mood_until:
+		return _mood
+	if is_busy():
+		return "working"
+	if waiting:
+		return "waiting"
+	if asleep:
+		return "sleeping"
+	if not awake and _t - _idle_since > DOZE_SECONDS:
+		return "sleeping"
+	return "idle"
 
 
 func clear_spans() -> void:
@@ -191,45 +229,74 @@ func _draw() -> void:
 		_draw_core(font, busy)
 		return
 	_soft = look_style != "flat"
-	var happy := _mood == "happy" and _t < _mood_until
-	var sad := _mood == "sad" and _t < _mood_until
+	var mood := current_mood()
+	if pinned_mood == "working":
+		busy = true
+	var happy := mood == "happy"
+	var angry := mood == "angry"
+	var sleeping := mood == "sleeping"
 	var bob := sin(_t * (6.0 if busy else 1.6)) * (1.5 if busy else 2.5)
+	var tilt := 0.0
+	var shake := 0.0
 	if happy:
-		bob -= absf(sin(_t * 9.0)) * 6.0 # a few celebratory hops after a PASS
-	elif sad:
-		bob += 2.5 # slumps a little after a FAIL
+		bob = -absf(sin(_t * 7.0)) * 10.0 # hops after a PASS
+	elif angry:
+		bob = 1.5
+		# bursts of shaking with a breath in between, like stamping its feet
+		if fmod(_t, 1.4) < 0.55:
+			shake = sin(_t * 60.0) * 2.4
+	elif sleeping:
+		bob = 2.5 + sin(_t * 1.3) * 1.4 # slow deep breaths, a little sunk
+		tilt = -0.08 + sin(_t * 1.3) * 0.02 # head lolls to one side
+	elif mood == "waiting":
+		tilt = sin(_t * 2.6) * 0.07 # sways from foot to foot
 	var base := WorldPalette.ink(color)
-	var body_col := base if busy or awake else (base.darkened(0.45) if not WorldPalette.light else base.lightened(0.25))
-	if _soft and not (busy or awake):
+	var lit := (busy or awake) and not sleeping
+	var body_col := base if lit else (base.darkened(0.45) if not WorldPalette.light else base.lightened(0.25))
+	if _soft and not lit:
 		# shading needs some light to read, so soft idle agents dim less than flat ones
 		body_col = base.darkened(0.22) if not WorldPalette.light else base.lightened(0.1)
+	if angry:
+		body_col = body_col.lerp(Color(1.0, 0.25, 0.2), 0.18 + 0.1 * sin(_t * 8.0))
 
 	# The agent sits behind its desk: body first, then the desk over its lower half, then
 	# the monitor beside it. The desk is drawn relative to home so it stays put when the
 	# agent walks over to another desk.
 	var at_desk := home - position
-	var c := Vector2(0, -30 + bob)
+	var c := Vector2(shake, -30 + bob)
 	if _hover:
 		draw_circle(c + Vector2(0, 10), 36, Color(base, 0.10))
 	if _soft:
-		# contact shadow: under the desk at home, on the floor while walking
-		draw_colored_polygon(_ellipse(Vector2(0, 3), 22, 5, 20), Color(0, 0, 0, 0.22 if not WorldPalette.light else 0.12))
-		# squash and stretch around the feet: typing bounces, idle breathes, walking leans
-		var k := sin(_t * (12.0 if busy else 1.6)) * (0.035 if busy else 0.02)
-		var lean := 0.0
-		if state == State.WALKING:
-			lean = clampf((_walk_target.x - position.x) / 300.0, -0.1, 0.1)
-		draw_set_transform(Vector2.ZERO, lean, Vector2(1.0 - k * 0.6, 1.0 + k))
+		# contact shadow: under the desk at home, on the floor while walking; it shrinks
+		# while the agent is in the air
+		var lift := clampf(-bob / 10.0, 0.0, 1.0) if happy else 0.0
+		draw_colored_polygon(_ellipse(Vector2(0, 3), 22 - lift * 7.0, 5 - lift * 1.5, 20), Color(0, 0, 0, (0.22 if not WorldPalette.light else 0.12) * (1.0 - lift * 0.4)))
+	# squash and stretch around the feet: typing bounces, idle breathes, walking leans, a
+	# sleeper heaves, a happy hop squashes on landing
+	var k := sin(_t * (12.0 if busy else 1.6)) * (0.035 if busy else 0.02)
+	if sleeping:
+		k = sin(_t * 1.3) * 0.04
+	elif happy:
+		k = 0.06 if bob > -1.5 else -0.03
+	var lean := 0.0
+	if state == State.WALKING:
+		lean = clampf((_walk_target.x - position.x) / 300.0, -0.1, 0.1)
+	if _soft or tilt != 0.0:
+		draw_set_transform(Vector2.ZERO, lean + tilt, Vector2(1.0 - k * 0.6, 1.0 + k) if _soft else Vector2.ONE)
 	var blink := 1.0 if fmod(_t, 4.3) > 0.12 else 0.2
 	var f := _draw_body(c, body_col, busy)
 	var h: Vector2 = f["head"]
 	var r: float = f["r"]
 	if not f.get("no_antenna", false):
 		draw_line(h + Vector2(0, -r), h + Vector2(0, -r - 7), body_col, 2.0)
-		_ball(h + Vector2(0, -r - 8), 3.2, WorldPalette.gold() if busy else body_col)
-	_draw_eyes(h, r, blink, body_col)
-	if _soft:
-		_draw_face(h, r, busy, happy, sad)
+		_ball(h + Vector2(0, -r - 8), 3.2, WorldPalette.gold() if busy else (WorldPalette.red() if angry else body_col))
+	if (sleeping or happy) and look_eyes != "visor":
+		_draw_mood_eyes(h, r, mood)
+	else:
+		_draw_eyes(h, r, blink, body_col)
+	if angry:
+		_draw_brows(h, r)
+	_draw_face(h, r, mood)
 	_draw_accessory(h, r, float(f["neck"]), body_col)
 	var typing := busy and state != State.WALKING
 	if typing:
@@ -240,6 +307,7 @@ func _draw() -> void:
 		var a := _t * 4.0
 		draw_arc(h, r + 6, a, a + 2.0, 16, Color(WorldPalette.gold(), 0.9), 2.0)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	_draw_mood_fx(font, mood, h, r, at_desk, typing)
 	var desk := Rect2(at_desk + Vector2(-desk_size.x / 2.0, -2), desk_size)
 	if _soft:
 		_box(desk, WorldPalette.desk_fill(), 5.0)
@@ -581,27 +649,119 @@ func _draw_eyes(h: Vector2, r: float, blink: float, col: Color) -> void:
 
 
 ## Soft style gives faces a mouth that reacts, and blushing cheeks.
-func _draw_face(h: Vector2, r: float, busy: bool, happy: bool, sad: bool) -> void:
+func _draw_face(h: Vector2, r: float, mood: String) -> void:
 	if look_eyes == "visor" or look_body in ["drone", "owl", "boxy"]:
 		return
 	var e := WorldPalette.eye()
 	var m := h + Vector2(0, r * (0.74 if look_eyes == "cyclops" else 0.52))
-	if look_body != "mushroom":
+	if _soft and look_body != "mushroom":
+		var blush := Color(1.0, 0.25, 0.25, 0.45) if mood == "angry" else Color(1.0, 0.42, 0.5, 0.42 if mood == "happy" else 0.28)
 		for s in [-1.0, 1.0]:
-			draw_circle(h + Vector2(s * r * 0.66, r * 0.3), r * 0.15, Color(1.0, 0.42, 0.5, 0.28))
-	if happy:
-		var pts := PackedVector2Array()
-		for i in 9:
-			var a := PI * float(i) / 8.0
-			pts.append(m + Vector2(cos(a) * r * 0.28, sin(a) * r * 0.24 - 0.5))
-		draw_colored_polygon(pts, Color("#5a1a24"))
-		draw_circle(m + Vector2(0, r * 0.14), r * 0.1, Color("#f27a8c"))
-	elif sad:
-		draw_arc(m + Vector2(0, r * 0.22), r * 0.2, PI * 1.15, PI * 1.85, 8, e, 1.6)
-	elif busy:
-		draw_circle(m, r * 0.08 + 0.7, Color("#5a1a24")) # an "o" of concentration
-	else:
-		draw_arc(m + Vector2(0, -r * 0.1), r * 0.2, PI * 0.15, PI * 0.85, 8, e, 1.6)
+			draw_circle(h + Vector2(s * r * 0.66, r * 0.3), r * 0.15, blush)
+	match mood:
+		"happy":
+			var pts := PackedVector2Array()
+			for i in 9:
+				var a := PI * float(i) / 8.0
+				pts.append(m + Vector2(cos(a) * r * 0.3, sin(a) * r * 0.26 - 0.5))
+			draw_colored_polygon(pts, Color("#5a1a24"))
+			draw_circle(m + Vector2(0, r * 0.14), r * 0.1, Color("#f27a8c"))
+		"angry":
+			draw_arc(m + Vector2(0, r * 0.26), r * 0.22, PI * 1.15, PI * 1.85, 8, e, 1.9)
+		"working":
+			draw_circle(m, r * 0.08 + 0.7, Color("#5a1a24")) # an "o" of concentration
+		"sleeping":
+			# a little "o" that grows and shrinks with each snore
+			var sn := 0.75 + 0.5 * (0.5 + 0.5 * sin(_t * 1.3))
+			draw_colored_polygon(_ellipse(m, (r * 0.07 + 0.6) * sn, (r * 0.1 + 0.8) * sn, 12), Color("#5a1a24"))
+		"waiting":
+			draw_line(m + Vector2(-r * 0.14, 0), m + Vector2(r * 0.14, 0), e, 1.6)
+		_:
+			if _soft:
+				draw_arc(m + Vector2(0, -r * 0.1), r * 0.2, PI * 0.15, PI * 0.85, 8, e, 1.6)
+
+
+## Shut eyes asleep, "^ ^" when happy: the same for every eye style, so the mood reads at a glance.
+func _draw_mood_eyes(h: Vector2, r: float, mood: String) -> void:
+	var e := WorldPalette.eye()
+	var one := look_eyes in ["mono", "cyclops"]
+	var d := 0.0 if one else r * 0.42
+	var w := 5.0 if one else 3.8
+	var xs := [0.0] if one else [-1.0, 1.0]
+	for sx in xs:
+		var p := h + Vector2(float(sx) * d, 0)
+		if mood == "sleeping":
+			draw_arc(p + Vector2(0, -2.5), w, PI * 0.15, PI * 0.85, 10, e, 2.0)
+		else:
+			draw_arc(p + Vector2(0, 1.5), w, PI * 1.15, PI * 1.85, 10, e, 2.2)
+
+
+## A cartoon scowl: brows low at the inner ends.
+func _draw_brows(h: Vector2, r: float) -> void:
+	var e := WorldPalette.eye()
+	var y := -maxf(r * 0.42, 6.5)
+	if look_eyes in ["mono", "cyclops"]:
+		draw_line(h + Vector2(-6, y - 2), h + Vector2(0, y + 1.5), e, 2.4)
+		draw_line(h + Vector2(0, y + 1.5), h + Vector2(6, y - 2), e, 2.4)
+		return
+	var d := r * 0.42
+	for sx in [-1.0, 1.0]:
+		draw_line(h + Vector2(sx * (d + 4.5), y - 2.5), h + Vector2(sx * (d - 3.5), y + 1.5), e, 2.4)
+
+
+## What floats around the agent: Zs asleep, steam and an anger mark when something broke,
+## sparkles after a PASS, a question mark while it waits for you, code and a sweat drop at work.
+func _draw_mood_fx(font: Font, mood: String, h: Vector2, r: float, at_desk: Vector2, typing: bool) -> void:
+	var top := h + Vector2(0, -r)
+	match mood:
+		"sleeping":
+			for i in 3:
+				var k := fmod(_t * 0.33 + float(i) / 3.0, 1.0)
+				var p := top + Vector2(r * 0.45 + k * 16.0, -2.0 - k * 30.0)
+				draw_string(font, p, "Z" if i == 1 else "z", HORIZONTAL_ALIGNMENT_LEFT, -1, int(11.0 + k * 11.0), Color(WorldPalette.violet(), sin(k * PI)))
+		"angry":
+			draw_circle(h, r * 0.95, Color(1.0, 0.2, 0.2, 0.1 + 0.08 * sin(_t * 8.0)))
+			var vc := top + Vector2(r * 0.78, 3)
+			var vs := 1.0 + 0.25 * sin(_t * 9.0)
+			for q in [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]:
+				var ang := atan2(-q.y, -q.x)
+				draw_arc(vc + q * 2.8 * vs, 2.6 * vs, ang - 0.9, ang + 0.9, 8, Color("#ff2d2d"), 1.8)
+			for i in 2:
+				var sx := -1.0 if i == 0 else 1.0
+				var k := fmod(_t * 0.9 + float(i) * 0.5, 1.0)
+				var p := h + Vector2(sx * (r + 2.0 + k * 7.0), -r * 0.35 - k * 18.0)
+				draw_circle(p, 2.5 + k * 3.5, Color(1.0, 1.0, 1.0, (1.0 - k) * 0.9) if not WorldPalette.light else Color(0.72, 0.76, 0.82, (1.0 - k) * 0.9))
+		"happy":
+			var spots := [Vector2(-r - 7, -r * 0.3), Vector2(r + 8, -r * 0.6), Vector2(r * 0.2, -r - 12), Vector2(-r * 0.6, -r - 6)]
+			for i in spots.size():
+				var tw := 0.5 + 0.5 * sin(_t * 5.0 + float(i) * 1.7)
+				_star(h + (spots[i] as Vector2), 2.0 + tw * 5.0, Color(1.0, 0.82, 0.25, 0.35 + 0.65 * tw))
+		"waiting":
+			var qp := top + Vector2(r * 0.55, -6.0 + sin(_t * 4.0) * 3.0)
+			draw_string(font, qp, "?", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, WorldPalette.gold())
+		"working":
+			if typing:
+				var glyphs := ["{ }", "</>", ";", "=>"]
+				for i in 2:
+					var k := fmod(_t * 0.55 + float(i) * 0.5, 1.0)
+					var gi := int(floor(_t * 0.55 + float(i) * 0.5)) % glyphs.size()
+					var p := at_desk + Vector2(33 + float(i) * 8.0, -28.0 - k * 26.0)
+					draw_string(font, p, String(glyphs[gi]), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color(WorldPalette.ink(color), (1.0 - k) * 0.9))
+			var sk := fmod(_t * 0.4, 1.0)
+			if sk > 0.55:
+				var u := (sk - 0.55) / 0.45
+				var dp := h + Vector2(-r - 2.0, -r * 0.2 + u * 16.0)
+				var drop := PackedVector2Array([dp + Vector2(0, -5), dp + Vector2(2.6, 0), dp + Vector2(0, 2.6), dp + Vector2(-2.6, 0)])
+				draw_colored_polygon(drop, Color(0.5, 0.84, 1.0, sin(u * PI)))
+
+
+func _star(c: Vector2, k: float, col: Color) -> void:
+	var pts := PackedVector2Array()
+	for i in 8:
+		var a := PI * 0.25 * float(i) - PI * 0.5
+		var rr := k if i % 2 == 0 else k * 0.32
+		pts.append(c + Vector2(cos(a), sin(a)) * rr)
+	draw_colored_polygon(pts, col)
 
 
 func _semi(center: Vector2, radius: float) -> PackedVector2Array:

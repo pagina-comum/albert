@@ -124,6 +124,19 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 
 ![HOME: needs you, working now, customers and projects, instructions, attention and notifications](previews/home-dark.png)
 
+### New in 2.5
+
+- **Moods.** Agents act out what they are doing, in the world and on every avatar in the
+  console: typing at a laptop while working, snoring through a usage limit or a quiet spell,
+  fuming (red flush, steam, an anger mark) when work fails or a card is blocked, hopping with
+  sparkles on a PASS, and holding up a question mark when a card needs you. The LOOKS tab
+  shows any agent in every mood. See `world/README.md`.
+- **Gmail.** `ALBERT_GMAIL_ADDRESS` and an app password are all email needs. Albert sends from
+  that address and reads only replies sent to `you+albert@gmail.com`, so it can share your
+  inbox. See `docs/docker.md`, section 7.
+
+![One agent in every mood](previews/world-moods-dark.gif)
+
 ---
 
 ## See it

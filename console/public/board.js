@@ -4,6 +4,21 @@
 // backlog, ready and blocked, or reopen a done card with a note; the dispatcher owns the rest.
 (function () {
   'use strict';
+
+  // A card's agent wears the card's state: typing while in progress (asleep when its run waits
+  // out a usage limit or the budget), a question mark when it needs you, angry when blocked,
+  // a little celebration for a day after it is done.
+  function cardMood(card) {
+    const ask = String(card.ask || '');
+    switch (card.column) {
+      case 'in_progress': return /usage limit|sleep/i.test(ask) ? 'sleeping' : 'working';
+      case 'needs_you': return 'waiting';
+      case 'blocked': return 'angry';
+      case 'done': return Date.now() - Date.parse(card.updated || 0) < 24 * 3600 * 1000 ? 'happy' : 'idle';
+      case 'ready': return /budget|paused/i.test(ask) ? 'sleeping' : 'idle';
+      default: return 'idle';
+    }
+  }
   const A = window.Albert;
   if (!A) return;
   const { el, fetchJSON } = A;
@@ -376,7 +391,11 @@
       for (const r of roles.allowed_roles || []) {
         const who = el('span', 'board-team-member');
         who.title = r;
-        who.append(window.AlbertLooks.avatar('loop-' + r, { size: 34 }), el('span', '', r));
+        // the team strip shows who is busy: working on an in-progress card, angry over a
+        // blocked one, waiting on one that needs you, otherwise at rest
+        const mine = board.cards.filter((c) => c.role === r);
+        const mood = mine.some((c) => c.column === 'in_progress') ? 'working' : mine.some((c) => c.column === 'blocked') ? 'angry' : mine.some((c) => c.column === 'needs_you') ? 'waiting' : 'idle';
+        who.append(window.AlbertLooks.avatar('loop-' + r, { size: 34, mood }), el('span', '', r));
         team.append(who);
       }
       head.append(team);
@@ -444,7 +463,7 @@
     if (window.AlbertLooks && window.AlbertLooks.ready) {
       const who = el('span', 'board-card-avatar' + (card.role ? '' : ' unassigned'));
       who.title = card.role ? `assigned to ${card.role}` : 'not assigned yet';
-      if (card.role) who.append(window.AlbertLooks.avatar('loop-' + card.role, { size: 26 }));
+      if (card.role) who.append(window.AlbertLooks.avatar('loop-' + card.role, { size: 26, mood: cardMood(card) }));
       else who.append(el('span', 'board-card-noone', '?'));
       top.append(who);
     }

@@ -354,14 +354,128 @@
     }
   }
 
-  // Soft style faces get a smile and blush, like _draw_face in the world (idle mood).
-  function drawFace(g, look, h, r) {
+  // Soft style faces get a mouth and blush, like _draw_face in the world. The mouth follows
+  // the mood: a smile at rest, an "o" of concentration at work, a wide grin when happy, a
+  // frown when angry, a little "o" snore asleep, a flat line while waiting.
+  function drawFace(g, look, h, r, mood, soft) {
     if (look.eyes === 'visor' || ['drone', 'owl', 'boxy'].includes(look.body)) return;
     const e = isLight() ? '#0d1219' : '#02080d';
     const [hx, hy] = h;
     const my = hy + r * (look.eyes === 'cyclops' ? 0.74 : 0.52);
-    if (look.body !== 'mushroom') for (const sx of [-1, 1]) g.append(flatCircle(hx + sx * r * 0.66, hy + r * 0.3, r * 0.15, 'rgba(255,107,128,0.28)'));
-    g.append(arc(hx, my - r * 0.1, r * 0.2, Math.PI * 0.15, Math.PI * 0.85, e, 1.6));
+    if (soft && look.body !== 'mushroom') {
+      const blush = mood === 'angry' ? 'rgba(255,60,60,0.45)' : mood === 'happy' ? 'rgba(255,107,128,0.42)' : 'rgba(255,107,128,0.28)';
+      for (const sx of [-1, 1]) g.append(flatCircle(hx + sx * r * 0.66, hy + r * 0.3, r * 0.15, blush));
+    }
+    switch (mood) {
+      case 'happy': {
+        const pts = [];
+        for (let i = 0; i <= 8; i++) {
+          const a = (Math.PI * i) / 8;
+          pts.push([hx + Math.cos(a) * r * 0.3, my - r * 0.06 + Math.sin(a) * r * 0.26]);
+        }
+        g.append(poly(pts, '#5a1a24', true), flatCircle(hx, my + r * 0.1, r * 0.1, '#f27a8c'));
+        return;
+      }
+      case 'angry':
+        g.append(arc(hx, my + r * 0.26, r * 0.22, Math.PI * 1.15, Math.PI * 1.85, e, 1.8));
+        return;
+      case 'working':
+        g.append(flatCircle(hx, my, r * 0.08 + 0.7, '#5a1a24'));
+        return;
+      case 'sleeping':
+        g.append(s('ellipse', { cx: hx, cy: my, rx: r * 0.07 + 0.6, ry: r * 0.1 + 0.8, fill: '#5a1a24', class: 'av-snore' }));
+        return;
+      case 'waiting':
+        g.append(line(hx - r * 0.14, my, hx + r * 0.14, my, e, 1.6));
+        return;
+      default:
+        if (soft) g.append(arc(hx, my - r * 0.1, r * 0.2, Math.PI * 0.15, Math.PI * 0.85, e, 1.6));
+    }
+  }
+
+  // Eyes for the moods that change them: shut (asleep), "^ ^" (happy). Angry keeps the eyes
+  // and adds brows; the rest keep the look's own eyes.
+  function moodEyes(g, look, h, r, mood) {
+    const e = isLight() ? '#0d1219' : '#02080d';
+    const [hx, hy] = h;
+    const one = ['mono', 'cyclops'].includes(look.eyes);
+    const xs = one ? [0] : [-1, 1];
+    const d = one ? 0 : look.eyes === 'big' || look.eyes === 'googly' ? r * 0.41 : r * 0.42;
+    const w = one ? 5 : 3.6;
+    for (const sx of xs) {
+      const x = hx + sx * d;
+      if (mood === 'sleeping') g.append(arc(x, hy - 2.5, w, Math.PI * 0.15, Math.PI * 0.85, e, 2));
+      else g.append(arc(x, hy + 1.5, w, Math.PI * 1.15, Math.PI * 1.85, e, 2.2));
+    }
+  }
+
+  function moodBrows(g, look, h, r) {
+    const e = isLight() ? '#0d1219' : '#02080d';
+    const [hx, hy] = h;
+    const one = ['mono', 'cyclops'].includes(look.eyes);
+    const d = r * 0.42;
+    const y = hy - Math.max(r * 0.42, 6.5);
+    if (one) {
+      g.append(line(hx - 6, y - 2, hx, y + 1.5, e, 2.2), line(hx, y + 1.5, hx + 6, y - 2, e, 2.2));
+      return;
+    }
+    // inner ends low: the classic cartoon scowl
+    for (const sx of [-1, 1]) g.append(line(hx + sx * (d + 4.5), y - 2.5, hx + sx * (d - 3.5), y + 1.5, e, 2.2));
+  }
+
+  // Everything that moves around the agent rather than with it: the laptop and hands at work,
+  // rising Zs asleep, steam and an anger mark when something broke, sparkles on a pass, a
+  // question mark while it waits for you. Classes drive the CSS animations in v2.css.
+  function moodFx(fx, mood, f, col) {
+    const [hx, hy] = f.h;
+    const r = f.r;
+    const top = hy - r;
+    switch (mood) {
+      case 'working': {
+        const lap = s('g', { class: 'av-laptop' });
+        lap.append(
+          s('rect', { x: -16, y: -1, width: 32, height: 3.5, rx: 1.5, fill: isLight() ? '#8a96a8' : '#3a4656' }),
+          s('rect', { x: -12, y: -15, width: 24, height: 14.5, rx: 2, fill: isLight() ? '#5b6778' : '#222c38' }),
+          s('rect', { x: -10, y: -13, width: 20, height: 10.5, rx: 1, fill: col, class: 'av-screen' }),
+          s('rect', { x: -7, y: -11, width: 8, height: 1.5, fill: '#ffffff', opacity: 0.85, class: 'av-code av-code1' }),
+          s('rect', { x: -7, y: -8.4, width: 12, height: 1.5, fill: '#ffffff', opacity: 0.6, class: 'av-code av-code2' }),
+          s('rect', { x: -7, y: -5.8, width: 6, height: 1.5, fill: '#ffffff', opacity: 0.75, class: 'av-code av-code3' }),
+        );
+        fx.append(lap,
+          s('circle', { cx: -10, cy: -1, r: 3.2, fill: shade(col, 0.1), class: 'av-hand av-hand-l' }),
+          s('circle', { cx: 10, cy: -1, r: 3.2, fill: shade(col, 0.1), class: 'av-hand av-hand-r' }),
+          s('path', { d: `M${P(hx + r * 0.95, top + r * 0.35)} q 2.4 3.6 0 5 q -2.4 -1.4 0 -5 z`, fill: '#7fd6ff', class: 'av-sweat' }));
+        return;
+      }
+      case 'sleeping':
+        for (let i = 1; i <= 3; i++) {
+          const z = s('text', { x: hx + r * 0.45 + i * 4.5, y: top + 2 - i * 4.5, class: `av-z av-z${i}`, 'font-size': 7 + i * 2.6 });
+          z.textContent = 'z';
+          fx.append(z);
+        }
+        return;
+      case 'angry': {
+        fx.append(s('ellipse', { cx: hx, cy: hy - r * 0.15, rx: r * 0.9, ry: r * 0.6, fill: '#ff3b3b', class: 'av-flush' }));
+        const vx = hx + r * 0.72, vy = top + 2;
+        const vein = s('g', { class: 'av-vein' });
+        for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) vein.append(arc(vx + a * 2.6, vy + b * 2.6, 2.4, Math.atan2(-b, -a) - 0.9, Math.atan2(-b, -a) + 0.9, '#ff2d2d', 1.6));
+        fx.append(vein);
+        for (const sx of [-1, 1]) fx.append(s('circle', { cx: hx + sx * r * 0.85, cy: top + 3, r: 3.4, fill: isLight() ? '#c7ced8' : '#e8eef6', class: `av-steam av-steam${sx < 0 ? 'l' : 'r'}` }));
+        return;
+      }
+      case 'happy': {
+        const star = (x, y, k, cls) => s('path', { d: `M${P(x, y - k)} Q ${P(x, y)} ${P(x + k, y)} Q ${P(x, y)} ${P(x, y + k)} Q ${P(x, y)} ${P(x - k, y)} Q ${P(x, y)} ${P(x, y - k)} z`, fill: '#ffd23f', class: `av-spark ${cls}` });
+        fx.append(star(hx - r - 5, top + 3, 5, 'av-spark1'), star(hx + r + 6, top, 6, 'av-spark2'), star(hx + r * 0.25, top - 10, 4, 'av-spark3'));
+        return;
+      }
+      case 'waiting': {
+        const q = s('text', { x: hx + r * 0.7, y: top + 1, class: 'av-q', 'font-size': 15 });
+        q.textContent = '?';
+        fx.append(q);
+        return;
+      }
+      default:
+    }
   }
 
   function drawAccessory(g, acc, h, r, neck, col) {
@@ -447,28 +561,56 @@
     }
   }
 
-  /** An agent as an SVG element; look defaults to the saved/default look for name. */
+  const MOODS = ['idle', 'working', 'sleeping', 'angry', 'happy', 'waiting'];
+  const MOOD_WORD = { idle: 'idle', working: 'working', sleeping: 'asleep', angry: 'angry', happy: 'happy', waiting: 'waiting for you' };
+  // Each avatar starts its loops at a different point, so a grid of agents never moves in step.
+  function phaseOf(name) {
+    let h = 0;
+    for (const ch of String(name || '')) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return ((h % 1000) / 1000) * 4;
+  }
+
+  /**
+   * An agent as an SVG element; look defaults to the saved/default look for name.
+   * opts.mood: idle | working | sleeping | angry | happy | waiting (animated in v2.css).
+   */
   function avatar(name, opts = {}) {
     const look = opts.look || L.looks[name] || { body: 'classic', eyes: 'dots', accessory: 'none', color: 'class', style: 'soft' };
     const cls = opts.cls || classOf(name);
     const col = ink(lookColor(look.color, cls));
     const size = opts.size || 48;
     const soft = look.style !== 'flat';
-    const svg = s('svg', { viewBox: '-32 -66 64 72', width: size, height: size, class: 'avatar', role: 'img', 'aria-label': `${name}: ${look.body}, ${look.eyes} eyes, ${look.accessory}${soft ? '' : ', flat'}` });
+    const mood = MOODS.includes(opts.mood) ? opts.mood : 'idle';
+    const svg = s('svg', {
+      viewBox: '-32 -66 64 72', width: size, height: size, class: `avatar mood-${mood}`, role: 'img',
+      'aria-label': `${name}: ${look.body}, ${look.eyes} eyes, ${look.accessory}${soft ? '' : ', flat'}, ${MOOD_WORD[mood]}`,
+      style: `--av-phase:-${phaseOf(name).toFixed(2)}s`,
+    });
+    svg.dataset.mood = mood;
     const defs = s('defs', {});
     svg.append(defs);
     R.defs = defs;
     R.soft = soft;
     R.cache = new Map();
     try {
-      if (soft) svg.append(s('ellipse', { cx: 0, cy: 3, rx: 20, ry: 4, fill: 'rgba(0,0,0,0.18)' }));
-      const g = s('g', {});
+      if (soft) svg.append(s('ellipse', { cx: 0, cy: 3, rx: 20, ry: 4, fill: 'rgba(0,0,0,0.18)', class: 'av-shadow' }));
+      // av-rig moves as one (hop, shake, breathe); av-eyes blinks; av-fx floats around it.
+      const g = s('g', { class: 'av-rig' });
       const f = drawBody(g, look.body, col);
-      if (!f.noAntenna) g.append(line(f.h[0], f.h[1] - f.r, f.h[0], f.h[1] - f.r - 7, col, 2), circle(f.h[0], f.h[1] - f.r - 8, 3, col));
-      drawEyes(g, look.eyes, f.h, f.r, col);
-      if (soft) drawFace(g, look, f.h, f.r);
+      if (!f.noAntenna) g.append(line(f.h[0], f.h[1] - f.r, f.h[0], f.h[1] - f.r - 7, col, 2), circle(f.h[0], f.h[1] - f.r - 8, 3, mood === 'working' ? '#f2c230' : mood === 'angry' ? '#ff4d4d' : col));
+      const eyes = s('g', { class: 'av-eyes' });
+      if ((mood === 'sleeping' || mood === 'happy') && look.eyes !== 'visor') moodEyes(eyes, look, f.h, f.r, mood);
+      else drawEyes(eyes, look.eyes, f.h, f.r, col);
+      g.append(eyes);
+      if (mood === 'angry') moodBrows(g, look, f.h, f.r);
+      drawFace(g, look, f.h, f.r, mood, soft);
       drawAccessory(g, look.accessory, f.h, f.r, f.neck, col);
       svg.append(g);
+      if (mood !== 'idle') {
+        const fx = s('g', { class: 'av-fx', 'aria-hidden': 'true' });
+        moodFx(fx, mood, f, col);
+        svg.append(fx);
+      }
     } finally {
       R.defs = null;
       R.cache = null;
@@ -543,12 +685,46 @@
       ? 'Pick a body (classic or monster), eyes, something to wear, a color and a style (soft shaded or flat) for each agent. Changes save to looks.json in the workspace and show in the world and on the board at once.'
       : 'This console is read-only (started without --allow-board-writes): changes preview here but are not saved. Or run: node _workspace.mjs look set <agent> --body owl'));
     wrap.append(head);
-    const grid = el('div', 'looks-grid');
     const names = Object.keys(L.looks).sort((a, b) => order(a) - order(b) || a.localeCompare(b));
+    wrap.append(moodsSection(names));
+    const grid = el('div', 'looks-grid');
     for (const n of names) grid.append(lookCard(n));
     wrap.append(grid);
     wrap.append(floorsSection());
     r.replaceChildren(wrap);
+  }
+
+  // Every mood side by side for one agent, as it shows on the board, in Fleet and on HOME.
+  const MOOD_CAPTION = { idle: 'idle', working: 'working', sleeping: 'sleeping', angry: 'something broke', happy: 'passed', waiting: 'needs you' };
+  function moodsSection(names) {
+    const sec = el('section', 'panel look-moods-panel');
+    sec.append(el('i', 'c4'));
+    const head = el('div', 'looks-head');
+    head.append(el('h3', 'section-title', '// MOODS'));
+    const pick = el('select');
+    pick.setAttribute('aria-label', 'Agent to show in every mood');
+    for (const n of names) {
+      const o = el('option', '', n.replace(/^loop-/, ''));
+      o.value = n;
+      if (n === (L.moodAgent || 'loop-worker')) o.selected = true;
+      pick.append(o);
+    }
+    head.append(pick);
+    sec.append(head);
+    sec.append(el('p', 'board-hint', 'Agents act out what they are doing: typing on a laptop while working, snoring through a usage limit or a quiet night, fuming when work fails or a card is blocked, hopping when it passes, and holding up a question mark when a card needs you.'));
+    const strip = el('div', 'mood-strip');
+    const fill = () => {
+      strip.textContent = '';
+      for (const m of MOODS) {
+        const fig = el('figure');
+        fig.append(avatar(pick.value, { size: 96, mood: m }), el('figcaption', '', MOOD_CAPTION[m]));
+        strip.append(fig);
+      }
+    };
+    pick.addEventListener('change', () => { L.moodAgent = pick.value; fill(); });
+    fill();
+    sec.append(strip);
+    return sec;
   }
 
   function order(name) {
@@ -747,7 +923,7 @@
     render();
   });
 
-  window.AlbertLooks = { avatar, applyFloor, classOf, load, get ready() { return L.ready; }, get looks() { return L.looks; }, toggleTheme };
+  window.AlbertLooks = { avatar, applyFloor, classOf, load, MOODS, get ready() { return L.ready; }, get looks() { return L.looks; }, toggleTheme };
   window.AlbertViews = window.AlbertViews || {};
   window.AlbertViews.looks = { show };
 })();

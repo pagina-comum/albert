@@ -105,10 +105,13 @@
     return el('p', 'board-hint home-empty', text);
   }
 
-  function avatar(agent, size) {
+  function avatar(agent, size, mood) {
     if (!window.AlbertLooks || !window.AlbertLooks.ready || !agent || agent === 'controller') return null;
-    return window.AlbertLooks.avatar(agent, { size });
+    return window.AlbertLooks.avatar(agent, { size, mood });
   }
+  // A run's crew wears the run's state: typing while it runs, a question mark at a checkpoint,
+  // asleep while it waits for a usage limit to reset.
+  const RUN_MOOD = { running: 'working', checkpoint: 'waiting', awaiting_deploy_approval: 'waiting', sleeping: 'sleeping' };
 
   /* ---------------- tiles ---------------- */
 
@@ -165,6 +168,8 @@
     for (const n of d.needs_you) {
       const row = el('div', 'home-need');
       const top = el('div', 'home-need-top');
+      const av = avatar(n.role ? `loop-${n.role}` : null, 30, 'waiting');
+      if (av) top.append(av);
       top.append(el('span', 'pill p-gold', n.card), el('b', 'home-need-title', n.title));
       top.append(el('span', 'board-hint', `${n.customer_name} / ${n.project_name}${n.since ? `, ${rel(n.since)}` : ''}`));
       row.append(top);
@@ -233,12 +238,18 @@
       head.append(el('span', 'board-hint', [w.customer && `${w.customer}/${w.project}`, w.card, w.iteration != null ? `iteration ${w.iteration}` : null, `${tok(w.tokens)} tok`].filter(Boolean).join('  ·  ')));
       row.append(head);
       const crew = el('div', 'home-crew');
+      const mood = RUN_MOOD[w.status] || 'idle';
       for (const a of w.actors) {
         const chip = el('span', 'home-crew-chip');
-        const av = avatar(a, 24);
+        const av = avatar(a, 24, mood);
         if (av) chip.append(av);
         chip.append(el('span', '', a.replace(/^loop-/, '')));
         crew.append(chip);
+      }
+      // Nobody on a span (asleep or at a checkpoint): the card's agent shows how it waits.
+      if (!w.actors.length && w.role) {
+        const av = avatar(`loop-${w.role}`, 28, mood);
+        if (av) crew.append(av);
       }
       if (!w.actors.length) crew.append(el('span', 'board-hint', w.status === 'sleeping' ? `sleeping until ${w.sleeping_until ? w.sleeping_until.slice(11, 16) + ' UTC' : 'the limit resets'}` : w.status === 'checkpoint' ? 'paused at a checkpoint: waiting for you' : 'between wakes'));
       row.append(crew);
@@ -462,7 +473,7 @@
       row.type = 'button';
       row.addEventListener('click', () => openBoard(t.customer, t.project));
       row.append(el('span', `pill ${t.column === 'ready' ? 'p-run' : 'p-dim'}`, t.column.toUpperCase()));
-      const av = avatar(t.role ? `loop-${t.role}` : null, 20);
+      const av = avatar(t.role ? `loop-${t.role}` : null, 20, t.ask && /budget|paused/i.test(t.ask) ? 'sleeping' : 'idle');
       if (av) row.append(av);
       row.append(el('span', 'home-todo-title', t.title), el('span', 'board-hint', `${t.customer}/${t.project} ${t.card}`));
       if (t.ask) row.append(el('span', 'board-hint home-todo-ask', t.ask));

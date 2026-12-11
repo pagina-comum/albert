@@ -79,6 +79,10 @@ func _ready() -> void:
 		_gallery()
 	elif OS.get_cmdline_user_args().has("--showcase"):
 		_showcase()
+	elif OS.get_cmdline_user_args().has("--moods") or _url_param("moods") != "":
+		_moods_mode = true # before the await: live events must not spawn agents meanwhile
+		await _load_looks()
+		_moods()
 	else:
 		_spawn("albert", "orchestrator", "session")
 		await _load_looks()
@@ -100,6 +104,10 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	_t += delta
+	_mood_poll -= delta
+	if _mood_poll <= 0.0:
+		_mood_poll = 0.5
+		_follow_run_mood()
 	_theme_poll -= delta
 	if _theme_poll <= 0.0:
 		_theme_poll = 1.0
@@ -221,6 +229,50 @@ func _gallery() -> void:
 			add_child(a)
 			agents[a.agent_name] = a
 	_gallery_rows = rows
+
+
+var _mood_poll := 0.0
+var _moods_mode := false
+
+## The office follows the run it shows: everyone dozes while it waits out a usage limit, and
+## anyone not working holds up a question mark while it is paused at a checkpoint for you.
+func _follow_run_mood() -> void:
+	if _moods_mode or focus_run == "":
+		return
+	var p: Dictionary = progress.get(focus_run, {})
+	var st := String(p.get("status", ""))
+	for a in agents.values():
+		var bot := a as AgentBot
+		if bot.agent_name == "albert":
+			continue
+		bot.asleep = st == "sleeping" and not bot.is_busy()
+		bot.waiting = (st == "checkpoint" or st == "awaiting_deploy_approval") and not bot.is_busy()
+
+
+## --moods (or ?moods=1 in a browser): one agent in every mood, side by side, for the docs.
+## --moods-agent=<name> picks whose look to use (default loop-worker).
+func _moods() -> void:
+	_moods_mode = true
+	var who := "loop-worker"
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--moods-agent="):
+			who = arg.substr(14)
+	var look: Dictionary = looks.get(who, {"body": "furball", "eyes": "big", "accessory": "headset", "color": "amber", "style": "soft"})
+	var list := ["idle", "working", "sleeping", "angry", "happy", "waiting"]
+	var words := {"idle": "idle", "working": "working", "sleeping": "sleeping", "angry": "something broke", "happy": "passed", "waiting": "needs you"}
+	for i in list.size():
+		var a: AgentBot = AgentBotScript.new()
+		var pos := Vector2(200 + (i % 3) * 520, 360 + (i / 3) * 380)
+		a.setup("mood-%s" % list[i], "producer", "", CLASS_COLORS["producer"], pos)
+		a.display_name = String(words[list[i]])
+		a.desk_size = Vector2(110, 26)
+		a.awake = true
+		a.scale = Vector2(2.4, 2.4)
+		a.set_look(look)
+		a.pinned_mood = String(list[i])
+		add_child(a)
+		agents[a.agent_name] = a
+	_gallery_rows = [["MOODS", []]]
 
 
 ## --showcase: the monster cast up close, some celebrating a PASS, some typing, one sulking
@@ -520,6 +572,8 @@ func _load_workspace() -> void:
 # ---------------------------------------------------------------- live events
 
 func _on_event(kind: String, data: Variant) -> void:
+	if _moods_mode:
+		return # the showcase shows fixed moods; live runs would walk into it
 	match kind:
 		"init":
 			if data is Dictionary and data.get("dispatcher") is Dictionary:
@@ -759,6 +813,10 @@ func _draw() -> void:
 	var font := ThemeDB.fallback_font
 	if not _gallery_rows.is_empty() and String(_gallery_rows[0][0]) == "SHOWCASE":
 		draw_string(font, Vector2(60, 56), "ALBERT WORLD  :  THE MONSTER CREW", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, WorldPalette.accent())
+		return
+	if not _gallery_rows.is_empty() and String(_gallery_rows[0][0]) == "MOODS":
+		draw_string(font, Vector2(60, 56), "ALBERT WORLD  :  MOODS", HORIZONTAL_ALIGNMENT_LEFT, -1, 22, WorldPalette.accent())
+		draw_string(font, Vector2(60, 84), "Working at the laptop, asleep through a usage limit, fuming when something breaks, hopping on a PASS, waiting when a card needs you.", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, WorldPalette.dim())
 		return
 	if not _gallery_rows.is_empty():
 		for row in _gallery_rows.size():

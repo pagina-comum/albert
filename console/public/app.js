@@ -1217,15 +1217,47 @@ function renderTopbar() {
 
 /* ---------------- FLEET ---------------- */
 
+// How an agent looks right now (looks.js animates each mood): working while it holds an open
+// span or dispatch; angry for a few minutes after its work failed or was blocked; happy for a
+// moment after it passed; asleep while its run waits out a usage limit or after half an hour
+// with nothing to do; idle otherwise.
+const MOOD_ANGRY_MS = 4 * 60 * 1000;
+const MOOD_HAPPY_MS = 90 * 1000;
+const MOOD_SLEEP_MS = 30 * 60 * 1000;
+function agentMood(name, isWorking) {
+  const now = Date.now();
+  const run = state.runs.find((r) => r.id === state.activeRunId);
+  if (run && run.status === 'sleeping') return 'sleeping';
+  if (isWorking) return 'working';
+  const feed = state.feeds.get(state.activeRunId) || [];
+  for (const ev of feed) { // newest first
+    if (canonAgent(ev.actor) !== name || ev.ms == null) continue;
+    const verdict = ev.phase === 'end' || /\.result$/.test(ev.type) || ev.type === 'task.failed' || ev.type === 'task.done';
+    if (!verdict) continue;
+    const text = `${ev.span_status || ''} ${(ev.data && ev.data.verdict) || ''} ${ev.type}`;
+    const bad = /\b(fail|failed|blocked|error)\b/i.test(text) && !/rate_limited/.test(text);
+    if (bad && now - ev.ms < MOOD_ANGRY_MS) return 'angry';
+    if (!bad && now - ev.ms < MOOD_HAPPY_MS) return 'happy';
+    break;
+  }
+  const seen = state.lastSeen.get(name);
+  if (!seen || now - seen > MOOD_SLEEP_MS) return 'sleeping';
+  return 'idle';
+}
+const MOOD_PILL = { working: ['WORKING', 'sp-work'], sleeping: ['ASLEEP', 'sp-idle'], angry: ['FAILED', 'sp-err'], happy: ['PASSED', 'sp-ok'], waiting: ['WAITING', 'sp-work'], idle: ['IDLE', 'sp-idle'] };
+
 function agentCard(agent, isWorking) {
   const card = addCorners(el('article', 'agent-card panel' + (isWorking ? ' working' : '')));
   card.dataset.agent = agent.name;
+  card.dataset.cls = agent.class || '';
 
   // Agents wear their look (looks.js) once it has loaded; A.L.B.E.R.T. keeps the core glyph.
   const looks = window.AlbertLooks;
+  const mood = agentMood(agent.name, isWorking);
+  card.dataset.mood = mood;
   if (looks && looks.ready && canonAgent(agent.name) !== ALBERT_ID) {
     const wrap = el('div', 'emblem emblem-avatar');
-    wrap.appendChild(looks.avatar(agent.name, { size: 64, cls: agent.class }));
+    wrap.appendChild(looks.avatar(agent.name, { size: 64, cls: agent.class, mood }));
     card.appendChild(wrap);
   } else {
     const emblem = svg('svg', { class: 'emblem', viewBox: '0 0 64 64', 'aria-hidden': 'true' });
@@ -1242,7 +1274,8 @@ function agentCard(agent, isWorking) {
   body.appendChild(el('p', 'agent-role', agent.role || ''));
 
   const meta = el('div', 'agent-meta');
-  meta.appendChild(el('span', 'status-pill ' + (isWorking ? 'sp-work' : 'sp-idle'), isWorking ? 'WORKING' : 'IDLE'));
+  const [pillText, pillCls] = MOOD_PILL[mood] || MOOD_PILL.idle;
+  meta.appendChild(el('span', 'status-pill ' + pillCls, pillText));
   const hb = el('span', 'hb num', fmtRel(state.lastSeen.get(agent.name)));
   hb.dataset.hb = agent.name;
   meta.appendChild(el('span', 'hb-label', 'HB'));
@@ -1350,11 +1383,20 @@ function patchFleet() {
     const name = card.dataset.agent;
     const isW = working.has(name);
     card.classList.toggle('working', isW);
+    const mood = agentMood(name, isW);
     const pill = $('.status-pill', card);
     if (pill) {
-      pill.textContent = isW ? 'WORKING' : 'IDLE';
-      pill.className = 'status-pill ' + (isW ? 'sp-work' : 'sp-idle');
+      const [pillText, pillCls] = MOOD_PILL[mood] || MOOD_PILL.idle;
+      pill.textContent = pillText;
+      pill.className = 'status-pill ' + pillCls;
     }
+    // Swap the avatar only when the mood changes, so its animation does not restart each patch.
+    const wrap = $('.emblem-avatar', card);
+    if (wrap && card.dataset.mood !== mood && window.AlbertLooks && window.AlbertLooks.ready) {
+      wrap.textContent = '';
+      wrap.appendChild(window.AlbertLooks.avatar(name, { size: 64, cls: card.dataset.cls || undefined, mood }));
+    }
+    card.dataset.mood = mood;
     const hb = $('[data-hb]', card);
     if (hb) hb.textContent = fmtRel(state.lastSeen.get(name));
   }

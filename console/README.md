@@ -112,7 +112,14 @@ header with 421 (DNS-rebinding guard).
    daily spend stacked by customer, budgets with pause and resume, the model tier split and
    the most expensive runs. 7, 30 or 90 days. See `docs/workspace.md`.
 9. **Looks** - every agent's look (body, eyes, accessory, style, color) and every customer's
-   and project's floor, edited in place. See `docs/workspace.md`.
+   and project's floor, edited in place, and a MOODS strip that shows any agent in every mood.
+   See `docs/workspace.md`.
+
+Avatars everywhere act out a mood (see `world/README.md`): in Fleet from the agent's spans and
+verdicts (asleep after 30 minutes without activity), on board cards from the card's column
+(working in progress, waiting when it needs you, angry when blocked, happy for a day after
+done), and on HOME from the run's status. People who ask their system for less motion get the
+faces without the animation.
 
 The rail shows Home, Fleet, Board, World, Costs and Looks; Home opens first. **OPS** opens a menu with Trace, Comms,
 Sessions and Graph; the button shows which of them is open. Arrow keys, Home and End move in

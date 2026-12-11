@@ -59,7 +59,34 @@ xvfb-run godot --path world --rendering-driver opengl3 -- --gallery --theme=ligh
 
 ![Every look: bodies, eyes, accessories and colors](../previews/looks-gallery-dark.png)
 
-The monsters up close, happy, busy and sad:
+### Moods
+
+Every agent acts out what it is doing, in the world and on every avatar in the console:
+
+| Mood | When | What you see |
+|---|---|---|
+| working | it holds an open span | types with both hands, the screen glows, code drifts up, a sweat drop now and then |
+| sleeping | its run waits out a usage limit, or it has had nothing to do for 75 seconds | eyes shut, slow deep breaths, head lolls, Zs float up, a little snore |
+| angry | a FAIL or BLOCKED verdict lands on its work (4.5 seconds) | scowl, red flush, a throbbing anger mark, steam, stamping its feet |
+| happy | a PASS lands on its work (3 seconds) | hops with a squash on landing, "^ ^" eyes, grin, sparkles |
+| waiting | its run is paused at a checkpoint for you | sways, a question mark bobs above its head |
+| idle | none of the above | breathes and blinks |
+
+New work wakes a sleeper and calms an angry agent. To see every mood side by side:
+
+```
+xvfb-run godot --path world --rendering-driver opengl3 -- --moods --moods-agent=loop-worker \
+  --console=http://127.0.0.1:4400 --screenshot=/tmp/moods.png --after=3
+```
+
+In a browser, `/world/?moods=1` shows the same. The console's LOOKS tab has a MOODS strip for
+any agent.
+
+![One agent in every mood in the world](../previews/world-moods-dark.gif)
+
+![The same moods on the console's avatars](../previews/moods-console-dark.gif)
+
+The monsters up close, happy, busy and angry:
 
 ```
 xvfb-run godot --path world --rendering-driver opengl3 -- --showcase --theme=dark \

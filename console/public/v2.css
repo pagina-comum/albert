@@ -344,13 +344,8 @@
 .look-msg { font-size: var(--fs-xs); }
 .floor-preview { height: 110px; display: flex; align-items: flex-end; justify-content: center; }
 .floor-mini { display: flex; gap: var(--s2); }
-/* a working avatar bobs like it types in the world, instead of the glyph's fade pulse */
+/* a working avatar animates through its mood (below), not the glyph's fade pulse */
 .agent-card.working .emblem.emblem-avatar { animation: none; }
-.agent-card.working .emblem-avatar .avatar { animation: avatar-bob 0.45s ease-in-out infinite alternate; }
-@keyframes avatar-bob { from { transform: translateY(1px); } to { transform: translateY(-2px); } }
-@media (prefers-reduced-motion: reduce) {
-  .agent-card.working .emblem-avatar .avatar { animation: none; }
-}
 /* narrow columns: let the run link and its status stack instead of squeezing the id to one letter */
 .board-card-foot { flex-wrap: wrap; }
 .board-card-foot .board-run { flex: 1 1 100%; min-width: 0; }
@@ -619,3 +614,103 @@ button.home-todo:hover .home-todo-title { color: var(--cyan-hi); }
 @media (max-width: 1100px) {
   .home-grid { grid-template-columns: 1fr; }
 }
+
+/* ================= 2.5: avatar moods =================
+   looks.js draws every agent with a mood: idle, working, sleeping, angry, happy, waiting.
+   .av-rig is the body (moves as one), .av-eyes blinks, .av-fx holds what floats around it.
+   Each avatar carries --av-phase so a grid of agents never moves in step. */
+.avatar { overflow: visible; }
+.avatar .av-rig, .avatar .av-eyes, .avatar .av-fx * { transform-box: fill-box; }
+.avatar .av-rig { transform-origin: 50% 100%; animation: av-breathe 3.6s ease-in-out infinite; animation-delay: var(--av-phase, 0s); }
+.avatar .av-eyes { transform-origin: 50% 50%; animation: av-blink 4.6s infinite; animation-delay: var(--av-phase, 0s); }
+@keyframes av-breathe { 0%, 100% { transform: scale(1, 1); } 50% { transform: scale(1.015, 0.985); } }
+@keyframes av-blink { 0%, 95%, 100% { transform: scaleY(1); } 97% { transform: scaleY(0.12); } }
+
+/* working: bounces while typing on a laptop, screen flickers, code scrolls, a sweat drop */
+.avatar.mood-working .av-rig { animation: av-type 0.32s ease-in-out infinite alternate; }
+.avatar.mood-working .av-eyes { animation: av-glance 3.2s ease-in-out infinite; animation-delay: var(--av-phase, 0s); }
+.avatar .av-hand { transform-origin: 50% 50%; }
+.avatar .av-hand-l { animation: av-tap 0.22s ease-in-out infinite alternate; }
+.avatar .av-hand-r { animation: av-tap 0.22s ease-in-out infinite alternate-reverse; }
+.avatar .av-screen { animation: av-flicker 1.1s steps(3) infinite; }
+.avatar .av-code { transform-origin: 0 50%; animation: av-code 1.4s ease-in-out infinite; }
+.avatar .av-code2 { animation-delay: -0.45s; }
+.avatar .av-code3 { animation-delay: -0.9s; }
+.avatar .av-sweat { animation: av-sweat 2.6s ease-in infinite; animation-delay: var(--av-phase, 0s); }
+@keyframes av-type { from { transform: translateY(0.6px) scale(1.02, 0.98); } to { transform: translateY(-1.6px) scale(0.99, 1.01); } }
+@keyframes av-glance { 0%, 40%, 100% { transform: translate(0, 1px); } 50%, 90% { transform: translate(1.5px, 1.5px); } }
+@keyframes av-tap { from { transform: translateY(0); } to { transform: translateY(-2.2px); } }
+@keyframes av-flicker { 0% { opacity: 0.95; } 50% { opacity: 0.7; } 100% { opacity: 0.88; } }
+@keyframes av-code { 0% { transform: scaleX(0.2); } 60%, 100% { transform: scaleX(1); } }
+@keyframes av-sweat { 0%, 55% { opacity: 0; transform: translateY(-2px); } 65% { opacity: 0.95; } 100% { opacity: 0; transform: translateY(7px); } }
+
+/* sleeping: slow deep breaths, head droops, Zs drift up and fade, a tiny snore */
+.avatar.mood-sleeping .av-rig { animation: av-sleep 3.8s ease-in-out infinite; animation-delay: var(--av-phase, 0s); }
+.avatar.mood-sleeping .av-eyes { animation: none; }
+.avatar .av-z { fill: var(--violet, #b07cff); font-family: var(--mono, monospace); font-weight: 700; opacity: 0; animation: av-z 3s ease-out infinite; }
+.avatar .av-z2 { animation-delay: 1s; }
+.avatar .av-z3 { animation-delay: 2s; }
+.avatar .av-snore { transform-box: fill-box; transform-origin: 50% 50%; animation: av-snore 3.8s ease-in-out infinite; animation-delay: var(--av-phase, 0s); }
+@keyframes av-sleep { 0%, 100% { transform: rotate(-3deg) scale(1, 1); } 50% { transform: rotate(-5deg) scale(1.04, 0.96); } }
+@keyframes av-z { 0% { opacity: 0; transform: translate(0, 4px) scale(0.6); } 25% { opacity: 1; } 100% { opacity: 0; transform: translate(5px, -9px) scale(1.1); } }
+@keyframes av-snore { 0%, 100% { transform: scale(0.7); } 50% { transform: scale(1.3); } }
+
+/* angry: shakes, flushes red, a throbbing anger mark, steam puffs out of the head */
+.avatar.mood-angry .av-rig { animation: av-shake 1.6s linear infinite; animation-delay: var(--av-phase, 0s); }
+.avatar .av-flush { opacity: 0.12; animation: av-flush 1.6s ease-in-out infinite; mix-blend-mode: multiply; }
+.avatar .av-vein { transform-origin: 50% 50%; animation: av-vein 0.8s ease-in-out infinite; }
+.avatar .av-steam { opacity: 0; animation: av-steam 1.2s ease-out infinite; }
+.avatar .av-steamr { animation-delay: 0.6s; }
+@keyframes av-shake {
+  0%, 40%, 100% { transform: translateX(0) rotate(0); }
+  5% { transform: translateX(-1.6px) rotate(-2deg); } 10% { transform: translateX(1.6px) rotate(2deg); }
+  15% { transform: translateX(-1.4px) rotate(-1.5deg); } 20% { transform: translateX(1.4px) rotate(1.5deg); }
+  25% { transform: translateX(-1px); } 30% { transform: translateX(1px); }
+}
+@keyframes av-flush { 0%, 100% { opacity: 0.1; } 50% { opacity: 0.3; } }
+@keyframes av-vein { 0%, 100% { transform: scale(0.85); } 50% { transform: scale(1.2); } }
+@keyframes av-steam { 0% { opacity: 0.9; transform: translateY(0) scale(0.6); } 100% { opacity: 0; transform: translateY(-9px) scale(1.6); } }
+
+/* happy: hops with a squash on landing, sparkles twinkle around */
+.avatar.mood-happy .av-rig { animation: av-hop 0.9s cubic-bezier(0.3, 0, 0.4, 1) infinite; animation-delay: var(--av-phase, 0s); }
+.avatar.mood-happy .av-shadow { transform-box: fill-box; transform-origin: 50% 50%; animation: av-hop-shadow 0.9s cubic-bezier(0.3, 0, 0.4, 1) infinite; animation-delay: var(--av-phase, 0s); }
+.avatar.mood-happy .av-eyes { animation: none; }
+.avatar .av-spark { transform-origin: 50% 50%; animation: av-spark 1.4s ease-in-out infinite; }
+.avatar .av-spark2 { animation-delay: -0.45s; }
+.avatar .av-spark3 { animation-delay: -0.9s; }
+@keyframes av-hop {
+  0%, 100% { transform: translateY(0) scale(1.06, 0.94); }
+  15% { transform: translateY(0) scale(0.96, 1.05); }
+  45% { transform: translateY(-7px) scale(0.98, 1.03); }
+  75% { transform: translateY(0) scale(1.04, 0.96); }
+}
+@keyframes av-hop-shadow { 0%, 15%, 75%, 100% { transform: scale(1); opacity: 1; } 45% { transform: scale(0.7); opacity: 0.55; } }
+@keyframes av-spark { 0%, 100% { transform: scale(0.3) rotate(0); opacity: 0.2; } 50% { transform: scale(1.1) rotate(45deg); opacity: 1; } }
+
+/* waiting: sways side to side, a question mark bobs above */
+.avatar.mood-waiting .av-rig { animation: av-sway 2.4s ease-in-out infinite; animation-delay: var(--av-phase, 0s); }
+.avatar .av-q { fill: var(--gold, #f2c230); font-family: var(--mono, monospace); font-weight: 700; transform-origin: 50% 100%; animation: av-q 1.2s ease-in-out infinite; }
+@keyframes av-sway { 0%, 100% { transform: rotate(-3deg); } 50% { transform: rotate(3deg); } }
+@keyframes av-q { 0%, 100% { transform: translateY(0) rotate(-6deg); } 50% { transform: translateY(-3px) rotate(6deg); } }
+
+/* still pictures for people who asked for less motion: the faces and marks stay */
+@media (prefers-reduced-motion: reduce) {
+  .avatar *, .avatar .av-fx * { animation: none !important; }
+  .avatar .av-z1, .avatar .av-z2 { opacity: 0.9; }
+  .avatar .av-steam { opacity: 0.6; }
+  .avatar .av-spark { opacity: 1; }
+}
+
+/* LOOKS: try every mood on the agent being edited */
+.look-moods { display: flex; flex-wrap: wrap; gap: var(--s1); justify-content: center; }
+.look-moods .board-chip-btn.on { border-color: var(--cyan); color: var(--cyan); }
+.mood-strip { display: grid; grid-template-columns: repeat(6, 1fr); gap: var(--s2); }
+.mood-strip figure { margin: 0; display: flex; flex-direction: column; align-items: center; gap: 2px; }
+.mood-strip figcaption { font-size: var(--fs-xs); color: var(--dim); letter-spacing: .08em; text-transform: uppercase; }
+/* Fleet pills for the moods that are not plain working or idle */
+.status-pill.sp-err { color: var(--red); border-color: var(--red-45); background: var(--red-12); }
+.status-pill.sp-ok { color: var(--green); border-color: var(--green-40); background: var(--green-12); }
+.look-moods-panel { position: relative; padding: var(--s3); margin-bottom: var(--s3); }
+.look-moods-panel .looks-head { display: flex; align-items: center; justify-content: space-between; gap: var(--s2); }
+.mood-strip { padding-top: var(--s2); }
+@media (max-width: 900px) { .mood-strip { grid-template-columns: repeat(3, 1fr); } }
