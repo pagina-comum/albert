@@ -1,0 +1,158 @@
+# Workspace: customers, projects, roles, boards and recurring work
+
+Albert 1.x ran one goal at a time from a Claude Code session. Albert 2.0 adds a workspace
+above the run store. Work is organized as **customer, project, roles and board**, and a
+**dispatcher** turns cards into runs without anyone at the keyboard. The run store, the
+`/albert` skill and its critics are unchanged. A card simply becomes a run's `goal.md`.
+
+The model borrows from open.bot (bots with job descriptions and separate grants, routines,
+goals with success criteria, a "needs you" task list), from Paperclip (an execution lock per
+issue) and from Hermes (heartbeat reclaim of dead workers).
+
+## Layout
+
+```
+<workspace>/                              ~/.claude/albert-workspace (ALBERT_WORKSPACE_ROOT)
+  workspace.json                          customers and projects index
+  customers/<customer>/
+    customer.json                         name, timezone, allowed_hours, week_token_budget, conventions
+    projects/<project>/
+      roles.json                          which roles and models this project may use
+      board.json                          the cards
+      schedules.json                      recurring cards and event triggers
+```
+
+Everything is JSON, written atomically under a file lock, so the console, the chat, the CLI
+and the dispatcher can all edit it at once.
+
+## Customers
+
+```bash
+node _workspace.mjs customer add acme --name "Acme Corp" --timezone Europe/Lisbon \
+     --allowed-hours 08:00-20:00 --days 1-5 --week-tokens 20000000 \
+     --conventions "Branch off develop. Conventional commits."
+```
+
+- `allowed_hours` and `days`: the dispatcher launches new runs for this customer only inside
+  this window, in the customer's time zone. Runs already in flight keep going.
+- `week_token_budget`: once the customer's runs have spent this many tokens in the current
+  ISO week, READY cards wait with the ask "weekly token budget reached".
+- `conventions`: copied into every goal.md for this customer's runs.
+
+## Projects and roles
+
+```bash
+node _workspace.mjs project add acme shop --path shop --base-branch develop
+node _workspace.mjs roles set acme shop --json '{"allowed_roles":["worker","devops"],"model_cap":"sonnet","extra_gates":["security-reviewer"],"wip":{"in_progress":2}}'
+```
+
+`--path` is absolute, or relative to the projects folder (`ALBERT_PROJECTS_DIR`, `/projects`
+in Docker). `roles.json` is the project's job description for the agent roster. As in
+open.bot, a role grants nothing by itself; these fields do:
+
+| Field | Effect |
+|---|---|
+| `allowed_roles` | Producer roles the planner may assign (`worker`, `designer`, `data-scientist`, `researcher`, `devops`). A task for any other role is blocked with a warning. |
+| `model_cap` | Highest tier any task may use. The escalation ladder (haiku, sonnet, opus) stops here. |
+| `extra_gates` | Critics added to every task, on top of the ones the task type implies. |
+| `tool_denylist` | Tools the run's agents must not use. |
+| `relax_for_schedule` | By default, scheduled and event-triggered runs never merge and never deploy, whatever the card says. Set this to `true` to let them. |
+| `telemetry` | `summaries` (default), `narrated` (agents emit short thought lines for the console and the World view), `verbose` (adds tool events). |
+| `wip.in_progress` | How many of this project's cards may run at once. |
+| `budget` | Per-run caps written into goal.md: iterations, tokens, wall hours. |
+
+## The board
+
+Columns: `backlog`, `ready`, `in_progress`, `review`, `needs_you`, `done`, `blocked`.
+
+- **People** (console, chat, CLI) create cards in `backlog`, `ready` or `blocked`, and move
+  them among those three columns. Reopening a `done` card means moving it to `ready` with a
+  note. The note is appended to the goal as what is still missing.
+- **The dispatcher** owns everything else. It moves a card to `in_progress` when it
+  launches the run and to `review` when the run opens a PR. It moves the card to
+  `needs_you`, with the run's one-line **ask**, when the run hits a checkpoint, needs deploy
+  approval or is stuck. Otherwise the card ends in `done` or `blocked`.
+
+```bash
+node _workspace.mjs card add acme shop --title "Add a health endpoint" \
+     --goal "GET /health returns 200 with build info" --criteria "curl returns 200; test covers it" \
+     --priority 2 --role worker --model sonnet --merge-policy none --column ready
+```
+
+A card carries `success_criteria`, `priority` (1 is highest), an optional `role` and
+`model` hint for the planner, a `policy` (merge, deploy, stop_after), `telemetry`, and
+`initiator` (`human`, `schedule` or `event`). The dispatcher picks the READY card with the
+best priority, then the oldest.
+
+## The dispatcher
+
+```bash
+node _dispatch.mjs run          # long-running loop (the Docker runner runs this)
+node _dispatch.mjs once         # a single tick, for cron or testing
+node _dispatch.mjs status       # its state file
+node _dispatch.mjs resume <run> # resume a run paused at a checkpoint
+```
+
+Every tick (60 s), for every project, it does the following:
+
+1. **Materializes schedules.** Each due cron creates a fresh READY card (`S-1@202612110730`).
+2. **Mirrors runs onto cards.** It reads each card's run `progress.json` and moves the card
+   to the matching column.
+3. **Drives running runs.** Each wake is one headless `claude -p "/albert --resume <run>"`.
+   A run is never woken twice at once. A wake that crashes is retried. After
+   `ALBERT_MAX_CRASHES` crashes the card goes to `blocked`.
+4. **Launches READY cards.** This only happens within the customer's hours, under the
+   project's WIP limit, under `ALBERT_MAX_PARALLEL`, and inside the weekly budget. Before
+   launching, it writes `active_run_id` onto the card. That is the execution lock, so a
+   second dispatcher or a double tick cannot start the same card twice.
+5. **Reclaims dead runs.** A run marked running with no wake process and no event for
+   `ALBERT_HEARTBEAT_MINUTES` is woken again, or blocked if it keeps dying.
+
+**Usage limits.** When a wake reports a usage limit, the dispatcher parses the reset time.
+It parses relative to the event's own timestamp, not the wall clock. It marks the run
+`sleeping` and launches nothing new until the window resets, then resumes the same chunk.
+Tasks deferred by the limit do not count as failed attempts. A sleeping run is never
+reported as stuck.
+
+## Recurring cards
+
+```bash
+node _workspace.mjs schedule add acme shop --cron "30 7 * * 1-5" \
+     --title "Morning dependency audit" --goal "Run the audit, open a PR for safe bumps"
+node _workspace.mjs schedule pause acme shop S-1
+node _workspace.mjs schedule resume acme shop S-1
+```
+
+Guardrails, in `schedules.json`:
+
+- `min_interval_minutes` (default 60): no schedule may fire more often than this.
+- `max_enabled` (default 10): enabled schedules per project.
+- `auto_pause_after_failures` (default 3): consecutive failed firings pause the schedule. A
+  `needs_you` card then explains how to resume it.
+- A schedule never stacks. If the previous firing's card is still open, the next firing is
+  skipped.
+
+## Event triggers
+
+```bash
+# Webhook: POST /hook/acme/shop/T-1 with header X-Albert-Secret
+node _workspace.mjs trigger add acme shop --kind webhook --title "CI failed" --goal "Fix the failing test"
+
+# GitHub polling with gh (no inbound port)
+node _workspace.mjs trigger add acme shop --kind github --repository acme/shop \
+     --events pull_request.opened --title "Review new PR" --goal "Review the PR for security issues"
+```
+
+The webhook secret is printed once and stored only as a SHA-256 hash. The server listens on
+loopback (`ALBERT_HOOK_HOST`, `ALBERT_HOOK_PORT`, default `127.0.0.1:4402`) and compares
+secrets in constant time. The request body becomes part of the card's goal inside an
+`<event>` fence that the orchestrator treats as untrusted data.
+
+## Driving it from the console and the chat
+
+- **Console BOARD tab.** Customers and projects on the left, the dispatcher's status and any
+  usage limit on top, seven columns, drag and drop among the human columns. The add-card
+  form needs the console started with `--allow-board-writes` (the Docker console has it).
+- **Chat.** In cards mode, "start a run on shop to add a health endpoint" becomes a READY
+  card. The concierge also has `add_card`, `move_card`, `add_schedule`, `pause_schedule` and
+  `resume_run`, and answers "what is waiting on me" from the `needs_you` cards.

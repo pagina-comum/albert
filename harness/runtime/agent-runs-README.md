@@ -17,9 +17,20 @@ committed into that project's own git repo; only the bookkeeping below is global
   - `events.jsonl` - append-only activity stream, one JSON event per line, written via `_emit.mjs`; the Albert Console tails it.
   - `inbox/` - pending chat messages to the orchestrator, one JSON file each, written via `_inbox.mjs` (see Chat inbox below); consumed ones move to `inbox/processed/`.
   - `iterations/<n>/` - per-iteration verdict.json plus captured verify stdout and exit codes.
+  - `rate_limit.json` - present while the run is `sleeping`: the limit text, the parsed reset time and `wake_at`.
+  - `stream/wake-NNNN.jsonl` - the raw stream of each headless wake the dispatcher ran (capped by `ALBERT_MAX_STREAM_BYTES`).
+- `_rate_limit.json` - store-wide usage limit: while present and not expired, the dispatcher launches nothing new.
+- `_dispatcher.json` - the dispatcher's state, rewritten every tick: live wake processes, crash counts, GitHub poll cursors, pause reason. The console reads it for the BOARD tab.
+- Runtime modules, installed next to the data: `_store.mjs` (shared paths, atomic writes, locks), `_emit.mjs`, `_inbox.mjs`, `_limits.mjs` (usage-limit detection and reset parsing), `_cron.mjs`, `_workspace.mjs` (customers, projects, boards), `_dispatch.mjs` (the dispatcher), `_trace.mjs` (spans and OTLP), `_hook.mjs` (the optional tracing hook).
+
+Run statuses: `queued`, `running`, `sleeping` (waiting out a usage limit, never counted as stuck),
+`checkpoint`, `awaiting_deploy_approval`, `stuck`, `budget_exhausted`, `converged`, `done`,
+`stopped`, `failed`.
 
 ## Using it
 
+- From a board card (what the dispatcher runs, one process per wake):
+  `/albert --card <customer>/<project>/<card-id> --run-id <id> --project <path> --driver dispatcher`
 - Supervised: `/albert "<goal>" [--project <path>]`
 - Unattended: `/loop /albert "<goal>"` (self-paced; stops and notifies at a terminal state)
 - Resume after a pause or context reset: `/albert --resume <run-id>`
@@ -71,6 +82,26 @@ shell (all forms below verified on this box, Node v26):
   ```
 
 Other arguments containing spaces (typically `<summary>`) only need normal quoting in either shell.
+
+## Spans
+
+```
+node _emit.mjs span start <run-id> <type> <actor> <target> <summary> [jsonData] [--parent <span-id>] [--span <id>]
+node _emit.mjs span end   <run-id> <span-id> [--result ok|fail|blocked|rate_limited] [--summary <text>]
+```
+
+`span start` prints the span id. `span end` copies type, actor, target and parent from the
+start line and adds `duration_ms`. Every event carries `trace_id` (the run id), `span_id`,
+`parent_id` and `phase`. See `docs/tracing.md` in the repo.
+
+## Usage limits
+
+```
+node _limits.mjs check --text "<text>" [--at <iso-time>]   # does this text report a usage limit? prints the parsed reset
+node _limits.mjs record [<run-id>] --resets-at <iso-time> [--type <kind>]   # mark a run, or with no run id the whole store, as sleeping
+node _limits.mjs status [<run-id>]
+node _limits.mjs clear  [<run-id>]
+```
 
 ## Chat inbox
 

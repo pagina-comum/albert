@@ -71,9 +71,20 @@ run-forever supervisor, then kills the port owner.
 
 | Flag | Default | Meaning |
 |------|---------|---------|
-| `--port N` | `4400` | HTTP listen port on 127.0.0.1 |
-| `--store <path>` | `%USERPROFILE%\.claude\agent-runs` | Run store root |
-| `--agents <path>` | `%USERPROFILE%\.claude\agents` | Agent definitions dir (`loop-*.md`) |
+| `--port N` | `4400` | HTTP listen port |
+| `--host H` | `127.0.0.1` | Listen address. The Docker image uses `0.0.0.0` inside the container and publishes on host loopback. |
+| `--store <path>` | `~/.claude/agent-runs` | Run store root |
+| `--agents <path>` | `~/.claude/agents` | Agent definitions dir (`loop-*.md`) |
+| `--projects <path>` | `~/.claude/projects` | Claude Code transcripts to tail |
+| `--workspace <path>` | `~/.claude/albert-workspace` | Customers, projects and boards |
+| `--runtime <path>` | the store, else `../harness/runtime` | Where `_workspace.mjs` and `_trace.mjs` are loaded from |
+| `--world <path>` | `console/world` | The Godot web export served at `/world/` |
+| `--allow-board-writes` | off | Lets the BOARD tab add cards and move them among backlog, ready and blocked |
+| `--poll MS` | `0` (or `ALBERT_CONSOLE_POLL_MS`) | Also poll the store and workspace, for mounts that do not deliver file events |
+
+`ALBERT_CONSOLE_ALLOWED_HOSTS` adds host names the console answers to. By default it serves
+only `localhost`, `127.0.0.1`, `[::1]` and `host.docker.internal`, and refuses any other Host
+header with 421 (DNS-rebinding guard).
 
 ## Views
 
@@ -85,6 +96,12 @@ run-forever supervisor, then kills the port owner.
    hex nodes, connectors flowing gold on activity.
 4. **Sessions** - two groups: **harness runs** (goal, tasks, progress notes, ledger, per-iteration
    logs) and **Claude Code sessions** (every session in every project, with a DELEGATION panel).
+5. **Board** - the workspace: customers and projects, seven Kanban columns, the dispatcher's state
+   (up, down, not launching, usage limit), and each project's schedules and triggers. See
+   `docs/workspace.md`.
+6. **Trace** - one run as a flame chart of spans, who is working now, and the agents' narration.
+   See `docs/tracing.md`.
+7. **World** - the Godot office view (`world/`), when its web export is present.
 
 ## Claude Code session tracking
 
@@ -110,5 +127,13 @@ counts Bash calls by tool name, not what they ran).
 
 - `GET /api/roster`, `GET /api/runs`, `GET /api/runs/:id`, `GET /api/runs/:id/logs/:n/:file`
 - `GET /api/sessions`, `GET /api/sessions/:id`
-- `GET /events` - Server-Sent Events: `init` snapshot, then `harness`/`state` (run store) and
-  `session`/`session-state` (Claude Code sessions), with heartbeats.
+- `GET /events` - Server-Sent Events: `init` snapshot, then `harness`/`state` (run store),
+  `session`/`session-state` (Claude Code sessions), and `board`/`workspace`/`dispatcher`, with
+  heartbeats.
+- `GET /api/config` - which optional parts are present (`world`, `workspace`, `trace`, `board_writes`).
+- `GET /api/workspace`, `GET /api/dispatcher`
+- `GET /api/customers/:c/projects/:p/board` - project, roles, board, schedules (trigger secrets never included)
+- `POST /api/customers/:c/projects/:p/cards` and `POST .../cards/:id/move` - only with
+  `--allow-board-writes` and the header `X-Albert-Board: 1`
+- `GET /api/runs/:id/trace` and `GET /api/runs/:id/trace.otlp`
+- `GET /world/...` - the Godot web export

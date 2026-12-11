@@ -41,6 +41,27 @@ This repo is three cooperating pieces:
 
 Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 
+### New in 2.0
+
+- **Customers, projects, roles and a Kanban board.** Organize work as customer, project,
+  roles and cards. A dispatcher turns READY cards into runs with nobody at the keyboard, inside
+  each customer's allowed hours and weekly token budget. See [docs/workspace.md](docs/workspace.md).
+- **Recurring work and event triggers.** Cron schedules materialize a fresh card per firing
+  and pause themselves after repeated failures. Webhooks and GitHub polling turn CI failures
+  or new PRs into cards.
+- **Sleeps through usage limits.** When a run hits a usage limit, Albert parses the reset
+  time, marks the run `sleeping`, and resumes the same chunk when the window opens.
+  Deferred tasks are never counted as failures.
+- **Tracing.** Every run is a trace and every agent dispatch, critic and wake is a span: a
+  flame chart in the console, OTLP export to Grafana Tempo. See [docs/tracing.md](docs/tracing.md).
+- **Albert World.** A Godot 4 view of the run as an office. Agents sit at desks while they
+  work, critics walk over to review, verdicts land as stamps, and opt-in narration shows what
+  each agent is doing in a speech bubble. See [world/README.md](world/README.md).
+- **Docker Desktop.** `docker compose up -d` runs the console and an always-on runner
+  against your projects folder. See [docs/docker.md](docs/docker.md).
+- **Linux and macOS.** `./install.sh` installs the harness, and paths are forward-slash
+  everywhere.
+
 ---
 
 ## See it
@@ -67,7 +88,53 @@ conversation (and in the Comms feed).
 
 ![Chat dock over the graph view: the user steers task priorities and A.L.B.E.R.T. acknowledges](assets/chat.png)
 
+**Board**: customers and projects on the left, seven columns from BACKLOG to BLOCKED, the
+dispatcher's state, and the project's recurring cards and triggers.
+
+![Board view: an Acme Retail project with cards in backlog, ready, in progress and blocked, plus a weekday schedule and a GitHub trigger](assets/board.png)
+
+**Trace**: one run as a flame chart of wakes, chunks, producers and critics, with who is
+working right now and their narration.
+
+![Trace view: a run's spans as a flame chart, with the agents currently working and their narration](assets/trace.png)
+
+**World**: the same run in a Godot office, live over the console's event stream.
+
+![Albert World: agents at their desks grouped as planning, producers, critics and maintenance, with packets flowing to the core](assets/world.png)
+
 ---
+
+## Quickstart (Docker Desktop)
+
+```bash
+git clone https://github.com/Sdraugel/albert.git
+cd albert
+docker compose --profile demo up -d demo     # sample data on http://127.0.0.1:4499, no login needed
+
+cp .env.example .env                         # set ALBERT_PROJECTS_HOST_DIR and a Claude login
+docker compose up -d                         # console on http://127.0.0.1:4400, runner dispatching cards
+```
+
+Then put work on a board, either from the BOARD tab or like this:
+
+```bash
+docker compose exec runner node /home/albert/.claude/agent-runs/_workspace.mjs customer add acme
+docker compose exec runner node /home/albert/.claude/agent-runs/_workspace.mjs project add acme shop --path shop
+docker compose exec runner node /home/albert/.claude/agent-runs/_workspace.mjs card add acme shop \
+  --title "Add a health endpoint" --goal "GET /health returns 200 with build info" --column ready
+```
+
+Everything about credentials, platforms, webhooks and Grafana is in [docs/docker.md](docs/docker.md).
+
+## Quickstart (Linux and macOS, no Docker)
+
+```bash
+./install.sh --with-hooks                    # skill, agents, workflow, runtime and tracing hooks
+node console/server.mjs                      # http://127.0.0.1:4400
+node ~/.claude/agent-runs/_dispatch.mjs run  # optional: the dispatcher for boards and schedules
+```
+
+Or run `/albert "<goal>"` in any Claude Code session, exactly as on Windows.
 
 ## Quickstart (Windows)
 
@@ -190,7 +257,9 @@ forwards transcript bodies to the browser. The optional chat is a separate local
 `127.0.0.1:4401` that reuses your existing Claude Code login (no API keys stored); the
 console stays read-only, and every chat write travels through the run store on disk, never
 through the console server. The harness runs autonomous agents that edit code and (if you
-opt in) merge PRs, so run it on repos you can reset and review the goal policy first. Full
+opt in) merge PRs, so run it on repos you can reset and review the goal policy first. In
+Docker, the runner works only on the projects folder you mount, in `acceptEdits` mode with an
+explicit allowlist, and every port is published on `127.0.0.1` only. Full
 details, including the optional usage strip and the credential handling, are in
 [SECURITY.md](SECURITY.md).
 

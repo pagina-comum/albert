@@ -77,6 +77,51 @@ you do:
 - Deploys, migrations, and other irreversible steps stay gated behind `allow_deploy: true`
   in `goal.md`. Leave it off unless you mean it.
 
+## Albert 2.0: the runner, the dispatcher, webhooks and hooks
+
+The dispatcher launches runs without a person at the keyboard, so 2.0 adds these guards:
+
+- **Headless permissions.** Runs launched by the dispatcher use `--permission-mode
+  acceptEdits`, never `bypassPermissions`. In Docker the runner's `settings.json` carries an
+  explicit allowlist (git, gh, node and package managers, python, common shell tools) and
+  deny rules for credential files and force-pushes. A headless run cannot answer a prompt,
+  so anything outside the allowlist is denied.
+- **Initiator policy.** Cards created by a schedule or a trigger run with `merge_policy:
+  none` and `allow_deploy: false`, whatever the card says, unless the project sets
+  `relax_for_schedule`. Only a person can authorize an unattended merge or deploy.
+- **Execution lock.** The dispatcher writes the card's `active_run_id` before launching, so a
+  card cannot be started twice.
+- **Webhooks.** The trigger server binds to `127.0.0.1` by default; in Docker the port is
+  published on host loopback only. Each trigger has its own 256-bit secret, shown once and
+  stored only as a SHA-256 hash, compared in constant time. Bodies are capped in size and
+  reach the run inside an `<event>` fence that the orchestrator treats as untrusted data,
+  never as instructions.
+- **Tracing hook.** `_hook.mjs` reads only allowlisted metadata fields (event name, session,
+  agent id and type, tool name, duration, error type). It never reads `tool_input`,
+  `tool_response` or message text. It runs `async`, so it cannot block a session, and it
+  always exits 0.
+- **Narration** (`telemetry: narrated`) is a short line written by the agent for people. It
+  is never prompt or response text, and agents are told never to include secrets or file
+  contents in it.
+- **Console.** It answers only to `localhost`, `127.0.0.1`, `[::1]` and names you list in
+  `ALBERT_CONSOLE_ALLOWED_HOSTS`, so a DNS-rebinding page cannot reach it. Board writes are
+  off unless started with `--allow-board-writes`, need a custom header that cross-site pages
+  cannot send without a preflight, and can only create or move cards among backlog, ready and
+  blocked.
+
+### Docker
+
+- **Credentials.** The runner takes `CLAUDE_CODE_OAUTH_TOKEN`, the host login mounted
+  read-only at `/host-claude` and copied to the runner's home with mode 600, or
+  `ANTHROPIC_API_KEY`. Prefer the token: a login refreshed inside the container can
+  invalidate the refresh token on your own machine. `.env` is git-ignored; never commit it.
+- **Isolation.** The runner sees only your projects folder, the read-only credentials mount,
+  and its own volumes. It has no Docker socket. The console mounts the run store read-only
+  and holds no credentials.
+- **Ports.** Every published port is bound to `127.0.0.1`. Do not change that to reach the
+  console or webhooks from another machine. Use a tunnel you control, with its own
+  authentication.
+
 ## Known fragility (not a vulnerability, but know it)
 
 The console reads Claude Code's transcript format and an optional undocumented usage

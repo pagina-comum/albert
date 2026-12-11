@@ -128,7 +128,8 @@ export function toOtlp(trace, { serviceName = "albert", project = null } = {}) {
   const traceId = hex(trace.trace_id || "albert", 32);
   const attr = (key, value) => ({ key, value: typeof value === "number" ? { intValue: String(value) } : { stringValue: String(value) } });
   const spans = trace.spans.map((s) => {
-    const attributes = [attr("albert.actor", s.actor), attr("albert.target", s.target), attr("albert.summary", s.summary)];
+    // OTLP ids are hashes; the readable span id stays searchable as an attribute.
+    const attributes = [attr("albert.span_id", s.span_id), attr("albert.actor", s.actor), attr("albert.target", s.target), attr("albert.summary", s.summary)];
     if (s.task_id) attributes.push(attr("albert.task_id", s.task_id));
     if (s.chunk) attributes.push(attr("albert.chunk", s.chunk));
     if (s.result) attributes.push(attr("albert.result", s.result));

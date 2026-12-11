@@ -24,12 +24,18 @@ console never forwards prompt or response text, so neither can the world.
 ## Run it
 
 - **In the console (WORLD tab).** The Docker console image exports this project to the web and
-  serves it at `/world/`. Without Docker, export it yourself (needs Godot 4.8 with its export
-  templates installed):
+  serves it at `/world/`. Without Docker, export it yourself with Godot 4.8. Only the web
+  template is needed, and this fetches just that one file (about 10 MB) out of the 1.35 GB
+  template archive:
 
   ```
+  python3 tools/fetch-godot-web-template.py --version 4.8-stable \
+          --out ~/.local/share/godot/export_templates/4.8.stable
   godot --headless --path world --export-release "Web" ../console/world/index.html
   ```
+
+  On Windows the templates folder is `%APPDATA%\Godot\export_templates\4.8.stable`; on macOS
+  `~/Library/Application Support/Godot/export_templates/4.8.stable`.
 
   The console serves `console/world/` automatically (or pass `--world <dir>`).
 
