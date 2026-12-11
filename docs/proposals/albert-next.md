@@ -94,6 +94,13 @@ What you can show that the SVG cannot:
 - A clock and a budget gauge, with the rate-limit "sleep" state rendered as literally everyone
   going to sleep until `resets_at`.
 
+Precedent: `pknull/ccworkspace` ("Inference Inc.", Godot 4.5, MIT, alpha) does exactly this
+for Claude Code by reading transcripts; agents "spawn, claim desks, and type away". It reads
+transcript content, which Albert's privacy contract forbids, so it is a visual reference, not a
+code base to adopt. The broader genre (pixel-agents, Claude-Office, Clawffice, Claude Town) is
+all transcript-driven or hook-driven; none consumes a harness event stream, which is Albert's
+advantage: it already has structured, role-aware events.
+
 ### 3.2 Three ways to feed it, in order of preference
 
 **A. Web export embedded in the existing console (recommended first).** Godot's `JavaScriptBridge`
@@ -198,7 +205,47 @@ This is the W3C and OpenTelemetry shape; it costs four fields.
 
 ## 5. Rate limits: sleep instead of fail
 
-(See the research notes in section 5.2 for what the external tools do.)
+### 5.0 What sleepytoken and its neighbours do
+
+The repo you meant is almost certainly `erkamyaman/sleepytoken` (Rust, MIT, created
+2026-12-08, already past 800 stars). Its pitch is "your usage resets at 3am with 40% unused,
+spend it while you sleep": it runs several coding agents in parallel overnight, and when one
+hits its limit it hands the task to another agent and brings the first back when its window
+resets. The limit handling is the part worth borrowing:
+
+- **Two detection paths.** Before and between runs it reads the agent's own session logs:
+  for Claude it scans the six newest `~/.claude/projects/**/*.jsonl` files, walks the tail in
+  reverse, and treats a line with `isApiErrorMessage` or a non-null `error` as a limit if it
+  matches its regex set, taking the reset time from the line's own `timestamp`. During a run
+  it spawns `claude -p` with stdout and stderr merged into one log and regex-matches the last
+  3000 characters after exit; a clean exit with more than 4 KB of output can never be
+  mistaken for a limit.
+- **Reset parsing** (`parse_reset`) tries, in order: an epoch after `|` or `resets_at`
+  (Claude's `Claude AI usage limit reached|<epoch>` form), a relative duration after "try
+  again in / resets in", then a clock time after "resets / until" with am/pm, rolling to the
+  next day when the time has passed. Unparseable means a fixed `retry_minutes` fallback.
+- **Resume is file-based, not session-based.** It never uses `--resume` or `--continue`. The
+  task goes back to `pending`, the agent that was limited is recorded in `limited_by`, another
+  agent may take over by reading the task's `NOTES.md`, and a git checkpoint is committed
+  after every run and at 1% remaining quota. That is the same durable-state-on-disk
+  philosophy as Albert's run store, which is why the two compose well.
+- **A bug worth knowing.** Its first release used wall-clock time instead of the event's
+  timestamp when parsing "resets 5pm", so a stale message blocked Claude for up to seven days
+  (issue 41, fixed Dec 10). Albert must key reset times to the event timestamp too.
+
+Other tools in the same space and their signal: `terryso/claude-auto-resume` probes with
+`claude -p 'check'` and parses the epoch after `|`; `saaranshM/unsnooze` uses the
+`StopFailure` hook plus tmux scraping and resumes by session id; `claude-powernap` polls the
+same undocumented usage endpoint `/usage` reads, which Albert's own `usage-adapter.mjs`
+already rejected as fragile and a bot-protection bypass. Anthropic's desktop app now ships
+an "auto-continue when limits reset" checkbox, and there are open CLI feature requests for
+the same, so a native solution may arrive; design Albert's version so it can be switched
+off when it does.
+
+What Albert should take: the regex set and `parse_reset` logic (port to `_limits.mjs`, zero
+deps, with tests), the event-timestamp rule, and the "requeue, do not fail" outcome. What it
+should not take: the multi-vendor handoff. Albert's critics and gates assume one model family
+with known tiers; handing a half-done task to Codex would bypass the escalation ladder.
 
 ### 5.1 What happens today
 
@@ -313,9 +360,45 @@ turn them into `thought` and span events for that run without anyone reading tra
 `/albert` for each goal. The one-active-run-per-store constraint becomes one-active-run-per-
 project, which the store already supports because runs are keyed by run id.
 
-### 6.5 What to borrow from the external project
+### 6.5 What "open bot" turned out to be, and what to borrow
 
-(filled in below from the research results)
+No repository named OpenBot ships the Customers -> Projects -> Roles -> Tasks board you
+described. The likely referents, and what each actually has:
+
+| Project | What it is | Hierarchy it ships | Kanban | Recurring |
+|---|---|---|---|---|
+| `nightly-labs/openbot` (16k stars, PolyForm NC like Albert) | Local-first Electron desktop of persistent AI teammates (Codex, Claude, Grok, OpenCode, Gemini, Cursor...) | Agents with workspaces, channels with one task owner, delegation, FIFO queues, SQLite event log | No. Requested in issues 10120 and 15234 (columns To do, In progress, Waiting or Review, Blocked, Done; cards with owner agent, project, due date, blocker, deliverable link, approvals) | Routines, webhook-triggered |
+| `CopilotKit/OpenBot` (15k stars) | Self-hosted "AI bot" platform: Bun, Hono, LangGraph, Postgres | Organizations -> Bots (name plus instructions act as the role) with Conversations, Routines, Memory, Skills, Approvals | No | Routines with a 15-minute floor, 20 enabled max, auto-off after ten failures |
+| `paperclipai/paperclip` (MIT) | "AI company" orchestrator: Node 24 server, React UI, embedded Postgres | **Companies -> Projects and Goals -> Issues**, agents as employees with a boss, title and job description, single assignee plus execution locks | Issues list; board view not confirmed | Routines by cron, webhook or API, each run creates a tracked issue |
+| Hermes Agent Kanban (`NousResearch/hermes-agent`) | Built-in board, one SQLite DB and workspace per board | Board -> tasks with states todo, in_progress, blocked, done, failed | Yes, with heartbeat reclaim | Dispatcher ticks every 60 s and spawns `hermes -p <assignee>` |
+| `warOnSaaS/agent-kanban` | MCP app, markdown items in a private repo | **Clients** as the top folder, `people.yml` roles owner and team, hand-off notes | Yes, rendered inside Claude or ChatGPT | No |
+
+If you meant the nightly-labs app, then the board is your design, not theirs, and the two
+feature requests are a useful spec to steal from: their proposed card fields are exactly the
+`board.json` card above plus `due`, `deliverable_link` and `approvals`. If you meant the
+structure itself, Paperclip is the closest shipped implementation and the one worth reading:
+companies map to customers, projects and goals to projects, issues to cards, and its
+"single assignee plus execution lock so competing runs cannot claim the same task" is the
+rule the dispatcher in 6.4 needs (one active run per card, enforced by writing the run id
+onto the card before launching).
+
+Concretely borrow:
+
+- From Paperclip: the company -> project -> issue hierarchy, agent "job descriptions" per
+  project (our `roles.json`), the execution lock, and "every routine run creates a tracked
+  issue" (our `C-17@date` materialization).
+- From the nightly-labs feature requests: the column set with `Waiting`, `Blocked` and
+  `Needs you` as first-class states, which map onto Albert's `checkpoint`,
+  `awaiting-deploy-approval`, `sleeping` and `stuck`.
+- From Hermes: a 60-second dispatcher tick and heartbeat reclaim, so a card whose run died
+  without a terminal status returns to `ready` after a timeout instead of sitting in
+  `in_progress` forever.
+- From `agent-kanban`: the hand-off note ("what I did, what is next") written to the card
+  when a run ends without `done`. Albert already has this in `progress.json`; surface it on
+  the card.
+
+Please confirm which project you meant. The data model in 6.1 and 6.2 does not depend on
+the answer; the table above is what changes.
 
 ## 7. Recurring tasks
 
