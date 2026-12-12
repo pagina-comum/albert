@@ -197,7 +197,9 @@ counts Bash calls by tool name, not what they ran).
 - `GET /api/costs?days=30` - the cost report (7 to 90 days)
 - `POST /api/costs/controls` (`{"customer", "project"?, "paused"?, "paused_reason"?,
   "week_token_budget"?, "week_cost_budget"?}`) and
-  `POST /api/customers/:c/projects/:p/integrations/(github|clickup)` and `.../integrations/sync`.
+  `POST /api/customers/:c/projects/:p/integrations/(github|clickup|wiki)` and `.../integrations/sync`.
+  `POST /api/customers/:c/projects/:p/wiki/retry` with `{card}` forgets a failed wiki publish
+  so the runner tries again; `/api/setup` lists each project's published `wiki_pages`.
   Same guard as the board writes.
 - `GET /api/setup` - one read for the CONFIG view: roles, model tiers, telemetry levels,
   floor presets, the projects root and its folders, every customer in full and every project

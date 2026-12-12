@@ -105,6 +105,11 @@ export function buildHome({ now = Date.now(), dispatcher = null } = {}) {
         integrations[k] = { ok: last ? last.ok !== false : null, at: last?.at || null, error: last?.ok === false ? last.error : null };
         if (last && last.ok === false) alerts.push({ level: "warn", kind: "sync", customer: p.customer, project: p.id, text: `${k === "github" ? "GitHub" : "ClickUp"} sync failing for ${p.customer}/${p.id}: ${last.error}` });
       }
+      if (integ.wiki?.enabled) {
+        const lp = integ.last_publish;
+        integrations.wiki = { ok: lp ? lp.ok !== false : null, at: lp?.at || null, error: lp?.ok === false ? lp.error : null };
+        if (lp && lp.ok === false) alerts.push({ level: lp.gave_up ? "crit" : "warn", kind: "wiki", customer: p.customer, project: p.id, card: lp.card, text: `Wiki publish ${lp.gave_up ? "gave up" : "failing"} for ${p.customer}/${p.id} card ${lp.card}: ${lp.error}` });
+      }
       const pc = cc?.projects?.find((x) => x.id === p.id);
       const weekCost = pc?.week?.cost || 0;
       const weekTokens = pc?.week?.tokens || 0;

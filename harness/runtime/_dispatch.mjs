@@ -49,6 +49,7 @@ import {
 } from "./_store.mjs";
 import { runCosts, spendBlock } from "./_costs.mjs";
 import { syncDue } from "./_integrations.mjs";
+import { publishDue } from "./_wiki.mjs";
 import { mailTick } from "./_notify.mjs";
 import { processCommands, watchDue } from "./_prs.mjs";
 import { createProductDesk, stopHelpers } from "./_product.mjs";
@@ -596,6 +597,8 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
         await pollGithub();
         // GitHub issues and ClickUp tasks <-> cards; failures are recorded, never fatal
         await syncDue({ now: now(), log }).catch((e) => log(`integration sync: ${e.message}`));
+        // The documenter's pages of cards that just finished, into the project's wiki.
+        await publishDue({ now: now(), log }).catch((e) => log(`wiki publish: ${e.message}`));
         // Answers and steers into run inboxes, email instructions in, notifications out.
         productDesk.tick();
         curator.tick();

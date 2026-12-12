@@ -126,6 +126,16 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 
 ![HOME: needs you, working now, customers and projects, instructions, attention and notifications](previews/home-dark.png)
 
+### New in 3.0-alpha: the documenter
+
+- **Business documentation on request.** A new documenter agent writes screen walkthroughs
+  with screenshots, feature guides, FAQs, release notes and process analysis for the people
+  who use your product, and publishes them to the project's ClickUp Doc when its card is
+  done. Pages are updated in place on later runs; the card links to each page. See
+  "Documentation and the wiki" in `docs/workspace.md`.
+
+![CONFIG > Integrations > Wiki: the ClickUp Doc and the pages published so far](previews/config-wiki-dark.png)
+
 ### New in 3.0-alpha: project memory
 
 - **The team remembers.** Each project has a memory of architecture, conventions,

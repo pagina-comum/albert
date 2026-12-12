@@ -150,7 +150,7 @@ TOOLSETS = {
 # Card history records who planned what; the concierge writes as "chat".
 AUTHOR_OF = {"concierge": "chat", "product-owner": "product-owner", "project-manager": "project-manager"}
 
-ROLE_NAMES = ("worker", "designer", "data-scientist", "researcher", "devops")
+ROLE_NAMES = ("worker", "designer", "data-scientist", "researcher", "devops", "documenter")
 MODEL_TIERS = ("haiku", "sonnet", "opus")
 HOURS_RE = re.compile(r"^\d{1,2}:\d{2}-\d{1,2}:\d{2}$")
 DAYS_RE = re.compile(r"^[0-7](-[0-7])?(,[0-7](-[0-7])?)*$")

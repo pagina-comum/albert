@@ -41,7 +41,7 @@ const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_W
 // The installed copy in the store wins, but only when it is the current set: a store installed
 // by 2.0 has _workspace.mjs without _looks.mjs, and mixing its modules with this console's
 // expectations would fail at the first looks or floor request.
-const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs', '_product.mjs', '_audit.mjs', '_guard.mjs', '_prs.mjs', '_secrets.mjs', '_curator.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
+const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs', '_product.mjs', '_audit.mjs', '_guard.mjs', '_prs.mjs', '_secrets.mjs', '_curator.mjs', '_wiki.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
 const RUNTIME_DIR = path.resolve(argValue('--runtime', STORE_RUNTIME_OK ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
 const BOARD_WRITES = args.includes('--allow-board-writes');
 // Host header allowlist. Published from Docker the console listens on 0.0.0.0, and a hostile
@@ -78,6 +78,7 @@ let O = null; // _office.mjs
 let N = null; // _notify.mjs
 let I = null; // _instruct.mjs
 let A = null; // _audit.mjs
+let K = null; // _wiki.mjs
 try {
   W = await import(pathToFileURL(path.join(RUNTIME_DIR, '_workspace.mjs')).href);
   T = await import(pathToFileURL(path.join(RUNTIME_DIR, '_trace.mjs')).href);
@@ -88,6 +89,7 @@ try {
   N = await import(pathToFileURL(path.join(RUNTIME_DIR, '_notify.mjs')).href);
   I = await import(pathToFileURL(path.join(RUNTIME_DIR, '_instruct.mjs')).href);
   A = await import(pathToFileURL(path.join(RUNTIME_DIR, '_audit.mjs')).href);
+  K = await import(pathToFileURL(path.join(RUNTIME_DIR, '_wiki.mjs')).href);
 } catch (e) {
   console.error(`runtime modules unavailable in ${RUNTIME_DIR} (${e.message}); board and trace endpoints are off`);
 }
@@ -150,6 +152,7 @@ const CLASS_MAP = {
   'loop-designer': 'producer',
   'loop-researcher': 'producer',
   'loop-devops': 'producer',
+  'loop-documenter': 'producer',
   'loop-verifier-dev': 'critic',
   'loop-qa': 'critic',
   'loop-skeptic-research': 'critic',
@@ -431,6 +434,8 @@ function buildSetup() {
           paused: !!roles.paused, paused_reason: roles.paused_reason || null,
         },
         integrations: W.readIntegrations(p.customer, p.id),
+        // links and titles only: the local copies stay on disk for the documenter
+        wiki_pages: K ? K.listPages(p.customer, p.id).map(({ copy, ...pg }) => pg) : [],
         goals: W.readGoals ? W.readGoals(p.customer, p.id) : null,
         effective_goals: W.effectiveGoals ? W.effectiveGoals(p.customer, p.id) : null,
       };
@@ -921,11 +926,20 @@ async function handleBoardWrite(req, res, cust, proj, rest) {
       broadcast('board', { customer: cust, project: proj });
       return sendJson(res, 200, { integrations });
     }
-    const integ = rest.match(/^integrations\/(github|clickup)$/);
+    // The documenter's failed publish: forget the failure so the runner tries on its next tick.
+    if (rest === 'wiki/retry') {
+      if (!K) return sendJson(res, 503, { error: 'wiki module unavailable' });
+      const r = K.retryPublish(cust, proj, String(body.card || ''));
+      broadcast('board', { customer: cust, project: proj });
+      return sendJson(res, 200, r);
+    }
+    const integ = rest.match(/^integrations\/(github|clickup|wiki)$/);
     if (integ) {
       const allowed = integ[1] === 'github'
         ? ['enabled', 'repository', 'labels', 'import', 'write_back', 'close_on_done']
-        : ['enabled', 'list_id', 'tags', 'import', 'write_back', 'done_status'];
+        : integ[1] === 'wiki'
+          ? ['enabled', 'provider', 'workspace_id', 'doc_id', 'parent_page_id', 'assets_task_id']
+          : ['enabled', 'list_id', 'tags', 'import', 'write_back', 'done_status'];
       const patch = {};
       for (const k of allowed) if (body[k] !== undefined) patch[k] = body[k];
       const integrations = W.setIntegration(cust, proj, integ[1], patch);

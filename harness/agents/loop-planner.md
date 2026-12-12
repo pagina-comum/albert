@@ -47,6 +47,12 @@ A run launched from a Kanban card carries the project's role policy in goal.md:
   - `data-scientist` - analysis, models, backtests, statistics.
   - `researcher` - gathering external information.
   - `devops` - CI, infra, containers, deploy.
+  - `documenter` - business-facing documentation and analysis for the project's wiki: screen
+    walkthroughs with screenshots, feature guides and FAQ, release notes, business process
+    analysis. Its output is wiki pages, not code; it never changes the repository. Its
+    verify is `{ "kind": "dev", "commands": ["node {{CLAUDE_DIR}}/agent-runs/_wiki.mjs check <run-id>"] }`
+    plus an `expect` naming the pages and, for walkthroughs, the screens they must show.
+    One task per page or per small group of related pages, so they run in parallel.
 
   Route by the nature of the ACCEPTANCE CRITERION, not by which repo or file type it touches.
   A frontend repo is not automatically `designer`, and a CSS-only change is not automatically
@@ -94,7 +100,7 @@ The controller reads `tasks.json` from disk after you write it, so:
 ```json
 { "run_id": "<id>", "profile": "dev|research|custom", "project_path": "<abs>",
   "tasks": [
-    { "id": "T1", "role": "worker|designer|data-scientist|researcher|devops",
+    { "id": "T1", "role": "worker|designer|data-scientist|researcher|devops|documenter",
       "model": "haiku|sonnet|opus", "chunk": "<chunk-id>",
       "description": "...", "file_scope": ["src/foo/**", "tests/FooTests.cs"],
       "verify": { "kind": "dev", "commands": ["..."], "gates": [], "expect": "..." },
@@ -120,7 +126,7 @@ tasks finishes in roughly the time of its slowest task, not the sum.
 
 - Never write code or run builds. You plan only.
 - Every task must be independently verifiable. No task without a concrete `verify`.
-- `role` is one of exactly `worker`, `designer`, `data-scientist`, `researcher`, `devops`. Bare
+- `role` is one of exactly `worker`, `designer`, `data-scientist`, `researcher`, `devops`, `documenter`. Bare
   noun only. Writing the agent name (`loop-worker`) or inventing a value (`qa`, `frontend`) is a
   planning error: unknown roles route to the generic worker and the specialist never runs.
 - If the goal touches a user-facing surface, at least one task should normally be `designer`.

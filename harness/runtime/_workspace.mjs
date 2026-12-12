@@ -25,8 +25,8 @@
 // ALBERT_WORKSPACE_ROOT overrides the root (tests, Docker). CLI: `node _workspace.mjs help`.
 
 import { createHash, randomBytes } from "node:crypto";
-import { mkdirSync } from "node:fs";
-import { isAbsolute, join } from "node:path";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseCron, minIntervalMinutes, nextRun } from "./_cron.mjs";
 import { childDir, isDir, isSafeSegment, readJsonOr, updateJson, workspaceRoot, writeJsonAtomic } from "./_store.mjs";
@@ -35,7 +35,7 @@ import { describe, scanText } from "./_secrets.mjs";
 
 export const COLUMNS = ["backlog", "ready", "in_progress", "review", "needs_you", "done", "blocked"];
 export const HUMAN_COLUMNS = new Set(["backlog", "ready", "blocked"]);
-export const ROLES = ["worker", "designer", "data-scientist", "researcher", "devops"];
+export const ROLES = ["worker", "designer", "data-scientist", "researcher", "devops", "documenter"];
 export const TIERS = ["haiku", "sonnet", "opus"];
 export const MERGE_POLICIES = ["none", "auto_on_signoff"];
 export const TELEMETRY = ["summaries", "narrated", "verbose"];
@@ -693,26 +693,33 @@ export function setSpendControls(cust, proj, patch = {}) {
 // a token: tokens live in the runner's environment (GH_TOKEN, CLICKUP_TOKEN), so the console
 // and the chat, which edit this file, never see one. _integrations.mjs does the network work.
 
+// The board syncs (issues and tasks in, comments out) are INTEGRATIONS. The wiki is a separate
+// setting in the same file: it only receives pages the documenter wrote (_wiki.mjs publishes).
 export const INTEGRATIONS = ["github", "clickup"];
+export const WIKI_PROVIDERS = ["clickup"];
 const INTEGRATION_FIELDS = {
   github: { repository: "string", labels: "list", import: "bool", write_back: "bool", close_on_done: "bool", enabled: "bool" },
   clickup: { list_id: "string", tags: "list", import: "bool", write_back: "bool", done_status: "string", enabled: "bool" },
+  wiki: { enabled: "bool", provider: "string", workspace_id: "string", doc_id: "string", parent_page_id: "string", assets_task_id: "string" },
 };
 const DEFAULT_INTEGRATION = {
   github: { enabled: false, repository: "", labels: ["albert"], import: true, write_back: true, close_on_done: false },
   clickup: { enabled: false, list_id: "", tags: ["albert"], import: true, write_back: true, done_status: "" },
+  wiki: { enabled: false, provider: "clickup", workspace_id: "", doc_id: "", parent_page_id: "", assets_task_id: "" },
 };
 
 export function readIntegrations(cust, proj) {
   const r = readJsonOr(file(cust, proj, "integrations.json"), {});
   const out = { sync_requested_at: r.sync_requested_at || null, last_sync: r.last_sync || {} };
   for (const k of INTEGRATIONS) out[k] = { ...DEFAULT_INTEGRATION[k], ...(r[k] || {}) };
+  out.wiki = { ...DEFAULT_INTEGRATION.wiki, ...(r.wiki || {}) };
+  out.last_publish = r.last_publish || null;
   return out;
 }
 
 function coerceIntegration(kind, patch) {
   const spec = INTEGRATION_FIELDS[kind];
-  if (!spec) throw new Error(`integration must be one of ${INTEGRATIONS.join(", ")}`);
+  if (!spec) throw new Error(`integration must be one of ${[...INTEGRATIONS, "wiki"].join(", ")}`);
   const out = {};
   for (const [k, v] of Object.entries(patch || {})) {
     const t = spec[k];
@@ -725,6 +732,13 @@ function coerceIntegration(kind, patch) {
     throw new Error("github repository must look like owner/name");
   }
   if (kind === "clickup" && out.list_id && !/^[A-Za-z0-9_-]{1,40}$/.test(out.list_id)) throw new Error("clickup list_id must be the list's id (letters and digits)");
+  if (kind === "wiki") {
+    if (out.provider !== undefined && !WIKI_PROVIDERS.includes(out.provider)) throw new Error(`wiki provider must be one of ${WIKI_PROVIDERS.join(", ")}`);
+    // ids go into API paths: plain ids only, never a URL or anything with a slash
+    for (const k of ["workspace_id", "doc_id", "parent_page_id", "assets_task_id"]) {
+      if (out[k] && !/^[A-Za-z0-9_-]{1,64}$/.test(out[k])) throw new Error(`wiki ${k} must be the plain id (letters, digits, - and _), not a link`);
+    }
+  }
   for (const l of [...(out.labels || []), ...(out.tags || [])]) {
     if (!/^[A-Za-z0-9 _.:\/-]{1,50}$/.test(l)) throw new Error(`invalid label or tag: ${l}`);
   }
@@ -736,6 +750,44 @@ export function setIntegration(cust, proj, kind, patch) {
   const clean = coerceIntegration(kind, patch);
   updateJson(file(cust, proj, "integrations.json"), {}, (r) => ({ ...r, [kind]: { ...DEFAULT_INTEGRATION[kind], ...(r[kind] || {}), ...clean } }));
   return readIntegrations(cust, proj);
+}
+
+/** Records the outcome of the last wiki publish (shown in CONFIG and on HOME). */
+export function recordPublish(cust, proj, result) {
+  updateJson(file(cust, proj, "integrations.json"), {}, (r) => ({ ...r, last_publish: { at: new Date().toISOString(), ...result } }));
+}
+
+// --- wiki pages: what was published, so the next run updates a page instead of adding one ---
+//
+// wiki.json per project: { pages: { <slug>: { kind, title, page_id, url, published_at, run,
+// card, hash } } } and a copy of each page's last published Markdown in wiki/<slug>.md, which
+// the documenter reads to update a page. Sections ("Walkthroughs", ...) keep their page ids too.
+
+export const WIKI_KINDS = ["walkthrough", "feature", "faq", "release-notes", "process"];
+export const WIKI_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+export function readWiki(cust, proj) {
+  const r = readJsonOr(file(cust, proj, "wiki.json"), {});
+  return { pages: r.pages || {}, sections: r.sections || {}, assets: r.assets || {} };
+}
+
+export function wikiCopyPath(cust, proj, slug) {
+  if (!WIKI_SLUG.test(slug)) throw new Error(`bad wiki slug: ${slug}`);
+  return join(projectDir(cust, proj), "wiki", `${slug}.md`);
+}
+
+export function recordWikiPage(cust, proj, slug, entry, markdown) {
+  if (!WIKI_SLUG.test(slug)) throw new Error(`bad wiki slug: ${slug}`);
+  updateJson(file(cust, proj, "wiki.json"), {}, (r) => ({ ...r, pages: { ...(r.pages || {}), [slug]: { ...((r.pages || {})[slug] || {}), ...entry } } }));
+  if (markdown !== undefined) {
+    const p = wikiCopyPath(cust, proj, slug);
+    mkdirSync(dirname(p), { recursive: true });
+    writeFileSync(p, markdown);
+  }
+}
+
+export function recordWikiSection(cust, proj, kind, pageId) {
+  updateJson(file(cust, proj, "wiki.json"), {}, (r) => ({ ...r, sections: { ...(r.sections || {}), [kind]: pageId } }));
 }
 
 /** Asks the runner to sync on its next tick; the console uses this instead of calling out. */
@@ -1622,6 +1674,7 @@ const HELP = `usage: node _workspace.mjs <command> ...
   integration get <cust> <proj>
   integration set <cust> <proj> github [--repository owner/name] [--labels albert] [--enabled true] [--write_back true] [--close_on_done false]
   integration set <cust> <proj> clickup [--list_id ID] [--tags albert] [--enabled true] [--write_back true] [--done_status complete]
+  integration set <cust> <proj> wiki [--enabled true] [--workspace_id ID] [--doc_id ID] [--parent_page_id ID] [--assets_task_id ID]
   integration sync <cust> <proj>                         ask the runner to sync now (tokens come from its GH_TOKEN, CLICKUP_TOKEN)
   memory list <cust> [<proj>] [--status active|proposed|retired]
   memory add <cust> [<proj>] --kind architecture|convention|decision|pitfall|command|glossary --text T [--evidence E] [--pin]
@@ -1751,7 +1804,7 @@ export function cli(argv, out = (o) => process.stdout.write((typeof o === "strin
     case "integration set": {
       need(3);
       const patch = {};
-      for (const k of ["repository", "labels", "import", "write_back", "close_on_done", "enabled", "list_id", "tags", "done_status"]) if (flags[k] !== undefined) patch[k] = flags[k];
+      for (const k of ["repository", "labels", "import", "write_back", "close_on_done", "enabled", "list_id", "tags", "done_status", "provider", "workspace_id", "doc_id", "parent_page_id", "assets_task_id"]) if (flags[k] !== undefined) patch[k] = flags[k];
       return out(setIntegration(pos[0], pos[1], pos[2], patch));
     }
     case "integration sync": need(2); return out(requestSync(pos[0], pos[1]));

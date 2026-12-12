@@ -67,6 +67,8 @@ agent's desk.
       roles.json                          which roles and models this project may use
       board.json                          the cards
       schedules.json                      recurring cards and event triggers
+      wiki.json                           the wiki pages the documenter has published, by slug
+      wiki/<slug>.md                      the last published text of each page
   looks.json                              per-agent look overrides (body, eyes, accessory, color)
   backgrounds/                            floor images: png, jpg, jpeg or webp
 ```
@@ -103,7 +105,7 @@ open.bot, a role grants nothing by itself; these fields do:
 
 | Field | Effect |
 |---|---|
-| `allowed_roles` | Producer roles the planner may assign (`worker`, `designer`, `data-scientist`, `researcher`, `devops`). A task for any other role is blocked with a warning. |
+| `allowed_roles` | Producer roles the planner may assign (`worker`, `designer`, `data-scientist`, `researcher`, `devops`, `documenter`). A task for any other role is blocked with a warning. |
 | `model_cap` | Highest tier any task may use. The escalation ladder (haiku, sonnet, opus) stops here. |
 | `extra_gates` | Critics added to every task, on top of the ones the task type implies. |
 | `tool_denylist` | Tools the run's agents must not use. |
@@ -371,6 +373,73 @@ node _integrations.mjs sync acme shop                   # or sync now, from the 
   or a mock in tests).
 
 ![The board's integration panel, with two GitHub issues imported into BACKLOG](../previews/board-integrations-light.png)
+
+## Documentation and the wiki
+
+The **documenter** writes documentation for the people who use the product, not for
+developers: screen walkthroughs with screenshots, feature guides, FAQs, release notes and
+process analysis. Its pages are published to the project's ClickUp Doc when the card is done.
+It works only when you ask: add a card for the documenter role (on the board, in the chat,
+by email, or in the office chat with `@documenter`), say what to cover and for whom.
+
+| Page kind | What it is |
+| --- | --- |
+| `walkthrough` | A user journey step by step, with screenshots taken from the running app. |
+| `feature` | One feature: what it does, who uses it, how, and its limits. |
+| `faq` | The questions users ask about a feature, with short answers. |
+| `release-notes` | What changed for users, in business language, from done cards and merged pull requests. |
+| `process` | A business process or data flow: actors, steps, rules and edge cases, with a diagram. |
+
+On the board, choosing the documenter role in NEW CARD shows these kinds as checkboxes; the
+kinds you tick go into the card's goal and labels.
+
+**Setup.** Create a Doc in ClickUp for the project and note its workspace id and Doc id
+(both are in the Doc's link: `app.clickup.com/<workspace id>/v/dc/<doc id>/...`). Then in
+CONFIG > Integrations > Wiki, or:
+
+```bash
+node _workspace.mjs integration set acme store wiki --enabled true --workspace_id 9012345 --doc_id 8cnq4-1180
+# optional: --parent_page_id ID   put everything under an existing page
+# optional: --assets_task_id ID   a ClickUp task that holds the screenshots (see below)
+```
+
+The token is `CLICKUP_TOKEN` in `.env`, the same one the board integration uses; the
+workspace never stores it.
+
+**What happens on a run.** The documenter reads the code, the cards and the acceptance
+criteria, drives the running app in a browser when there is one, and writes its pages into
+the run folder (`docs/manifest.json`, `docs/<slug>.md`, `docs/img/`). It never changes the
+repository and never calls ClickUp itself. A check (`node _wiki.mjs check <run-id>`) is the
+task's verify step: it refuses unsafe paths, missing images, pages over 200 KB, images over
+5 MB, and anything that looks like a secret.
+
+**Publishing.** When the card is done, the runner publishes on its next tick:
+
+- one section page per kind (Walkthroughs, Feature guides, FAQ, Release notes, Process
+  analysis), created once and reused;
+- each page is created under its section, or **updated in place** when a page with the same
+  slug was published before; a page deleted in ClickUp is created again;
+- pages go live straight away, as you chose; the previous text stays in ClickUp's page
+  history, and the last published text is kept in `wiki/<slug>.md` for the next run;
+- the card gets a "Published to the wiki" note with a link per page (shown as WIKI links on
+  the board), and the run records a `docs.published` event for the trace and the audit.
+
+**Screenshots.** ClickUp Docs take images by link, so the runner uploads each screenshot as an
+attachment to the task named in `assets_task_id` (a task you create once, for example "Wiki
+images") and puts its link in the page. Unchanged images are not uploaded again. Without that
+task, a screenshot is replaced by a short "Screenshot: ... (not uploaded)" line.
+
+**When publishing fails** (wrong ids, token missing, ClickUp down), the runner tries again 10
+minutes later, three times in all, then stops, adds a note to the card, shows it on HOME and
+emails you if notifications are on. Fix the settings and press PUBLISH AGAIN in CONFIG >
+Integrations > Wiki, or run `node _wiki.mjs publish-run acme store C-5`.
+
+```bash
+node _wiki.mjs pages acme store            # what is published, with links
+node _wiki.mjs publish [acme store]        # publish whatever is due now
+```
+
+`ALBERT_CLICKUP_API` points the publisher at another API base, such as a mock in tests.
 
 ## Costs and spend controls
 

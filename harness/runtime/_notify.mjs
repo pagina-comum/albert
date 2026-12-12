@@ -458,6 +458,16 @@ export function detect({ now = Date.now(), config = mailConfigFromEnv() } = {}) 
         });
       }
     }
+    const lp = integ.last_publish;
+    if (integ.wiki?.enabled && lp && lp.ok === false && lp.gave_up) {
+      out.push({
+        kind: "sync_error",
+        key: `wiki:${p.customer}/${p.id}/${lp.card}:${shortHash(lp.error)}`,
+        title: `Wiki publish failed in ${where}`,
+        ref: { customer: p.customer, project: p.id, card: lp.card },
+        text: `The documenter's pages for card ${lp.card} could not be published after ${lp.attempts} tries: ${lp.error}\n\nFix the wiki settings in CONFIG > Integrations, then press PUBLISH AGAIN under CONFIG > Integrations > Wiki.\nConsole: ${config.consoleUrl}/`,
+      });
+    }
   }
   for (const it of I.listInstructions({ status: "pending", limit: 50 })) {
     out.push({

@@ -672,7 +672,7 @@ function demoBackgroundPng(w, h) {
   const W = await import(new URL('../harness/runtime/_workspace.mjs', import.meta.url).href);
   W.addCustomer('acme', { name: 'Acme Retail', timezone: 'Europe/Lisbon', allowedHours: '07:00-23:00', days: '1-5', weekTokens: 20000000, conventions: 'Branch off develop. Conventional commits.' });
   W.addProject('acme', 'store', { path: 'acme-store', name: 'acme-store', baseBranch: 'develop' });
-  W.setRoles('acme', 'store', { allowed_roles: ['worker', 'designer', 'devops', 'data-scientist'], model_cap: 'opus', extra_gates: ['security-reviewer'], telemetry: 'narrated', wip: { in_progress: 2 } });
+  W.setRoles('acme', 'store', { allowed_roles: ['worker', 'designer', 'devops', 'data-scientist', 'documenter'], model_cap: 'opus', extra_gates: ['security-reviewer'], telemetry: 'narrated', wip: { in_progress: 2 } });
   W.addProject('acme', 'widgets', { path: 'widgetworks-ui', name: 'widgetworks-ui', baseBranch: 'develop' });
   W.addCustomer('globex', { name: 'Globex', timezone: 'America/New_York', weekTokens: 8000000 });
   W.addProject('globex', 'site', { path: 'globex-site', name: 'globex-site' });
@@ -782,6 +782,39 @@ function demoBackgroundPng(w, h) {
     labels: ['github', 'feature'], note: 'imported from https://github.com/acme/store/issues/147',
     external: { source: 'github', ref: 'acme/store#147', url: 'https://github.com/acme/store/issues/147', number: 147 },
   }, { by: 'dispatcher' });
+  // The documenter: acme/store publishes to a ClickUp Doc. A done documentation card with the
+  // pages it published, and a new request waiting in BACKLOG.
+  W.setIntegration('acme', 'store', 'wiki', { enabled: true, provider: 'clickup', workspace_id: '9012345', doc_id: '8cnq4-1180', assets_task_id: '86c1z9' });
+  {
+    const doc = W.addCard('acme', 'store', {
+      title: 'Guides for the new checkout', role: 'documenter', model: 'sonnet', priority: 2, column: 'ready', labels: ['docs', 'walkthrough', 'feature', 'faq'],
+      goal: 'Document the new checkout for the support team.\n\nWiki pages to write or update: walkthrough, feature, faq. Audience: business users. Published to the project\'s wiki when this card is done.',
+    });
+    W.updateBoard('acme', 'store', (b) => {
+      const c = b.cards.find((x) => x.id === doc.id);
+      c.column = 'done';
+      c.run_ids = ['run-d0c5a1'];
+      c.history = [...(c.history || []), { ts: agoIso(5400), by: 'dispatcher', from: 'ready', to: 'in_progress' }, { ts: agoIso(1800), by: 'dispatcher', from: 'in_progress', to: 'done' }];
+      return b;
+    });
+    const pages = [
+      ['checkout-walkthrough', 'walkthrough', 'Checking out as a guest', 5400],
+      ['saved-carts', 'feature', 'Saved carts', 5000],
+      ['checkout-faq', 'faq', 'Checkout: questions from customers', 4800],
+      ['order-to-dispatch', 'process', 'From order to dispatch', 86400 * 6],
+      ['release-notes-2026-49', 'release-notes', 'What changed in week 49', 86400 * 4],
+    ];
+    for (const [slug, kind, title, ago] of pages) {
+      const id = `${slug.length}${slug.charCodeAt(0)}x${slug.charCodeAt(1)}`;
+      W.recordWikiPage('acme', 'store', slug, { kind, title, page_id: id, url: `https://app.clickup.com/9012345/v/dc/8cnq4-1180/${id}`, published_at: agoIso(ago < 6000 ? 1700 : ago), run: 'run-d0c5a1', card: doc.id }, `# ${title}\n`);
+    }
+    W.addCardNote('acme', 'store', doc.id, 'Published to the wiki:\nNew: Checking out as a guest https://app.clickup.com/9012345/v/dc/8cnq4-1180/2099x104\nNew: Saved carts https://app.clickup.com/9012345/v/dc/8cnq4-1180/11115x97\nUpdated: Checkout: questions from customers https://app.clickup.com/9012345/v/dc/8cnq4-1180/1299x104', { by: 'dispatcher' });
+    W.recordPublish('acme', 'store', { ok: true, card: doc.id, run: 'run-d0c5a1', pages: 3 });
+    W.addCard('acme', 'store', {
+      title: 'Release notes for week 50', role: 'documenter', model: 'haiku', priority: 3, column: 'backlog', labels: ['docs', 'release-notes'],
+      goal: 'Release notes for the support team from the cards done this week.\n\nWiki pages to write or update: release-notes. Audience: business users. Published to the project\'s wiki when this card is done.',
+    });
+  }
   W.setIntegration('globex', 'site', 'clickup', { enabled: true, list_id: '901234567', tags: ['albert'], done_status: 'complete' });
   W.recordSync('globex', 'site', 'clickup', { ok: true, imported: 1, written: 0 });
   W.addCard('globex', 'site', {

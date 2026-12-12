@@ -41,7 +41,7 @@
     folders: null, // /api/project-folders, fetched when the project form opens
     error: '',
   };
-  const ROLE_LIST = ['worker', 'designer', 'data-scientist', 'researcher', 'devops'];
+  const ROLE_LIST = ['worker', 'designer', 'data-scientist', 'researcher', 'devops', 'documenter'];
   const TIER_LIST = ['haiku', 'sonnet', 'opus'];
   // Who planned a card, as the history records it; shown on the card in their words.
   const PLANNERS = { 'product-owner': 'PO', 'project-manager': 'PM', chat: 'CHAT', console: 'YOU', user: 'YOU' };
@@ -559,7 +559,25 @@
     const lastPlan = hist[hist.length - 1];
     const lastNote = card.notes && card.notes.length ? card.notes[card.notes.length - 1] : null;
     const latest = lastPlan && (!lastNote || String(lastPlan.ts) >= String(lastNote.ts)) ? { by: lastPlan.by, text: lastPlan.note } : lastNote;
-    if (latest) {
+    // The documenter's pages, from the runner's "Published to the wiki" note: one link per page.
+    const wikiNote = (card.notes || []).slice().reverse().find((x) => /^Published to the wiki:/.test(x.text || ''));
+    if (wikiNote) {
+      const w = el('div', 'board-wiki');
+      w.append(el('span', 'board-note-by', 'WIKI'));
+      for (const line of String(wikiNote.text).split('\n').slice(1)) {
+        const m = /^(New|Updated): (.+) (https:\/\/\S+)$/.exec(line.trim());
+        if (!m) continue;
+        const a = el('a', 'board-wiki-link', (m[1] === 'New' ? '+ ' : '~ ') + m[2]);
+        a.href = m[3];
+        a.target = '_blank';
+        a.rel = 'noopener noreferrer';
+        a.title = `${m[1]} page in the wiki`;
+        a.addEventListener('click', (e) => e.stopPropagation());
+        w.append(a);
+      }
+      k.append(w);
+    }
+    if (latest && latest !== wikiNote) {
       const n = el('div', 'board-note');
       n.append(el('span', 'board-note-by', PLANNERS[latest.by] || latest.by), document.createTextNode(' ' + latest.text));
       k.append(n);
@@ -659,20 +677,40 @@
     const crit = el('textarea');
     crit.placeholder = 'Acceptance criteria (optional, one per line)';
     crit.rows = 2;
-    const role = select(['', 'worker', 'designer', 'data-scientist', 'researcher', 'devops'], 'role');
+    const role = select(['', 'worker', 'designer', 'data-scientist', 'researcher', 'devops', 'documenter'], 'role');
     const model = select(['', 'haiku', 'sonnet', 'opus'], 'model');
     const prio = select(['3', '1', '2', '4', '5'], 'priority');
     const row = el('div', 'board-form-row');
     row.append(role, model, prio);
+    // A documentation card: which kinds of wiki page to write. Shown only for the documenter.
+    const DOC_KINDS = [['walkthrough', 'Screen walkthrough (with screenshots)'], ['feature', 'Feature guide'], ['faq', 'FAQ'], ['release-notes', 'Release notes'], ['process', 'Process analysis']];
+    const kinds = el('div', 'board-doc-kinds');
+    kinds.hidden = true;
+    for (const [k, label] of DOC_KINDS) {
+      const l = el('label', 'board-doc-kind');
+      const c = el('input');
+      c.type = 'checkbox';
+      c.value = k;
+      c.checked = k === 'walkthrough' || k === 'feature';
+      l.append(c, document.createTextNode(' ' + label));
+      kinds.append(l);
+    }
+    role.addEventListener('change', () => {
+      kinds.hidden = role.value !== 'documenter';
+      if (!kinds.hidden && !goal.value) goal.placeholder = 'What to document, for whom: e.g. guest checkout for the support team';
+    });
     const btn = el('button', 'board-form-go', 'ADD TO ' + (COLUMN_LABEL[col] || col));
     btn.type = 'submit';
-    f.append(title, goal, crit, row, btn);
+    f.append(title, goal, crit, row, kinds, btn);
     f.addEventListener('submit', async (e) => {
       e.preventDefault();
       try {
+        const docKinds = role.value === 'documenter' ? [...kinds.querySelectorAll('input:checked')].map((c) => c.value) : [];
+        const docLine = docKinds.length ? `\n\nWiki pages to write or update: ${docKinds.join(', ')}. Audience: business users. Published to the project's wiki when this card is done.` : '';
         await post(boardUrl('cards'), {
-          title: title.value, goal: goal.value || title.value, success_criteria: crit.value,
+          title: title.value, goal: (goal.value || title.value) + docLine, success_criteria: crit.value,
           role: role.value || undefined, model: model.value || undefined, priority: Number(prio.value), column: col,
+          ...(docKinds.length ? { labels: ['docs', ...docKinds] } : {}),
         });
         B.formCol = null;
         B.error = '';

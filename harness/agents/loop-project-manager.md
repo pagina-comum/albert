@@ -27,6 +27,7 @@ Give every unassigned card in BACKLOG or READY a `role`, chosen only from the pr
 | `data-scientist` | data: analysis, metrics, models, pipelines, notebooks |
 | `researcher` | open questions: spikes, comparisons, reading docs or papers, a written finding |
 | `devops` | build, CI, containers, infrastructure, deploys, secrets wiring |
+| `documenter` | wiki pages for business users: screen walkthroughs, feature guides and FAQ, release notes, process analysis |
 
 If a card needs a role the project does not allow, leave it unassigned and say so; never
 squeeze it under another role.

@@ -431,3 +431,22 @@ test("memory: overview with proposals, project preview, writes behind the board 
   assert.equal((await send({ action: "forget", id: "M-999" })).status, 404);
   assert.equal((await send({ action: "fly" })).status, 400);
 });
+
+test("wiki: settings behind the board guard and validated, published pages in setup, retry needs pages", async () => {
+  const url = "/api/customers/acme/projects/store/integrations/wiki";
+  assert.equal((await postJson(url, { doc_id: "abc" }, {})).status, 403);
+  assert.equal((await postJson(url, { doc_id: "../../x" })).status, 400);
+  const ok = await postJson(url, { enabled: true, workspace_id: "9012345", doc_id: "8cnq4-1180", token: "pk_should_be_ignored" });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.integrations.wiki.doc_id, "8cnq4-1180");
+  assert.ok(!JSON.stringify(ok.body).includes("pk_should_be_ignored"), "tokens never go into the workspace");
+  const store = (await get("/api/setup")).body.projects.find((p) => p.customer === "acme" && p.id === "store");
+  assert.ok(store.wiki_pages.length >= 3);
+  assert.ok(store.wiki_pages.every((p) => /^https:\/\/app\.clickup\.com\//.test(p.url) && !("copy" in p)));
+  const doc = (await get("/api/customers/acme/projects/store/board")).body.board.cards.find((c) => c.role === "documenter" && c.column === "done");
+  assert.ok(doc, "demo has a done documenter card");
+  // The demo run folder holds no pages, so there is nothing to publish again.
+  const retry = await postJson("/api/customers/acme/projects/store/wiki/retry", { card: doc.id });
+  assert.equal(retry.status, 400);
+  assert.match(retry.body.error, /no wiki pages to publish/);
+});

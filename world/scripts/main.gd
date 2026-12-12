@@ -27,7 +27,7 @@ const CLASS_COLORS := {
 	"maintainer": Color(0.18, 0.84, 0.48),
 	"guest": Color(0.36, 0.48, 0.54),
 }
-const PRODUCERS := ["loop-worker", "loop-designer", "loop-data-scientist", "loop-researcher", "loop-devops", "refactor-worker"]
+const PRODUCERS := ["loop-worker", "loop-designer", "loop-data-scientist", "loop-researcher", "loop-devops", "loop-documenter", "refactor-worker"]
 const CRITICS := ["loop-verifier-dev", "loop-qa", "loop-skeptic-research", "code-reviewer", "security-reviewer", "performance-reviewer"]
 const MAINTAINERS := ["loop-cleanup", "loop-scribe", "doc-writer", "codebase-locator"]
 ## The product team plans in the chat; their desks sit by YOU because they talk to you.

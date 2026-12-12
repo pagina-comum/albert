@@ -75,6 +75,7 @@ export const DEFAULT_LOOKS = Object.freeze({
   "loop-data-scientist": { body: "octo", eyes: "big", accessory: "goggles", color: "class", style: "soft" },
   "loop-researcher": { body: "owl", eyes: "wide", accessory: "none", color: "class", style: "soft" },
   "loop-devops": { body: "yeti", eyes: "big", accessory: "hardhat", color: "class", style: "soft" },
+  "loop-documenter": { body: "mushroom", eyes: "happy", accessory: "monocle", color: "class", style: "soft" },
   "refactor-worker": { body: "dino", eyes: "big", accessory: "headset", color: "class", style: "soft" },
   "loop-verifier-dev": { body: "horned", eyes: "big", accessory: "headset", color: "class", style: "soft" },
   "loop-qa": { body: "slime", eyes: "googly", accessory: "glasses", color: "class", style: "soft" },

@@ -248,6 +248,7 @@ Chunks run in dependency order (mechanical-first holds); tasks WITHIN a chunk ru
    | `data-scientist` | `loop-data-scientist` | analysis, models, backtests, statistics |
    | `researcher` | `loop-researcher` | gathering external information |
    | `devops` | `loop-devops` | CI, infra, containers, deploy |
+   | `documenter` | `loop-documenter` | business wiki pages: walkthroughs with screenshots, feature guides and FAQ, release notes, process analysis (written to the run's `docs/`, published by the runner) |
 5. **Assemble + record.** Merge each PASSED task's branch into the chunk branch in dependency order
    (serialized; the workflow does this, or resolve a conflict via a `loop-worker` on the updated
    branch). For each task: `done`+`passes:true`+`evidence` on pass, else `attempts++` and `blocked`

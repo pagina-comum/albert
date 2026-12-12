@@ -443,8 +443,64 @@
     sync.disabled = !writable() || C.busy || !(p.integrations.github.enabled || p.integrations.clickup.enabled);
     sync.addEventListener('click', () => act(() => post(`/api/customers/${enc(p.customer)}/projects/${enc(p.id)}/integrations/sync`, {}), 'Sync requested: the runner syncs on its next tick.'));
     wrap.append(row(sync, p.integrations.sync_requested_at ? el('span', 'board-hint', `requested ${A.fmtRel(Date.parse(p.integrations.sync_requested_at))}`) : el('span')));
-    wrap.append(integrationForm(p, 'github'), integrationForm(p, 'clickup'));
+    wrap.append(integrationForm(p, 'github'), integrationForm(p, 'clickup'), wikiForm(p), wikiPages(p));
     return wrap;
+  }
+
+  // The project's wiki: where the documenter's pages go. Pages are published by the runner
+  // once a documenter card is done; this form only holds ids, never the token.
+  function wikiForm(p) {
+    const w = p.integrations.wiki || {};
+    const lp = p.integrations.last_publish;
+    const f = el('form', 'cfg-form cfg-integ');
+    const on = check('Publish the documenter\'s pages to ClickUp Docs', !!w.enabled);
+    const ws = input(w.workspace_id || '', 'workspace id, e.g. 9012345678');
+    const doc = input(w.doc_id || '', 'Doc id, from the Doc link after /dc/');
+    const parent = input(w.parent_page_id || '', 'optional: page to put the sections under');
+    const assets = input(w.assets_task_id || '', 'optional: task that holds the screenshots');
+    const status = !lp ? el('span', 'pill p-dim', 'NOTHING PUBLISHED YET')
+      : lp.ok === false ? el('span', 'pill p-err', `PUBLISH ${lp.gave_up ? 'GAVE UP' : 'FAILED'} ${A.fmtRel(Date.parse(lp.at))} (${lp.card}): ${String(lp.error).slice(0, 90)}`)
+        : el('span', 'pill p-ok', `PUBLISHED ${lp.pages} PAGE${lp.pages === 1 ? '' : 'S'} ${A.fmtRel(Date.parse(lp.at))} (${lp.card})`);
+    const kids = [el('div', 'cfg-integ-head', 'WIKI (CLICKUP DOCS)'), status, on,
+      row(field('Workspace', ws), field('Doc', doc)),
+      row(field('Parent page', parent), field('Screenshots task', assets)),
+      el('p', 'cfg-hint', 'Pages are published when a documenter card is done: one section per kind (Walkthroughs, Feature guides, FAQ, Release notes, Process analysis) and one page per guide, updated in place by later cards. Screenshots are uploaded to the screenshots task and shown on the page; without one the page names each screenshot instead. The runner reads CLICKUP_TOKEN from its .env.')];
+    if (lp && lp.ok === false) {
+      const again = el('button', 'board-chip board-chip-btn', 'PUBLISH AGAIN');
+      again.type = 'button';
+      again.disabled = !writable() || C.busy;
+      again.addEventListener('click', () => act(() => post(`/api/customers/${enc(p.customer)}/projects/${enc(p.id)}/wiki/retry`, { card: lp.card }), 'The runner publishes again on its next tick.'));
+      kids.push(row(again));
+    }
+    kids.push(row(saveBtn('SAVE WIKI')));
+    f.append(...kids);
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      act(() => post(`/api/customers/${enc(p.customer)}/projects/${enc(p.id)}/integrations/wiki`, {
+        enabled: on.input.checked, provider: 'clickup', workspace_id: ws.value.trim(), doc_id: doc.value.trim(), parent_page_id: parent.value.trim(), assets_task_id: assets.value.trim(),
+      }), 'Wiki settings saved');
+    });
+    return f;
+  }
+
+  function wikiPages(p) {
+    const pages = p.wiki_pages || [];
+    const box = el('div', 'cfg-form cfg-wiki-pages');
+    box.append(el('div', 'cfg-integ-head', `WIKI PAGES (${pages.length})`));
+    if (!pages.length) {
+      box.append(el('p', 'cfg-hint', 'None yet. Ask for documentation by adding a card with the documenter role, for example "Walkthrough of guest checkout with screenshots", or tell the Product Owner what you need documented.'));
+      return box;
+    }
+    for (const pg of pages) {
+      const r = el('div', 'cfg-wiki-row');
+      const a = el('a', 'cfg-wiki-link', pg.title);
+      a.href = pg.url;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      r.append(el('span', `pill p-dim wk-${pg.kind}`, String(pg.kind).toUpperCase()), a, el('span', 'board-hint', `${pg.card || ''} ${pg.published_at ? A.fmtRel(Date.parse(pg.published_at)) : ''}`));
+      box.append(r);
+    }
+    return box;
   }
 
   /* ---------------- goals and rules ---------------- */

@@ -34,7 +34,7 @@ const PARENT_SPAN = (ARGS && ARGS.parent_span) || null;
 const TIERS = ['haiku', 'sonnet', 'opus'];
 const ROLE_AGENT = {
   worker: 'loop-worker', 'data-scientist': 'loop-data-scientist', designer: 'loop-designer',
-  researcher: 'loop-researcher', devops: 'loop-devops',
+  researcher: 'loop-researcher', devops: 'loop-devops', documenter: 'loop-documenter',
 };
 // Common ways a planner writes a role that are not the canonical bare noun. Measured on the
 // real store: 35 of 74 tasks carried the AGENT name ("loop-worker") instead of the role
@@ -46,6 +46,8 @@ const ROLE_ALIAS = {
   'data-science': 'data-scientist', datascientist: 'data-scientist', ds: 'data-scientist',
   research: 'researcher', infra: 'devops', ops: 'devops', deploy: 'devops',
   dev: 'worker', engineer: 'worker', code: 'worker',
+  docs: 'documenter', documentation: 'documenter', writer: 'documenter', 'technical-writer': 'documenter',
+  'business-analyst': 'documenter', analyst: 'documenter', wiki: 'documenter',
 };
 
 // Resolve a task's role to a producer agent. Tolerant of case, whitespace, underscores and a
