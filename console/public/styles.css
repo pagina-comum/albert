@@ -1684,3 +1684,6 @@ button {
   .usage-wrap { display: none; }
   #main { padding: var(--s2); }
 }
+
+/* The brand mark is a painted tile: it keeps its own colors and stays still. */
+.wordmark .mark.logo { width: 24px; height: 24px; animation: none; color: inherit; }

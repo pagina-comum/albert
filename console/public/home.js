@@ -11,7 +11,7 @@
   'use strict';
 
   // The visible name and subject tag (ALBERT_BRAND_NAME on the server, via /brand.js).
-  const BRAND_NAME = (window.AlbertBrand && window.AlbertBrand.name) || 'Albert';
+  const BRAND_NAME = (window.AlbertBrand && window.AlbertBrand.name) || 'Amalia';
   const BRAND_TAG = (window.AlbertBrand && window.AlbertBrand.tag) || 'albert';
   // allowed_hours is stored as {start, end, days:[0..6], 0 = Sunday} so the dispatcher
   // can compare it directly; people read it as "07:00-23:00 Mon-Fri".

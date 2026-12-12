@@ -2,7 +2,8 @@
 //
 // Everything a person reads (console title and wordmark, the orchestrator's label, the world's
 // titles, the From name and subject prefix of email) comes from here, so a rename is one
-// setting: ALBERT_BRAND_NAME=Amalia. Identifiers stay as they are on purpose (env prefixes,
+// setting. Amalia is the default since 2.6; ALBERT_BRAND_NAME=Albert brings the old name back.
+// Identifiers stay as they are on purpose (env prefixes,
 // the /albert skill, Docker volume names, store folders, the X-Albert-Board header): renaming
 // those breaks installs and loses data, and the rename plan (docs/proposals/rename.md) moves
 // them in a later phase with aliases.
@@ -10,6 +11,14 @@
 // Pure: reads only the env object it is given, so the console, the runner and tests agree.
 
 export const DEFAULT_BRAND = Object.freeze({
+  name: "Amalia",
+  acronym: "A.M.A.L.I.A.",
+  expansion: "Autonomous Multi-Agent Loop for Implementation & Assurance",
+  tag: "amalia",
+});
+
+// The 1.x and 2.0 name. Still selectable, and its subject tag is accepted forever.
+export const LEGACY_BRAND = Object.freeze({
   name: "Albert",
   acronym: "A.L.B.E.R.T.",
   expansion: "Agentic Loop Broker for Execution, Reasoning & Tasking",
@@ -46,16 +55,17 @@ export function tagOf(name) {
 export function brandFromEnv(env = process.env) {
   const pick = (k) => env[`ALBERT_${k}`] ?? env[`AMALIA_${k}`];
   const name = clean(pick("BRAND_NAME"), 24);
-  if (!name || name.toLowerCase() === DEFAULT_BRAND.name.toLowerCase()) {
-    // Same name: still honor a custom acronym or expansion if one was given.
-    const acronym = clean(pick("BRAND_ACRONYM"), 24) || DEFAULT_BRAND.acronym;
-    const expansion = clean(pick("BRAND_EXPANSION"), 80) || DEFAULT_BRAND.expansion;
-    return { ...DEFAULT_BRAND, acronym, expansion };
+  // A known name keeps its own acronym and expansion, unless a custom one was given.
+  const known = [DEFAULT_BRAND, LEGACY_BRAND].find((b) => b.name.toLowerCase() === (name || DEFAULT_BRAND.name).toLowerCase());
+  if (known) {
+    const acronym = clean(pick("BRAND_ACRONYM"), 24) || known.acronym;
+    const expansion = clean(pick("BRAND_EXPANSION"), 80) || known.expansion;
+    return { ...known, acronym, expansion };
   }
   return {
     name,
     acronym: clean(pick("BRAND_ACRONYM"), 24) || acronymOf(name),
-    // The old expansion spells ALBERT; a new name gets none unless one is set.
+    // The default expansion spells AMALIA; a new name gets none unless one is set.
     expansion: clean(pick("BRAND_EXPANSION"), 80) || "",
     tag: tagOf(name),
   };
@@ -66,6 +76,6 @@ export function brandFromEnv(env = process.env) {
  * sent before the switch still carries "[albert ...]". Returns a regex alternation, escaped.
  */
 export function tagAlternation(brand = DEFAULT_BRAND) {
-  const tags = new Set([DEFAULT_BRAND.tag, "amalia", brand.tag].filter(Boolean));
+  const tags = new Set([LEGACY_BRAND.tag, DEFAULT_BRAND.tag, brand.tag].filter(Boolean));
   return [...tags].map((t) => t.replace(/[^a-z0-9]/g, "")).join("|");
 }

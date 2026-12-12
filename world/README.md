@@ -1,8 +1,42 @@
-# Albert World
+# Amalia Office (the world/ project)
 
-A live, animated view of the Albert run store, built with Godot 4.8. Every agent sits at a desk
-in an office laid out by class: the planner, the producers along the top, the critics on the
-right, the maintainers at the bottom, and A.L.B.E.R.T. as the core in the middle.
+A live, animated view of the run store and the workspace, built with Godot 4.8. It opens on a
+bird's-eye view of every team; click a room to walk into that team's office.
+
+## Two views: all teams, and one team
+
+**All teams** (the default). Every project of every customer is a room, grouped under its
+customer. A room shows its team at their desks with their current mood, the project's floor,
+a status badge, a tiny wall board of sticky notes (READY, DOING, YOU, DONE) and a ticker with
+the team's latest line. Dashed lines run from the room's core to whoever is working now.
+
+| Room badge | When |
+|---|---|
+| RUNNING | a run of this project is working |
+| NEEDS YOU | a card or a run waits for your answer (the border pulses) |
+| ASLEEP | a usage limit, or every run of the room is sleeping |
+| BLOCKED | a card is blocked |
+| PAUSED | the customer or the project is paused, or over budget (the room is hatched) |
+| READY / IDLE | cards wait for the dispatcher / nothing to do |
+
+The team in a room comes from, in order: agents in the project's live runs, agents the trace
+saw in the last 20 minutes, the roles on its cards, and the Product Owner or Project Manager if
+they touched the board. Each member's mood is worked out by the console (`/api/office`):
+working with an open span, waiting on a checkpoint or a card that needs you, angry after a
+recent FAIL or with a blocked card, happy after a recent PASS or a card done in the last two
+hours, sleeping when the room is paused, over budget or limited. Hover an agent for what it is
+doing; the legend top right counts every mood across the office.
+
+**One team.** Click a room (or start with `--customer=acme --project=store`, or
+`?customer=&project=` in a browser). The office shows only that team, with a wall of windows
+(sky by day in the light theme, stars and a moon in the dark), plants, the project's wall board
+of real cards, a lounge, and only the zones that have someone in them. Members who are not at
+work keep their office mood (happy, angry, waiting, asleep). `‹ ALL TEAMS`, ESC or Backspace
+goes back. `--run=<id>` or `?run=` opens the room of that run.
+
+Inside a team the layout is by class: the planner, the producers along the top, the critics on
+the right, the maintainers at the bottom, the product team on the left, and the orchestrator as
+the core in the middle, wearing the brand mark.
 
 | What happens in the run store | What you see |
 |---|---|
@@ -19,7 +53,7 @@ Speech bubbles never sit on each other: a newer one takes the nearest spot that 
 older bubble, every name label and the HUD panels, with a leader line back to its speaker.
 
 
-Tab cycles which run the HUD follows; click an agent to see its open spans and last thought.
+In a team, Tab cycles which of its runs the HUD follows; click an agent to see its open spans and last thought.
 T switches between the dark and the light theme.
 
 ## Looks, themes and floors
@@ -128,7 +162,7 @@ console never forwards prompt or response text, so neither can the world.
 
 ## Run it
 
-- **In the console (WORLD tab).** The Docker console image exports this project to the web and
+- **In the console (OFFICE tab).** The Docker console image exports this project to the web and
   serves it at `/world/`. Without Docker, export it yourself with Godot 4.8. Only the web
   template is needed, and this fetches just that one file (about 10 MB) out of the 1.35 GB
   template archive:

@@ -15,6 +15,7 @@ const AgentBotScript := preload("res://scripts/agent.gd")
 const PacketScript := preload("res://scripts/packet.gd")
 const HudScript := preload("res://scripts/hud.gd")
 const FloorScript := preload("res://scripts/floor.gd")
+const OverviewScript := preload("res://scripts/overview.gd")
 
 const CORE := Vector2(800, 440)
 const CLASS_COLORS := {
@@ -60,6 +61,13 @@ var _t: float = 0.0
 var _you_text: String = ""
 var _you_until: float = 0.0
 var _you_color: Color = Color(0.13, 0.83, 0.93)
+## "overview": every project's room from above. "team": one room up close (the run view).
+var mode: String = "team"
+var overview: Node2D = null
+var team_customer: String = ""
+var team_project: String = ""
+var team_room: Dictionary = {} # the office's entry for the open team
+var _team_names: Dictionary = {} # agent name -> true, for the open team
 
 
 func _ready() -> void:
@@ -85,8 +93,20 @@ func _ready() -> void:
 		_moods()
 	else:
 		_spawn("albert", "orchestrator", "session")
+		overview = OverviewScript.new()
+		overview.z_index = 5 # over the team view's agents and packets
+		overview.set("world", self)
+		overview.visible = false
+		add_child(overview)
+		overview.connect("team_selected", open_team)
+		# Start on the bird's-eye view: in a browser the snapshot can take seconds, and the
+		# office must not show an empty team room meanwhile.
+		mode = "overview"
+		overview.visible = true
+		floor_node.visible = false
 		await _load_looks()
 		await _load_snapshot()
+		await _start_mode()
 	# --screenshot=<file.png> [--after=<seconds>]: render, save one frame and quit. Used by the
 	# docs and by CI-style checks that the world draws real data, not by people.
 	for arg in OS.get_cmdline_user_args():
@@ -102,8 +122,114 @@ func _ready() -> void:
 			get_tree().quit()
 
 
+## Where the office opens: a team named on the command line or in the URL (?customer=&project=),
+## the team running a named run (--run= / ?run=), else the bird's-eye view of every team.
+func _start_mode() -> void:
+	var cust := ""
+	var proj := ""
+	var named_run := ""
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--customer="):
+			cust = arg.substr(11)
+		elif arg.begins_with("--project="):
+			proj = arg.substr(10)
+		elif arg.begins_with("--run="):
+			named_run = arg.substr(6)
+		elif arg == "--office":
+			named_run = ""
+	if cust == "":
+		cust = _url_param("customer")
+		proj = _url_param("project")
+	if named_run == "":
+		named_run = _url_param("run")
+	await overview.call("refresh")
+	if cust != "" and proj != "":
+		await open_team(cust, proj)
+		return
+	if named_run != "":
+		for c in overview.get("data").get("customers", []):
+			for p in (c as Dictionary).get("projects", []):
+				for rr in (p as Dictionary).get("runs", []):
+					if String((rr as Dictionary).get("run_id", "")) == named_run:
+						await open_team(String((c as Dictionary).get("id")), String((p as Dictionary).get("id")), named_run)
+						return
+		# a run outside any project: the plain run view, no team filter
+		mode = "team"
+		return
+	show_overview()
+
+
+func show_overview() -> void:
+	mode = "overview"
+	hud.set("selected", null)
+	overview.visible = true
+	floor_node.visible = false
+	overview.call("refresh")
+
+
+## Walk into one room: its team, its floor, and its live run if it has one.
+func open_team(cust: String, proj: String, run_id: String = "") -> void:
+	team_customer = cust
+	team_project = proj
+	team_room = overview.call("room", cust, proj)
+	_team_names.clear()
+	for m in team_room.get("team", []):
+		_team_names[String((m as Dictionary).get("agent", ""))] = true
+		_spawn(String((m as Dictionary).get("agent", "")), "guest", "")
+	mode = "team"
+	overview.visible = false
+	floor_node.visible = true
+	hud.set("selected", null)
+	if run_id == "":
+		var team_runs: Array = team_room.get("runs", [])
+		for rr in team_runs:
+			if String((rr as Dictionary).get("status", "")) == "running":
+				run_id = String((rr as Dictionary).get("run_id", ""))
+				break
+		if run_id == "" and team_runs.size() > 0:
+			run_id = String((team_runs[0] as Dictionary).get("run_id", ""))
+	focus_run = run_id
+	for a in agents.values():
+		(a as AgentBot).clear_spans()
+		(a as AgentBot).hush()
+	if focus_run != "":
+		await _restore_run(focus_run)
+	else:
+		_apply_floor()
+
+
+func _team_run_ids() -> Array:
+	return (team_room.get("runs", []) as Array).map(func(x: Variant) -> String: return String((x as Dictionary).get("run_id", "")) if x is Dictionary else "")
+
+
+func class_color(cls: String) -> Color:
+	return CLASS_COLORS.get(cls, CLASS_COLORS["guest"])
+
+
 func _process(delta: float) -> void:
 	_t += delta
+	if overview != null:
+		# the open team keeps its office entry fresh (new runs, moods) while it is on screen
+		if mode == "team" and team_customer != "":
+			var fresh: Dictionary = overview.call("room", team_customer, team_project)
+			if not fresh.is_empty():
+				team_room = fresh
+				for m in team_room.get("team", []):
+					_team_names[String((m as Dictionary).get("agent", ""))] = true
+		for a in agents.values():
+			var bot := a as AgentBot
+			bot.visible = mode == "team" and (team_customer == "" or bot.agent_name == "albert" or _team_names.has(bot.agent_name) or bot.is_busy())
+		# Between live events, a team member wears the mood the office gives it: happy after
+		# a PASS, angry over a blocked card, waiting on you, asleep in a paused room. Live
+		# spans win: an agent at work is never pinned.
+		if mode == "team" and team_customer != "":
+			for m in team_room.get("team", []):
+				var md := m as Dictionary
+				var bot: AgentBot = agents.get(String(md.get("agent", "")))
+				if bot == null:
+					continue
+				var st := String(md.get("state", ""))
+				bot.pinned_mood = st if not bot.is_busy() and st in ["happy", "angry", "waiting", "sleeping"] else ""
 	_mood_poll -= delta
 	if _mood_poll <= 0.0:
 		_mood_poll = 0.5
@@ -377,6 +503,9 @@ func _load_looks() -> void:
 	for n in agents:
 		if looks.has(n):
 			(agents[n] as AgentBot).set_look(looks[n])
+	if overview != null:
+		for n in looks:
+			overview.call("restyle", n, looks[n])
 
 
 ## Cycles one part of the selected agent's look and saves it; a read-only console keeps the
@@ -427,7 +556,9 @@ func _focused_run() -> Dictionary:
 
 func _apply_floor() -> void:
 	var r := _focused_run()
-	var img := String(floor_node.call("apply", r.get("background")))
+	# an open team's floor is its project's, run or no run
+	var bg: Variant = team_room.get("background") if mode == "team" and not team_room.is_empty() else r.get("background")
+	var img := String(floor_node.call("apply", bg))
 	if img != "":
 		var bytes: Variant = await api.get_bytes("/api/backgrounds/" + img.uri_encode())
 		if bytes is PackedByteArray:
@@ -628,6 +759,16 @@ func _on_harness(ev: Dictionary) -> void:
 	var summary := String(ev.get("summary", ""))
 	var run_id := String(ev.get("run_id", ""))
 	_push_ticker(ev)
+	# The bird's-eye view reads its moods from /api/office; agents only act out a team they are in.
+	if mode != "team":
+		return
+	# An open team only acts out its own project's runs; a new one of theirs becomes the focus.
+	if mode == "team" and team_customer != "" and run_id != "":
+		if not _team_run_ids().has(run_id):
+			return
+		if focus_run == "":
+			focus_run = run_id
+			await _restore_run(run_id)
 	# The office shows one run. Another run's events only reach the ticker, unless the focused
 	# run has finished: then the world follows the run that is actually working.
 	if run_id != "" and focus_run != "" and run_id != focus_run:
@@ -804,6 +945,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if hud.call("handle_click", event.position):
 			return
+		if mode == "overview":
+			overview.call("click", get_global_mouse_position())
+			return
 		var best: AgentBot = null
 		var best_d := 60.0
 		for a in agents.values():
@@ -812,9 +956,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				best_d = d
 				best = a
 		hud.set("selected", best)
+	elif event is InputEventKey and event.pressed and (event.keycode == KEY_ESCAPE or event.keycode == KEY_BACKSPACE) and mode == "team" and overview != null:
+		show_overview()
 	elif event is InputEventKey and event.pressed and event.keycode == KEY_T:
 		_set_theme(not WorldPalette.light)
-	elif event is InputEventKey and event.pressed and event.keycode == KEY_TAB and runs.size() > 0:
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_TAB and runs.size() > 0 and mode == "team":
 		var ids: Array = runs.map(func(x: Variant) -> String: return String(x.get("id", "")) if x is Dictionary else "")
 		var i := ids.find(focus_run)
 		focus_run = String(ids[(i + 1) % ids.size()])
@@ -838,12 +984,19 @@ func _draw() -> void:
 		draw_string(font, Vector2(60, 50), WorldBrand.title("LOOKS"), HORIZONTAL_ALIGNMENT_LEFT, -1, 20, WorldPalette.accent())
 		draw_string(font, Vector2(60, 74), "Every agent is a body, eyes, something to wear, a color and a style. Click an agent in the world to restyle it.", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, WorldPalette.dim())
 		return
-	_zone(font, Rect2(250, 140, 160, 190), "PLANNING", CLASS_COLORS["planner"])
-	if agents.has("loop-product-owner") or agents.has("loop-project-manager"):
+	if mode == "overview":
+		return # the overview draws every room itself
+	_draw_wall(font)
+	_draw_whiteboard(font)
+	_draw_lounge(font)
+	if _shown("loop-planner"):
+		_zone(font, Rect2(250, 140, 160, 190), "PLANNING", CLASS_COLORS["planner"])
+	if _shown("loop-product-owner") or _shown("loop-project-manager"):
 		_zone(font, Rect2(110, 375, 330, 190), "PRODUCT TEAM", CLASS_COLORS["planner"])
 	_zone(font, Rect2(430, 140, 820, 190), "PRODUCERS", CLASS_COLORS["producer"])
 	_zone(font, Rect2(1215, 110, 330, 545), "CRITICS", CLASS_COLORS["critic"])
-	_zone(font, Rect2(600, 660, 600, 150), "MAINTENANCE", CLASS_COLORS["maintainer"])
+	if MAINTAINERS.any(_shown):
+		_zone(font, Rect2(600, 660, 600, 150), "MAINTENANCE", CLASS_COLORS["maintainer"])
 	if _guest_slots > 0:
 		_zone(font, Rect2(1215, 680, 330, 160 + (_guest_slots - 1) / 2 * 110), "GUESTS", CLASS_COLORS["guest"])
 	_draw_you(font)
@@ -853,6 +1006,11 @@ func _draw() -> void:
 		if bot.agent_name != "albert" and bot.is_busy():
 			var k := 0.5 + 0.5 * sin(_t * 4.0)
 			draw_dashed_line(CORE, bot.position, Color(WorldPalette.gold(), 0.18 + 0.12 * k), 1.5, 8.0)
+
+
+## Zones show only when someone sits in them: an open team's room has no empty corners.
+func _shown(agent_name: String) -> bool:
+	return agents.has(agent_name) and (agents[agent_name] as AgentBot).visible
 
 
 func _draw_you(font: Font) -> void:
@@ -872,9 +1030,158 @@ func _draw_you(font: Font) -> void:
 		draw_string(font, b.position + Vector2(10, 25), _you_text, HORIZONTAL_ALIGNMENT_LEFT, w - 20, 12, Color(WorldPalette.text(), a))
 
 
+## A zone is a rug under its desks with a name plaque, so the room reads as furnished, not
+## as a chart. Frosted on the light theme so busy floors (garden, an image) stay calm.
 func _zone(font: Font, r: Rect2, label: String, col: Color) -> void:
 	var c := WorldPalette.ink(col)
-	# zones are frosted on the light theme so busy floors (garden, an image) stay calm under desks
-	draw_rect(r, Color(1, 1, 1, 0.55) if WorldPalette.light else Color(c, 0.025))
-	draw_rect(r, Color(c, 0.35 if WorldPalette.light else 0.22), false, 1.0)
-	draw_string(font, r.position + Vector2(10, 18), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color(c, 0.85 if WorldPalette.light else 0.7))
+	var L := WorldPalette.light
+	var rug := _round_rect(r, 14.0)
+	draw_colored_polygon(rug, Color(1, 1, 1, 0.6) if L else Color(c, 0.045))
+	draw_polyline(_closed(rug), Color(c, 0.40 if L else 0.30), 1.5)
+	draw_polyline(_closed(_round_rect(r.grow(-6), 10.0)), Color(c, 0.14 if L else 0.10), 1.0)
+	var w := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 18
+	var plaque := Rect2(r.position + Vector2(14, -9), Vector2(w, 18))
+	draw_colored_polygon(_round_rect(plaque, 9.0), Color(c, 0.92))
+	draw_string(font, plaque.position + Vector2(9, 13), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, WorldPalette.floor_color())
+
+
+func _round_rect(r: Rect2, radius: float) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	var rad := minf(radius, minf(r.size.x, r.size.y) / 2.0)
+	var corners := [[r.position + Vector2(rad, rad), PI], [Vector2(r.end.x - rad, r.position.y + rad), -PI / 2.0], [r.end - Vector2(rad, rad), 0.0], [Vector2(r.position.x + rad, r.end.y - rad), PI / 2.0]]
+	for cr in corners:
+		for i in 7:
+			var a: float = float(cr[1]) + float(i) / 6.0 * (PI / 2.0)
+			pts.append((cr[0] as Vector2) + Vector2(cos(a), sin(a)) * rad)
+	return pts
+
+
+func _closed(pts: PackedVector2Array) -> PackedVector2Array:
+	var out := pts.duplicate()
+	out.append(pts[0])
+	return out
+
+
+# ---------------------------------------------------------------- the team room's furniture
+
+## The top wall: plaster, a baseboard, and windows onto a day sky (light theme) or a night one
+## (dark theme). The HUD panels sit over its ends.
+func _draw_wall(_font: Font) -> void:
+	var L := WorldPalette.light
+	var vp := get_viewport_rect().size
+	var wall := Color(0.87, 0.85, 0.81) if L else Color(0.055, 0.07, 0.09)
+	draw_rect(Rect2(0, 0, vp.x, 96), wall)
+	draw_rect(Rect2(0, 92, vp.x, 4), Color(0.70, 0.67, 0.62) if L else Color(0.11, 0.14, 0.17))
+	for i in 5:
+		var w := Rect2(474 + i * 134, 16, 112, 62)
+		if L:
+			draw_rect(w, Color(0.62, 0.80, 0.95))
+			draw_rect(Rect2(w.position, Vector2(w.size.x, 24)), Color(0.50, 0.72, 0.93))
+			# clouds drift past
+			var cx := fmod(_t * 6.0 + i * 47.0, w.size.x + 60.0) - 30.0
+			for k in 3:
+				var cp := w.position + Vector2(cx + k * 11, 30 + (k % 2) * 4)
+				if cp.x > w.position.x + 6 and cp.x < w.end.x - 6:
+					draw_circle(cp, 7 - k, Color(1, 1, 1, 0.9))
+			if i == 3:
+				draw_circle(w.position + Vector2(84, 20), 9, Color(1.0, 0.88, 0.45))
+		else:
+			draw_rect(w, Color(0.03, 0.05, 0.12))
+			for k in 6:
+				var sp := w.position + Vector2(fmod(17.0 * (k + 1) + i * 29.0, w.size.x - 8) + 4, fmod(11.0 * (k + 2) + i * 13.0, w.size.y - 8) + 4)
+				draw_circle(sp, 0.9 + 0.5 * sin(_t * 2.0 + k + i), Color(1, 1, 0.9, 0.7))
+			if i == 3:
+				draw_circle(w.position + Vector2(84, 20), 9, Color(0.95, 0.93, 0.8))
+				draw_circle(w.position + Vector2(89, 17), 8, Color(0.03, 0.05, 0.12))
+		var frame := Color(0.98, 0.98, 0.97) if L else Color(0.16, 0.2, 0.24)
+		draw_rect(w, frame, false, 4.0)
+		draw_line(Vector2(w.get_center().x, w.position.y), Vector2(w.get_center().x, w.end.y), frame, 3.0)
+		draw_line(Vector2(w.position.x, w.get_center().y), Vector2(w.end.x, w.get_center().y), frame, 2.0)
+		draw_rect(Rect2(w.position.x - 6, w.end.y + 2, w.size.x + 12, 5), Color(0.78, 0.75, 0.7) if L else Color(0.12, 0.15, 0.18))
+	_plant(Vector2(452, 128), 1.0)
+	_plant(Vector2(1192, 128), 0.9)
+	_plant(Vector2(1180, 852), 1.1)
+
+
+func _plant(at: Vector2, k: float) -> void:
+	var L := WorldPalette.light
+	var leaf := Color(0.26, 0.62, 0.36) if L else Color(0.18, 0.5, 0.3)
+	var sway := sin(_t * 1.1 + at.x) * 2.0
+	for i in 7:
+		var a := -PI / 2.0 + (float(i) - 3.0) * 0.42
+		var tip := at + Vector2(cos(a), sin(a)) * 22.0 * k + Vector2(sway * (1.0 - absf(float(i) - 3.0) / 3.0), 0)
+		draw_line(at, tip, leaf.darkened(0.15 * (i % 2)), 4.0 * k)
+		draw_circle(tip, 4.2 * k, leaf.lightened(0.08 * (i % 3)))
+	var pot := Rect2(at + Vector2(-11, -2) * k, Vector2(22, 18) * k)
+	draw_colored_polygon(PackedVector2Array([pot.position, Vector2(pot.end.x, pot.position.y), Vector2(pot.end.x - 3 * k, pot.end.y), Vector2(pot.position.x + 3 * k, pot.end.y)]), Color(0.78, 0.45, 0.30) if L else Color(0.55, 0.30, 0.20))
+
+
+## The team's board on the side wall: sticky notes with the titles of what is ready, in
+## progress, waiting on you and done (from the office data; counts only outside a team).
+func _draw_whiteboard(font: Font) -> void:
+	var r := Rect2(24, 134, 208, 226)
+	var L := WorldPalette.light
+	draw_rect(Rect2(r.position + Vector2(3, 4), r.size), Color(0, 0, 0, 0.12 if L else 0.3))
+	draw_rect(r, Color(0.99, 0.99, 0.98) if L else Color(0.84, 0.88, 0.9))
+	draw_rect(r, Color(0.6, 0.64, 0.68), false, 3.0)
+	var ink := Color(0.14, 0.18, 0.24)
+	var title := "BOARD"
+	if team_project != "":
+		title = String(team_room.get("name", team_project)).to_upper()
+	draw_string(font, r.position + Vector2(10, 18), title, HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 20, 11, ink)
+	var cols := [["ready", "READY", "sky"], ["in_progress", "DOING", "amber"], ["needs_you", "YOU", "coral"], ["done", "DONE", "green"]]
+	var counts: Dictionary = team_room.get("counts", board_counts) if team_project != "" else board_counts
+	var wall: Dictionary = team_room.get("wall", {}) if team_project != "" else {}
+	var cw := (r.size.x - 12) / 2.0
+	for i in cols.size():
+		var k: String = cols[i][0]
+		var cell := Rect2(r.position + Vector2(6 + (i % 2) * cw, 28 + (i / 2) * 98), Vector2(cw, 94))
+		draw_string(font, cell.position + Vector2(4, 10), "%s  %d" % [cols[i][1], int(counts.get(k, 0))], HORIZONTAL_ALIGNMENT_LEFT, cw - 8, 9, Color(ink, 0.75))
+		var notes: Array = wall.get(k, [])
+		var col: Color = WorldPalette.NAMED[cols[i][2]]
+		var shown := mini(notes.size(), 3) if not notes.is_empty() else mini(int(counts.get(k, 0)), 3)
+		for j in shown:
+			var nr := Rect2(cell.position + Vector2(3 + (j % 2) * 2, 15 + j * 26), Vector2(cw - 10, 23))
+			draw_rect(Rect2(nr.position + Vector2(1, 2), nr.size), Color(0, 0, 0, 0.12))
+			draw_rect(nr, col.lightened(0.35))
+			draw_rect(Rect2(nr.position, Vector2(nr.size.x, 3)), col)
+			if j < notes.size():
+				var t := String((notes[j] as Dictionary).get("title", ""))
+				draw_string(font, nr.position + Vector2(4, 15), t, HORIZONTAL_ALIGNMENT_LEFT, nr.size.x - 8, 8, ink)
+
+
+## A lounge between the door and the maintenance corner: a rug, a sofa, a coffee table with
+## steaming mugs and a floor lamp. Furniture only; agents stay at their desks.
+func _draw_lounge(font: Font) -> void:
+	var L := WorldPalette.light
+	var c := Vector2(425, 700)
+	draw_colored_polygon(_ellipse_pts(c, 150, 64), Color(0.86, 0.72, 0.6, 0.55) if L else Color(0.35, 0.22, 0.16, 0.35))
+	draw_polyline(_closed(_ellipse_pts(c, 140, 56)), Color(0.75, 0.55, 0.42, 0.5) if L else Color(0.5, 0.33, 0.24, 0.4), 1.5)
+	var sofa := Color(0.30, 0.55, 0.62) if L else Color(0.18, 0.36, 0.42)
+	draw_colored_polygon(_round_rect(Rect2(332, 726, 186, 20), 8), sofa.darkened(0.15))
+	draw_colored_polygon(_round_rect(Rect2(336, 740, 178, 26), 8), sofa)
+	draw_colored_polygon(_round_rect(Rect2(322, 722, 18, 48), 7), sofa.darkened(0.1))
+	draw_colored_polygon(_round_rect(Rect2(510, 722, 18, 48), 7), sofa.darkened(0.1))
+	for i in 3:
+		draw_colored_polygon(_round_rect(Rect2(344 + i * 56, 744, 50, 18), 6), sofa.lightened(0.08))
+	var table := Rect2(384, 664, 84, 34)
+	draw_colored_polygon(_round_rect(table, 10), Color(0.72, 0.52, 0.36) if L else Color(0.4, 0.28, 0.2))
+	for i in 2:
+		var m := table.position + Vector2(24 + i * 34, 16)
+		draw_circle(m, 6, Color(0.97, 0.97, 0.95))
+		draw_circle(m, 4, Color(0.42, 0.26, 0.16))
+		var rise := fmod(_t * 10.0 + i * 9.0, 18.0)
+		draw_arc(m + Vector2(sin(_t * 3.0 + i) * 2.0, -8 - rise), 3, PI * 0.2, PI * 1.2, 6, Color(WorldPalette.dim(), 0.5 * (1.0 - rise / 18.0)), 1.2)
+	var lamp := Vector2(556, 652)
+	draw_circle(lamp + Vector2(0, 46), 34, Color(1.0, 0.85, 0.5, 0.08 if L else 0.06))
+	draw_line(lamp, lamp + Vector2(0, 52), Color(0.4, 0.42, 0.45), 2.0)
+	draw_circle(lamp, 13, Color(1.0, 0.9, 0.62) if L else Color(0.95, 0.8, 0.45))
+	draw_string(font, Vector2(330, 806), "LOUNGE", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(WorldPalette.dim(), 0.8))
+
+
+func _ellipse_pts(c: Vector2, rx: float, ry: float) -> PackedVector2Array:
+	var pts := PackedVector2Array()
+	for i in 40:
+		var a := float(i) / 40.0 * TAU
+		pts.append(c + Vector2(cos(a) * rx, sin(a) * ry))
+	return pts

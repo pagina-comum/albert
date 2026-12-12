@@ -39,7 +39,7 @@ const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_W
 // The installed copy in the store wins, but only when it is the current set: a store installed
 // by 2.0 has _workspace.mjs without _looks.mjs, and mixing its modules with this console's
 // expectations would fail at the first looks or floor request.
-const STORE_RUNTIME_OK = ['_brand.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
+const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
 const RUNTIME_DIR = path.resolve(argValue('--runtime', STORE_RUNTIME_OK ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
 const BOARD_WRITES = args.includes('--allow-board-writes');
 // Host header allowlist. Published from Docker the console listens on 0.0.0.0, and a hostile
@@ -61,7 +61,7 @@ process.env.ALBERT_STORE_ROOT = STORE_ROOT;
 process.env.ALBERT_WORKSPACE_ROOT = WORKSPACE_ROOT;
 // The visible name (ALBERT_BRAND_NAME, see harness/runtime/_brand.mjs). The repo's copy is
 // read, not the store's: it is pure, and an older store install must not hide a rename.
-let BRAND = { name: 'Albert', acronym: 'A.L.B.E.R.T.', expansion: 'Agentic Loop Broker for Execution, Reasoning & Tasking', tag: 'albert' };
+let BRAND = { name: 'Amalia', acronym: 'A.M.A.L.I.A.', expansion: 'Autonomous Multi-Agent Loop for Implementation & Assurance', tag: 'amalia' };
 try {
   BRAND = (await import('../harness/runtime/_brand.mjs')).brandFromEnv();
 } catch (e) {
@@ -72,6 +72,7 @@ let T = null; // _trace.mjs
 let L = null; // _looks.mjs
 let C = null; // _costs.mjs
 let H = null; // _home.mjs
+let O = null; // _office.mjs
 let N = null; // _notify.mjs
 let I = null; // _instruct.mjs
 try {
@@ -80,6 +81,7 @@ try {
   L = await import(pathToFileURL(path.join(RUNTIME_DIR, '_looks.mjs')).href);
   C = await import(pathToFileURL(path.join(RUNTIME_DIR, '_costs.mjs')).href);
   H = await import(pathToFileURL(path.join(RUNTIME_DIR, '_home.mjs')).href);
+  O = await import(pathToFileURL(path.join(RUNTIME_DIR, '_office.mjs')).href);
   N = await import(pathToFileURL(path.join(RUNTIME_DIR, '_notify.mjs')).href);
   I = await import(pathToFileURL(path.join(RUNTIME_DIR, '_instruct.mjs')).href);
 } catch (e) {
@@ -1181,6 +1183,15 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/dispatcher') return sendJson(res, 200, await buildDispatcher());
     // Home: one overview of customers, projects, what needs you, who is working, spend,
     // alerts, notifications and instructions.
+    // The Office: every project as a room and who is in it (the Godot office's bird's-eye view).
+    if (pathname === '/api/office') {
+      if (!O) return sendJson(res, 503, { error: 'office module unavailable' });
+      try {
+        return sendJson(res, 200, O.buildOffice({ dispatcher: await buildDispatcher() }));
+      } catch (e) {
+        return sendJson(res, 500, { error: e.message });
+      }
+    }
     if (pathname === '/api/home') {
       if (!H) return sendJson(res, 503, { error: 'home module unavailable' });
       try {

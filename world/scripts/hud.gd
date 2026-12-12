@@ -18,6 +18,7 @@ var RED := Color(1.0, 0.36, 0.36)
 var GREEN := Color(0.18, 0.84, 0.48)
 ## Customiser buttons drawn this frame: [Rect2, part, step]; part "reset" resets the look.
 var _buttons: Array = []
+var _back: Rect2 = Rect2() # the team view's "all teams" button, drawn this frame
 var _look_msg: String = ""
 var _look_msg_until: float = 0.0
 const LOOK_PARTS := [["body", "BODY"], ["eyes", "EYES"], ["accessory", "WEARS"], ["color", "COLOR"]]
@@ -42,8 +43,12 @@ func _draw() -> void:
 	RED = WorldPalette.red()
 	GREEN = WorldPalette.green()
 	_buttons.clear()
+	_back = Rect2()
 	var font := ThemeDB.fallback_font
 	var vp := get_viewport_rect().size
+	if String(world.get("mode")) == "overview":
+		_draw_overview(font, vp)
+		return
 	var run_id: String = world.get("focus_run")
 	var progress: Dictionary = world.get("progress").get(run_id, {})
 	var status := String(progress.get("status", ""))
@@ -61,15 +66,25 @@ func _draw() -> void:
 		draw_string(font, Vector2(0, vp.y / 2.0 + 178), "resumes the same chunk in %s" % _fmt_secs(left), HORIZONTAL_ALIGNMENT_CENTER, vp.x, 14, TEXT)
 		draw_string(font, Vector2(0, vp.y / 2.0 + 200), zz, HORIZONTAL_ALIGNMENT_CENTER, vp.x, 12, DIM)
 
-	# top-left: title, connection, followed run
+	# top-left: title (or the open team with a way back), connection, followed run
 	_panel(Rect2(16, 14, 430, 104))
-	var title := WorldBrand.name.to_upper() + "  WORLD"
-	draw_string(font, Vector2(30, 38), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, CYAN)
+	var team := String(world.get("team_project"))
+	var title := WorldBrand.name.to_upper() + "  OFFICE"
+	var tx0 := 30.0
+	if team != "" and world.get("overview") != null:
+		_back = Rect2(26, 22, 92, 22)
+		draw_rect(_back, Color(CYAN, 0.14))
+		draw_rect(_back, CYAN, false, 1.2)
+		draw_string(font, _back.position + Vector2(0, 15), "‹  ALL TEAMS", HORIZONTAL_ALIGNMENT_CENTER, _back.size.x, 10, CYAN)
+		var room: Dictionary = world.get("team_room")
+		title = String(room.get("name", team)).to_upper()
+		tx0 = 130.0
+	draw_string(font, Vector2(tx0, 38), title, HORIZONTAL_ALIGNMENT_LEFT, 220, 15, CYAN)
 	# the dot follows the title, whatever the name's length
-	var tx := 30.0 + font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x
+	var tx := tx0 + minf(font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 15).x, 220.0)
 	draw_circle(Vector2(tx + 14, 33), 4, GOLD if connected else RED)
 	draw_string(font, Vector2(tx + 24, 38), "LIVE" if connected else "OFFLINE", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, GOLD if connected else RED)
-	draw_string(font, Vector2(30, 62), run_id if run_id != "" else "no runs yet", HORIZONTAL_ALIGNMENT_LEFT, 300, 12, TEXT)
+	draw_string(font, Vector2(30, 62), run_id if run_id != "" else ("no run right now: the team is between cards" if team != "" else "no runs yet"), HORIZONTAL_ALIGNMENT_LEFT, 300, 12, TEXT)
 	draw_string(font, Vector2(340, 62), status.to_upper(), HORIZONTAL_ALIGNMENT_RIGHT, 92, 12, _status_color(status))
 	var spent := float(progress.get("tokens_spent", 0))
 	var budget: Dictionary = progress.get("budget", {}) if progress.get("budget") is Dictionary else {}
@@ -80,7 +95,8 @@ func _draw() -> void:
 		draw_rect(Rect2(30, 94, w, 5), Color(CYAN, 0.12))
 		var k := clampf(spent / cap, 0.0, 1.0)
 		draw_rect(Rect2(30, 94, w * k, 5), GOLD if k < 0.85 else RED)
-	draw_string(font, Vector2(30, 112), "TAB: next run   CLICK: inspect and restyle agent   T: theme", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, DIM)
+	var hint := "ESC: all teams   CLICK: inspect and restyle agent   T: theme" if team != "" else "TAB: next run   CLICK: inspect and restyle agent   T: theme"
+	draw_string(font, Vector2(30, 112), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, DIM)
 	var run: Dictionary = world.call("_focused_run")
 	if run.get("customer_id") != null and run.get("project_id") != null:
 		var bg: Dictionary = run.get("background", {}) if run.get("background") is Dictionary else {}
@@ -94,6 +110,8 @@ func _draw() -> void:
 	_panel(Rect2(bx, 14, 430, 74))
 	draw_string(font, Vector2(bx + 14, 36), "BOARD", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CYAN)
 	var counts: Dictionary = world.get("board_counts")
+	if team != "":
+		counts = (world.get("team_room") as Dictionary).get("counts", counts)
 	var cx := bx + 14
 	for col in COLUMNS:
 		var n := int(counts.get(col, 0))
@@ -146,6 +164,41 @@ func _draw() -> void:
 			draw_string(font, r.position + Vector2(14, 122), "> " + thought, HORIZONTAL_ALIGNMENT_LEFT, 400, 10, VIOLET)
 
 
+## The bird's-eye HUD: what the whole office is doing, and what each face means.
+func _draw_overview(font: Font, vp: Vector2) -> void:
+	var ov: Node = world.get("overview")
+	var data: Dictionary = ov.get("data") if ov != null else {}
+	var t: Dictionary = data.get("totals", {})
+	_panel(Rect2(16, 14, 600, 104))
+	var title := WorldBrand.name.to_upper() + "  OFFICE"
+	WorldBrand.draw_mark(self, Vector2(40, 34), 24.0)
+	draw_string(font, Vector2(58, 40), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 17, CYAN)
+	var tx := 58.0 + font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x
+	draw_circle(Vector2(tx + 14, 34), 4, GOLD if connected else RED)
+	draw_string(font, Vector2(tx + 24, 39), "LIVE" if connected else "OFFLINE", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, GOLD if connected else RED)
+	draw_string(font, Vector2(tx + 80, 39), "ALL TEAMS", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, DIM)
+	var line := "%d teams   ·   %d at work   ·   %d need you   ·   %d asleep" % [int(t.get("teams", 0)), int(t.get("working", 0)), int(t.get("needs_you", 0)), int(t.get("sleeping", 0))]
+	draw_string(font, Vector2(30, 66), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, TEXT)
+	var d: Dictionary = data.get("dispatcher", {})
+	var sub := "%d room%s running" % [int(t.get("running_rooms", 0)), "" if int(t.get("running_rooms", 0)) == 1 else "s"]
+	sub += "   ·   dispatcher " + ("up" if d.get("alive", false) else "not running")
+	if d.get("limited", false):
+		sub += "   ·   usage limit: everyone sleeps until it resets"
+	draw_string(font, Vector2(30, 88), sub, HORIZONTAL_ALIGNMENT_LEFT, 570, 11, DIM)
+	draw_string(font, Vector2(30, 110), "CLICK a room to walk in   HOVER an agent to see what it is doing   T: theme", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, DIM)
+	# legend: what each face means
+	var lx := vp.x - 446
+	_panel(Rect2(lx, 14, 430, 74))
+	draw_string(font, Vector2(lx + 14, 34), "MOODS", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, CYAN)
+	var moods := [["WORKING", GOLD, "working"], ["WAITING", GOLD, "waiting"], ["FAILED", RED, "angry"], ["PASSED", GREEN, "happy"], ["ASLEEP", VIOLET, "sleeping"], ["IDLE", DIM, "idle"]]
+	for i in moods.size():
+		var x := lx + 14 + (i % 3) * 140
+		var y := 56 + (i / 3) * 20
+		var n := int(t.get(moods[i][2], 0)) if moods[i][2] != "waiting" else int(t.get("waiting", 0))
+		draw_circle(Vector2(x + 5, y - 4), 4, moods[i][1])
+		draw_string(font, Vector2(x + 16, y), "%s  %d" % [moods[i][0], n], HORIZONTAL_ALIGNMENT_LEFT, -1, 10, TEXT)
+
+
 func _draw_customiser(font: Font, a: Node2D, r: Rect2) -> void:
 	draw_line(r.position + Vector2(14, 0), r.position + Vector2(r.size.x - 14, 0), Color(CYAN, 0.2), 1.0)
 	draw_string(font, r.position + Vector2(14, 15), "LOOK", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, CYAN)
@@ -182,6 +235,9 @@ func _draw_customiser(font: Font, a: Node2D, r: Rect2) -> void:
 ## Called by the world before it treats a click as picking an agent. True if a HUD button
 ## took the click.
 func handle_click(pos: Vector2) -> bool:
+	if _back.has_area() and _back.has_point(pos):
+		world.call("show_overview")
+		return true
 	if selected == null or not is_instance_valid(selected):
 		return false
 	for b in _buttons:

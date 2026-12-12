@@ -30,7 +30,7 @@ docker compose --profile demo up -d demo
 ```
 
 Open http://127.0.0.1:4499. The BOARD tab has two customers and three projects with cards in
-every column. TRACE shows the active run as a flame chart. WORLD shows the Godot office.
+every column. TRACE shows the active run as a flame chart. OFFICE shows every team at work, then one team up close (Godot).
 
 ## 2. Set it up for real
 

@@ -60,7 +60,7 @@ starting a new one:
 ## Narration (what agents are "thinking")
 
 With `telemetry: narrated` on a project or card, agents emit short `thought` events: one
-line on what they are about to do, and why. This is what the World view shows in speech
+line on what they are about to do, and why. This is what the Office view shows in speech
 bubbles and what the TRACE tab lists under a span. Narration is opt-in and written by the
 agent as a summary for people. It is never prompt or response text, and it never contains
 secrets or file contents.
@@ -70,7 +70,7 @@ secrets or file contents.
 - **Console, TRACE tab.** Pick a run. The flame chart fits the axis to the spans, and FULL
   RUN shows the whole history. Click a span for its status, duration, parent and
   narration.
-- **Console, WORLD tab.** The Godot office: an agent with an open span is at its desk
+- **Console, OFFICE tab.** The Godot office: an agent with an open span is at its desk
   working, a critic walks to the producer it is reviewing, and a verdict lands as a stamp.
   A sleeping run shows the usage-limit overlay with the reset time.
 - **CLI.**

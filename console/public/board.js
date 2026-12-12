@@ -123,7 +123,7 @@
     r.replaceChildren();
     if (!B.ws || !B.ws.available) {
       r.append(emptyPanel('WORKSPACE OFFLINE',
-        'The board needs the ' + ((window.AlbertBrand && window.AlbertBrand.name) || 'Albert') + ' runtime modules next to the run store. Install with install.ps1 or install.sh, or run the Docker stack (docs/docker.md).'));
+        'The board needs the ' + ((window.AlbertBrand && window.AlbertBrand.name) || 'Amalia') + ' runtime modules next to the run store. Install with install.ps1 or install.sh, or run the Docker stack (docs/docker.md).'));
       return;
     }
     const wrap = el('div', 'board-wrap');
@@ -362,7 +362,7 @@
     chips.append(el('span', 'board-chip', `wip: ${(roles.wip && roles.wip.in_progress) || 1}`));
     chips.append(el('span', 'board-chip', `telemetry: ${roles.telemetry}`));
     const plan = el('span', 'board-chip board-chip-plan', 'plan in chat: @po backlog, @pm assign');
-    plan.title = 'In ' + ((window.AlbertBrand && window.AlbertBrand.name) || 'Albert') + ' Chat, the Product Owner (@po) turns ideas into backlog cards and the Project Manager (@pm) assigns them to agents and starts them. @team asks both.';
+    plan.title = 'In ' + ((window.AlbertBrand && window.AlbertBrand.name) || 'Amalia') + ' Chat, the Product Owner (@po) turns ideas into backlog cards and the Project Manager (@pm) assigns them to agents and starts them. @team asks both.';
     chips.append(plan);
     if ((roles.extra_gates || []).length) chips.append(el('span', 'board-chip', `gates: ${roles.extra_gates.join(', ')}`));
     if (background) {

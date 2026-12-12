@@ -48,7 +48,7 @@ with `@team`) and say what you want:
 
 `@po` or `@pm` addresses one of them alone in any profile, and `@albert` the concierge. You
 can do the PM's part by hand too: click a card in BACKLOG, READY or BLOCKED to set its role,
-model, priority and what it runs after. In the World view the two sit in the PRODUCT TEAM
+model, priority and what it runs after. In the Office view the two sit in the PRODUCT TEAM
 corner; their changes show as speech bubbles, and every assignment sends a packet to that
 agent's desk.
 
@@ -104,7 +104,7 @@ open.bot, a role grants nothing by itself; these fields do:
 | `extra_gates` | Critics added to every task, on top of the ones the task type implies. |
 | `tool_denylist` | Tools the run's agents must not use. |
 | `relax_for_schedule` | By default, scheduled and event-triggered runs never merge and never deploy, whatever the card says. Set this to `true` to let them. |
-| `telemetry` | `summaries` (default), `narrated` (agents emit short thought lines for the console and the World view), `verbose` (adds tool events). |
+| `telemetry` | `summaries` (default), `narrated` (agents emit short thought lines for the console and the Office view), `verbose` (adds tool events). |
 | `wip.in_progress` | How many of this project's cards may run at once. |
 | `budget` | Per-run caps written into goal.md: iterations, tokens, wall hours. |
 

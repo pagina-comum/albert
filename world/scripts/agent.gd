@@ -210,6 +210,13 @@ func clear_spans() -> void:
 	_walk_target = home
 
 
+## Forget what this agent last said: a team opened fresh must not repeat another project's thought.
+func hush() -> void:
+	last_thought = ""
+	_bubble = ""
+	_bubble_until = 0.0
+
+
 func is_busy() -> bool:
 	return not open_spans.is_empty()
 
@@ -864,7 +871,9 @@ func _draw_core(font: Font, busy: bool) -> void:
 	draw_circle(Vector2.ZERO, r + 18, Color(ac, 0.05))
 	draw_arc(Vector2.ZERO, r + 10, _t * 0.6, _t * 0.6 + PI * 1.4, 48, Color(ac, 0.5), 1.5)
 	draw_arc(Vector2.ZERO, r, 0, TAU, 64, Color(ac, 0.9), 2.0)
-	draw_circle(Vector2.ZERO, r * 0.42, WorldPalette.gold() if busy else Color(WorldPalette.gold(), 0.5))
+	# The brand mark sits in the core; its border turns gold while the core is dispatching.
+	draw_circle(Vector2.ZERO, r * 0.62, Color(WorldPalette.gold(), 0.28 if busy else 0.08))
+	WorldBrand.draw_mark(self, Vector2.ZERO, r * 1.1, WorldPalette.gold() if busy else WorldBrand.TILE_BLUE)
 	draw_string(font, Vector2(-80, r + 34), display_name, HORIZONTAL_ALIGNMENT_CENTER, 160, 15, ac)
 	_draw_bubble(font, Vector2(0, -r + 10))
 

@@ -1,6 +1,6 @@
 'use strict';
 
-/* Console frontend (ALBERT CONSOLE by default; the name is a setting, see BRAND). Vanilla JS, no dependencies.
+/* Console frontend (AMALIA CONSOLE by default; the name is a setting, see BRAND). Vanilla JS, no dependencies.
    All dynamic text flows through esc() + textContent; no innerHTML with data. */
 
 /* PRIVACY CONTRACT (Claude Code sessions).
@@ -38,7 +38,7 @@ function el(tag, cls, text) {
 const ALBERT_ID = 'albert';
 // The visible name, from /brand.js (ALBERT_BRAND_NAME on the server). The internal id stays
 // 'albert': it keys events, looks and run files written under that name.
-const BRAND = Object.assign({ name: 'Albert', acronym: 'A.L.B.E.R.T.', expansion: '' }, window.AlbertBrand || {});
+const BRAND = Object.assign({ name: 'Amalia', acronym: 'A.M.A.L.I.A.', expansion: '' }, window.AlbertBrand || {});
 (function applyBrand() {
   const upper = String(BRAND.name).toUpperCase();
   document.title = upper + ' CONSOLE';

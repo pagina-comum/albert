@@ -173,6 +173,7 @@ counts Bash calls by tool name, not what they ran).
   `POST /api/customers/:c/projects/:p/integrations/(github|clickup)` and `.../integrations/sync`.
   Same guard as the board writes.
 - `GET /api/home` - the HOME overview (`harness/runtime/_home.mjs`)
+- `GET /api/office` - the OFFICE view: every project as a room with its team and each member's mood (`harness/runtime/_office.mjs`)
 - `GET /api/instructions`, `POST /api/instructions` (`{"text", "customer"?, "project"?,
   "action": "backlog"|"ready"|"answer"|"steer", "card"?}`),
   `POST /api/instructions/:id/accept` (optional `customer`, `project`, `action`, `card`) and

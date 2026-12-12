@@ -682,7 +682,7 @@
     const head = el('div', 'looks-head');
     head.append(el('h2', 'section-title', '// AGENT LOOKS'));
     head.append(el('p', 'board-hint', L.writable
-      ? 'Pick a body (classic or monster), eyes, something to wear, a color and a style (soft shaded or flat) for each agent. Changes save to looks.json in the workspace and show in the world and on the board at once.'
+      ? 'Pick a body (classic or monster), eyes, something to wear, a color and a style (soft shaded or flat) for each agent. Changes save to looks.json in the workspace and show in the office and on the board at once.'
       : 'This console is read-only (started without --allow-board-writes): changes preview here but are not saved. Or run: node _workspace.mjs look set <agent> --body owl'));
     wrap.append(head);
     const names = Object.keys(L.looks).sort((a, b) => order(a) - order(b) || a.localeCompare(b));
@@ -816,7 +816,7 @@
   function floorsSection() {
     const sec = el('section', 'looks-floors');
     sec.append(el('h2', 'section-title', '// FLOORS'));
-    sec.append(el('p', 'board-hint', 'Each customer has a floor; a project can override it. The board and the world draw the project\'s floor, else its customer\'s. Images go in the workspace\'s backgrounds/ folder.'));
+    sec.append(el('p', 'board-hint', 'Each customer has a floor; a project can override it. The board and the office draw the project\'s floor, else its customer\'s. Images go in the workspace\'s backgrounds/ folder.'));
     if (!L.ws || !L.ws.available || !L.ws.customers.length) {
       sec.append(el('p', 'board-hint', 'No customers yet.'));
       return sec;

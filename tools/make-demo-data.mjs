@@ -66,6 +66,7 @@ const RUNS = [
   { id: 'run-2c88a1', project: 'demo-blog', path: 'C:\\demo\\demo-blog', status: 'done' },
   { id: 'run-9de034', project: 'pixel-forge', path: 'C:\\demo\\pixel-forge', status: 'done' },
   { id: 'run-5a61f0', project: 'globex-site', path: 'C:\\demo\\globex-site', status: 'sleeping' },
+  { id: 'run-6e20b7', project: 'tagus-orders', path: 'C:\\demo\\tagus-orders', status: 'running' },
 ];
 const ACTIVE_RUN_ID = RUNS[0].id;
 
@@ -556,6 +557,47 @@ function spanEvents(run, rows) {
   ]).concat([{ ts: agoIso(600), run_id: run.id, project: run.project, type: 'run.sleeping', actor: 'controller', target: 'run', trace_id: run.id, span_id: 'e600', parent_id: null, phase: 'instant', summary: 'usage limit; sleeping until ' + limit.wake_at }]));
 }
 
+/* ---- run 6: tagus-orders, a second LIVE run, so the office floor has two busy rooms ---- */
+// A research team at work: the researcher and the data scientist are mid-task, and the
+// verifier has just failed the first forecast (an angry face in the office).
+{
+  const run = RUNS[5];
+  const dir = join(RUNS_ROOT, run.id);
+  mkdirSync(dir, { recursive: true });
+  writeText(join(dir, 'goal.md'), ['# Goal: Forecast weekend bread orders', '', 'Predict Saturday and Sunday orders per shop so the ovens start at the right time.', '', '## Policy', 'profile: research', 'allow_deploy: false', 'merge_policy: none', 'telemetry: narrated', 'initiator: human', ''].join('\n'));
+  writeJson(join(dir, 'project.json'), { project_path: run.path, git_root: run.path, stack: ['python', 'pandas'], profile: 'research' });
+  writeJson(join(dir, 'tasks.json'), makeTasks(run, [
+    { role: 'researcher', model: 'sonnet', description: 'Survey weekend demand signals (weather, holidays, events)', commands: [], gates: ['loop-skeptic-research'], expect: 'a ranked list of signals with sources' },
+    { role: 'data-scientist', model: 'sonnet', description: 'Fit a baseline forecast per shop', commands: ['pytest -q'], gates: [], expect: 'MAPE under 15% on the last 8 weekends' },
+  ], [
+    { role: 'data-scientist', model: 'opus', description: 'Add weather features to the forecast', commands: ['pytest -q'], gates: [], expect: 'MAPE improves on rainy weekends' },
+  ], 0));
+  writeJson(join(dir, 'progress.json'), {
+    run_id: run.id, status: 'running', iteration: 3, iterations_spent: 3, tokens_spent: 640000, tasks_done: 1,
+    stuck_counter: 0, iters_since_cleanup: 3, telemetry: 'narrated', initiator: 'human',
+    budget: { max_iterations: 20, max_tokens: 2500000, wall_deadline: iso(NOW + 10 * 3600 * 1000) },
+    current_chunk: 'chunk-a', last_action: 'verifier failed the baseline; the data scientist is refitting',
+  });
+  const rows = [
+    { sec: 900, type: 'wake', actor: 'controller', target: 'run', span: 'w3', phase: 'start', summary: 'wake 3' },
+    { sec: 895, type: 'chunk.run', actor: 'controller', target: 'chunk-a', span: 'c-chunk-a-3', parent: 'w3', phase: 'start', chunk: 'chunk-a', summary: 'chunk chunk-a' },
+    { sec: 880, type: 'producer.run', actor: 'loop-data-scientist', target: 'T2', span: 'p.chunk-a.T2.sonnet', parent: 'c-chunk-a-3', phase: 'start', task: 'T2', chunk: 'chunk-a', summary: 'T2: fit a baseline forecast per shop' },
+    { sec: 420, type: 'producer.run', actor: 'loop-data-scientist', target: 'T2', span: 'p.chunk-a.T2.sonnet', parent: 'c-chunk-a-3', phase: 'end', dur: 460, task: 'T2', chunk: 'chunk-a' },
+    { sec: 410, type: 'verify.run', actor: 'loop-verifier-dev', target: 'T2', span: 'v.chunk-a.T2.sonnet', parent: 'c-chunk-a-3', phase: 'start', task: 'T2', chunk: 'chunk-a', summary: 'T2 verify' },
+    { sec: 140, type: 'verify.run', actor: 'loop-verifier-dev', target: 'T2', span: 'v.chunk-a.T2.sonnet', parent: 'c-chunk-a-3', phase: 'end', status: 'fail', dur: 270, task: 'T2', chunk: 'chunk-a' },
+    { sec: 130, type: 'producer.run', actor: 'loop-data-scientist', target: 'T2', span: 'p.chunk-a.T2.sonnet.r1', parent: 'c-chunk-a-3', phase: 'start', task: 'T2', chunk: 'chunk-a', summary: 'T2: refit with holiday flags (retry 1)' },
+    { sec: 95, type: 'producer.run', actor: 'loop-researcher', target: 'T1', span: 'p.chunk-a.T1.sonnet', parent: 'c-chunk-a-3', phase: 'start', task: 'T1', chunk: 'chunk-a', summary: 'T1: survey weekend demand signals' },
+  ];
+  const thoughts = [
+    { sec: 60, actor: 'loop-researcher', target: 'T1', parent: 'p.chunk-a.T1.sonnet', summary: 'Lisbon holiday calendar explains three of the four misses.' },
+    { sec: 20, actor: 'loop-data-scientist', target: 'T2', parent: 'p.chunk-a.T2.sonnet.r1', summary: 'Adding a holiday flag; the Easter weekend was 40% above trend.' },
+  ].map((t) => ({ ts: agoIso(t.sec), run_id: run.id, project: run.project, type: 'thought', actor: t.actor, target: t.target, trace_id: run.id, span_id: 'e' + t.sec, parent_id: t.parent, phase: 'instant', task_id: t.target, summary: t.summary }));
+  writeJsonl(join(dir, 'events.jsonl'), runEvents(run, [
+    { sec: 3600, type: 'run.init', actor: 'controller', target: null, iteration: 0, summary: 'run initialized for tagus-orders weekend forecast' },
+    { sec: 3500, type: 'plan.created', actor: 'loop-planner', target: null, iteration: 1, summary: 'planned 3 tasks: signals, baseline, weather features' },
+  ]).concat(spanEvents(run, rows), thoughts).sort((a, b) => a.ts.localeCompare(b.ts)));
+}
+
 /* ---- a month of finished runs, so the COSTS view has history ---- */
 // Not listed in index.json: they only exist for cost accounting, and the live views stay on
 // the five runs above. Deterministic, so screenshots are stable.
@@ -648,6 +690,21 @@ function demoBackgroundPng(w, h) {
   W.addTrigger('acme', 'store', { kind: 'github', repository: 'acme/store', title: 'Review incoming PR', goal: 'Review the new pull request and leave findings as a card note.', role: 'worker', model: 'sonnet' });
   live('acme', 'widgets', { title: 'Refactor the widget grid', goal: 'OnPush, trackBy, virtualized viewport.', role: 'worker', model: 'sonnet', priority: 2, labels: 'perf' }, 'needs_you', 'run-4b19de', { status: 'checkpoint', ask: 'Chunk A is up as a PR against develop. Review it, then resume the run for chunk B.' });
   live('acme', 'widgets', { title: 'Fix collision tunneling (pixel-forge port)', goal: 'Swept collision detection.', role: 'worker', priority: 3 }, 'done', 'run-9de034', { status: 'done' });
+  // A third customer, planned by the product team in chat: one room busy, one waiting to start.
+  W.addCustomer('tagus', { name: 'Tagus Bakery', timezone: 'Europe/Lisbon', weekTokens: 6000000 });
+  W.addProject('tagus', 'orders', { path: 'tagus-orders', name: 'tagus-orders' });
+  W.setRoles('tagus', 'orders', { allowed_roles: ['researcher', 'data-scientist', 'worker'], model_cap: 'opus', telemetry: 'narrated' });
+  W.addProject('tagus', 'menu', { path: 'tagus-menu', name: 'tagus-menu' });
+  W.setRoles('tagus', 'menu', { allowed_roles: ['worker', 'designer'], model_cap: 'sonnet' });
+  live('tagus', 'orders', { title: 'Forecast weekend bread orders', goal: 'Predict weekend orders per shop.', role: 'data-scientist', model: 'sonnet', priority: 1, labels: 'forecast' }, 'in_progress', 'run-6e20b7', { status: 'running' });
+  const survey = W.addCard('tagus', 'orders', { title: 'Survey weekend demand signals', goal: 'Weather, holidays, local events.', role: 'researcher', priority: 1, column: 'ready', labels: 'research' }, { by: 'project-manager' });
+  W.moveCard('tagus', 'orders', survey.id, 'in_progress', { by: 'dispatcher', note: 'run run-6e20b7', patch: { active_run_id: 'run-6e20b7', run_ids: ['run-6e20b7'], last_run_status: 'running' } });
+  W.addCard('tagus', 'orders', { title: 'Oven start-time report', goal: 'Daily PDF for each shop manager.', role: 'worker', priority: 3, column: 'backlog' }, { by: 'product-owner' });
+  W.addCard('tagus', 'menu', { title: 'Seasonal menu page', goal: 'Autumn pastries with photos and allergens.', role: 'designer', priority: 2, column: 'ready', labels: 'ui' }, { by: 'product-owner' });
+  W.addCard('tagus', 'menu', { title: 'Allergen filter', goal: 'Filter the menu by allergen.', role: 'worker', priority: 2, column: 'ready', depends_on: [] }, { by: 'project-manager' });
+  live('tagus', 'menu', { title: 'Opening hours banner', goal: 'Show holiday hours.', role: 'worker', priority: 3 }, 'done', null, { status: 'done' });
+  W.setCustomerBackground('tagus', { preset: 'blueprint' });
+  W.setProjectBackground('tagus', 'menu', { preset: 'dots', tint: '#f5b300' });
   live('globex', 'site', { title: 'Fix the hero layout at 390px', goal: 'The hero CTA overflows at narrow widths.', role: 'designer', priority: 1, labels: 'ui,mobile' }, 'in_progress', 'run-5a61f0', { status: 'sleeping', sleeping_until: new Date(NOW + 48 * 60 * 1000).toISOString() });
   live('globex', 'site', { title: 'Publish the launch blog post', goal: 'Write and publish the post.', role: 'worker', priority: 3 }, 'done', 'run-2c88a1', { status: 'done' });
   W.addCard('globex', 'site', { title: 'Lighthouse pass on the pricing page', goal: 'Accessibility 100, performance 90+.', role: 'designer', priority: 2, column: 'ready', labels: 'a11y' });
@@ -865,4 +922,4 @@ writeSession('C:\\demo\\acme-store', [
 console.log('demo data written to ' + OUT);
 console.log('  runs:     ' + RUNS.length + ' (active ' + ACTIVE_RUN_ID + ')');
 console.log('  sessions: 5 transcripts under projects/');
-console.log('  workspace: 2 customers, 3 projects with boards under workspace/');
+console.log('  workspace: 3 customers, 5 projects with boards under workspace/');

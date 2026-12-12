@@ -1,4 +1,6 @@
-# Albert
+# Amalia (formerly Albert)
+
+<p align="center"><img src="docs/brand/amalia-mark.svg" width="96" alt="The Amalia mark: a blue and cream azulejo tile with a swallow in flight"></p>
 
 <p align="center">
   <a href="https://claude.com/claude-code"><img src="https://img.shields.io/badge/built%20for-Claude%20Code-D97757?logo=claude&logoColor=white" alt="Built for Claude Code"></a>
@@ -124,6 +126,22 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 
 ![HOME: needs you, working now, customers and projects, instructions, attention and notifications](previews/home-dark.png)
 
+### New in 2.6
+
+- **Amalia, with a mark of its own.** Amalia is now the default name everywhere people read it
+  (console, office, orchestrator "A.M.A.L.I.A.", email). The mark is a cobalt-on-cream
+  azulejo tile with an andorinha, the swallow of Portuguese ceramics, in flight; see
+  `docs/brand/README.md`. `ALBERT_BRAND_NAME=Albert` brings the old name back; identifiers,
+  folders, the `/albert` command and email reply tags are unchanged.
+- **The Office.** The WORLD tab is now OFFICE and opens on a bird's-eye view of every team:
+  each project is a room, grouped by customer, with its agents in their current mood, a wall
+  board, a status badge (running, needs you, asleep, blocked, paused) and a ticker. Click a
+  room to walk into that team's office: windows with day or night sky, the project's real
+  cards on a wall board, plants, a lounge, and only the zones its team uses. The data comes
+  from the new `/api/office`. See `world/README.md`.
+
+![The office: every team at a glance](previews/office-overview-dark.png)
+
 ### New in 2.5
 
 - **Moods.** Agents act out what they are doing, in the world and on every avatar in the
@@ -134,7 +152,7 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 - **Gmail.** `ALBERT_GMAIL_ADDRESS` and an app password are all email needs. Albert sends from
   that address and reads only replies sent to `you+albert@gmail.com`, so it can share your
   inbox. See `docs/docker.md`, section 7.
-- **Your name for it.** `ALBERT_BRAND_NAME=Amalia` renames everything people read: the console,
+- **Your name for it.** `ALBERT_BRAND_NAME=Amalia` (the default since 2.6) renames everything people read: the console,
   the orchestrator ("A.M.A.L.I.A."), the world and email. Identifiers stay, so nothing breaks
   and replies to older mail still land. The name check and the full rename plan are in
   `docs/proposals/rename.md`.

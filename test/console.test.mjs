@@ -61,7 +61,7 @@ test("trace pairs spans and marks open ones", async () => {
 
 test("workspace and board endpoints, without secrets", async () => {
   const ws = await get("/api/workspace");
-  assert.equal(ws.body.customers.length, 2);
+  assert.equal(ws.body.customers.length, 3);
   const b = await get("/api/customers/acme/projects/store/board");
   assert.equal(b.status, 200);
   assert.ok(b.body.board.cards.length >= 4);
@@ -230,4 +230,27 @@ test("board changes made outside the console still stream after new projects app
   const seen = await done;
   ctrl.abort();
   assert.ok(seen, "a board event for acme/store arrived");
+});
+
+test("office: every project is a room with its team and their moods", async () => {
+  const { status, body } = await get("/api/office");
+  assert.equal(status, 200);
+  const rooms = body.customers.flatMap((c) => c.projects.map((p) => ({ key: `${c.id}/${p.id}`, ...p })));
+  // five demo projects, plus any an earlier test in this file created
+  assert.ok(rooms.length >= 5, `${rooms.length} rooms`);
+  const store = rooms.find((r) => r.key === "acme/store");
+  assert.equal(store.status, "running");
+  const by = Object.fromEntries(store.team.map((m) => [m.agent, m.state]));
+  assert.equal(by["loop-worker"], "working");
+  assert.equal(by["loop-verifier-dev"], "happy", "a reviewer who just passed work is happy");
+  assert.equal(by["loop-devops"], "angry", "a blocked card's agent is angry");
+  assert.ok(!store.team.some((m) => m.agent === "controller"), "the harness is not a team member");
+  const orders = rooms.find((r) => r.key === "tagus/orders");
+  assert.equal(Object.fromEntries(orders.team.map((m) => [m.agent, m.state]))["loop-verifier-dev"], "angry", "a failed verify shows");
+  assert.ok(orders.team.some((m) => m.agent === "loop-product-owner"), "the product team joins when it planned cards");
+  assert.equal(rooms.find((r) => r.key === "acme/widgets").status, "paused");
+  assert.ok(rooms.find((r) => r.key === "acme/widgets").team.every((m) => m.state === "sleeping"), "a paused room sleeps");
+  assert.equal(rooms.find((r) => r.key === "globex/site").status, "sleeping");
+  assert.equal(body.totals.teams, rooms.length);
+  assert.equal(body.totals.running_rooms, 2);
 });
