@@ -126,6 +126,17 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 
 ![HOME: needs you, working now, customers and projects, instructions, attention and notifications](previews/home-dark.png)
 
+### New in 2.13
+
+- **Email as a development channel.** Send `[amalia acme/store ready] Add a sitemap` to start
+  a card, or `[amalia acme/store po] ...` to brief the Product Owner; with direct mode on,
+  authenticated mail becomes a card at once. Amalia watches the pull requests its runs open
+  and emails you when one is ready, when CI fails and when it is merged. Reply APPROVE to
+  merge (green checks only), CLOSE, FIX, or write review feedback, which lands on the pull
+  request and goes back to the team to update the same branch. See `docs/workspace.md`.
+
+![Board: pull request badges from the watcher; Home: a FIX reply carried out](previews/board-prs-dark.png)
+
 ### New in 2.12
 
 - **Goals, rules and delivery.** CONFIG > GOALS & RULES sets, per customer and per project,

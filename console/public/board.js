@@ -507,6 +507,7 @@
     }
     top.append(el('span', 'board-card-id num', card.id));
     if (card.external) top.append(externalBadge(card.external));
+    for (const pr of (card.prs || []).slice(-2)) top.append(prBadge(pr));
     if (card.initiator === 'schedule') top.append(el('span', 'board-tag t-sched', 'SCHEDULE'));
     if (card.initiator === 'event') top.append(el('span', 'board-tag t-event', 'EVENT'));
     if (card.kind === 'questions') top.append(el('span', 'board-tag t-todo', card.column === 'needs_you' ? 'TODO FOR YOU' : 'ANSWERED'));
@@ -698,6 +699,21 @@
 
   // A link back to the issue or task a card came from. Only https links are rendered: the URL
   // came from another system and must not become a javascript: link.
+  // A pull request the card's runs opened, as the runner's watcher last saw it on GitHub.
+  function prBadge(pr) {
+    const word = pr.state === 'merged' ? 'MERGED' : pr.state === 'closed' ? 'CLOSED' : pr.checks === 'failure' ? 'CI FAIL' : pr.checks === 'pending' ? 'CI ...' : pr.checks === 'success' ? 'CI OK' : 'OPEN';
+    const tone = pr.state === 'merged' ? 't-pr-ok' : pr.state === 'closed' ? 't-pr-dim' : pr.checks === 'failure' ? 't-pr-bad' : pr.checks === 'success' ? 't-pr-ok' : 't-pr-wait';
+    const url = /^https:\/\//.test(String(pr.url || '')) ? pr.url : null;
+    const b = el(url ? 'a' : 'span', `board-tag t-pr ${tone}`, `PR #${pr.number} ${word}`);
+    if (url) {
+      b.href = url;
+      b.target = '_blank';
+      b.rel = 'noopener noreferrer';
+    }
+    b.title = `${pr.title || 'pull request'}: ${pr.branch} -> ${pr.base}${(pr.failed_checks || []).length ? `; failed: ${pr.failed_checks.join(', ')}` : ''}`;
+    return b;
+  }
+
   function externalBadge(ext) {
     const label = ext.source === 'github' ? `GH ${String(ext.ref || '').split('#')[1] ? '#' + String(ext.ref).split('#')[1] : ''}` : 'CLICKUP';
     const url = /^https:\/\//.test(String(ext.url || '')) ? ext.url : null;

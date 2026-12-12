@@ -168,6 +168,10 @@ every status transition; never hand-edit one of those files without the other ag
    `protected_branches`, those branches are reached only by a pull request: never push to
    them, never commit on them, never merge into them locally. Under the dispatcher a git
    hook refuses such a push; treat that refusal as a rule, not an obstacle to work around.
+   If goal.md has a `## Pull request to update` section, do not create a new run branch:
+   `git -C <git_root> fetch origin <pr_branch>` and `git checkout <pr_branch>`, use it as the
+   chunk branch for every chunk, push to it, and never open a new pull request. When the
+   work is verified, reply on the pull request (`gh pr comment <pr_number>`) with what changed.
 8. Fall through to the LOOP branch.
 
 ### LOOP branch (one wake = advance the current chunk, in parallel)

@@ -688,6 +688,15 @@ function demoBackgroundPng(w, h) {
   W.addCard('acme', 'store', { title: 'Rotate the staging database password', goal: 'Rotate and update the secret store.', role: 'devops', priority: 4, column: 'blocked', note: 'Needs a human: allow_deploy is off for this project' });
   W.addSchedule('acme', 'store', { cron: '30 7 * * 1-5', title: 'Weekday regression sweep', goal: 'Pull develop, run the full suite, file regressions as backlog cards.', role: 'worker', model: 'haiku', recurring: true, ends_when_met: false });
   W.addTrigger('acme', 'store', { kind: 'github', repository: 'acme/store', title: 'Review incoming PR', goal: 'Review the new pull request and leave findings as a card note.', role: 'worker', model: 'sonnet' });
+  // The pull request watcher's view of the store's checkout run (_prs.mjs): one open PR whose
+  // build failed, so the board shows the badge and Home the CI email.
+  const storeCard = W.readBoard('acme', 'store').cards.find((c) => c.active_run_id === 'run-7f3ac2');
+  if (storeCard && W.setCardPullRequests) {
+    W.setCardPullRequests('acme', 'store', storeCard.id, [
+      { number: 41, repository: 'acme/store', url: 'https://github.com/acme/store/pull/41', title: 'Order schema and migration', branch: 'harness/run-7f3ac2-chunk-a', base: 'develop', run_id: 'run-7f3ac2', state: 'merged', checks: 'success', merged_at: agoIso(200) },
+      { number: 42, repository: 'acme/store', url: 'https://github.com/acme/store/pull/42', title: 'Checkout API endpoint', branch: 'harness/run-7f3ac2-chunk-b', base: 'develop', run_id: 'run-7f3ac2', state: 'open', checks: 'failure', failed_checks: ['build', 'e2e'], head_sha: 'a1b2c3d' },
+    ]);
+  }
   live('acme', 'widgets', { title: 'Refactor the widget grid', goal: 'OnPush, trackBy, virtualized viewport.', role: 'worker', model: 'sonnet', priority: 2, labels: 'perf' }, 'needs_you', 'run-4b19de', { status: 'checkpoint', ask: 'Chunk A is up as a PR against develop. Review it, then resume the run for chunk B.' });
   live('acme', 'widgets', { title: 'Fix collision tunneling (pixel-forge port)', goal: 'Swept collision detection.', role: 'worker', priority: 3 }, 'done', 'run-9de034', { status: 'done' });
   // A third customer, planned by the product team in chat: one room busy, one waiting to start.
@@ -780,6 +789,14 @@ function demoBackgroundPng(w, h) {
   // A message to the Product Owner with "ask me questions first": its reply, as the runner's
   // product desk records it, is a todo for you in NEEDS YOU with its questions and orientation.
   const P = await import(new URL('../harness/runtime/_product.mjs', import.meta.url).href);
+  // A FIX reply to the CI email on #42, already carried out by the runner
+  if (I.queueCommand) {
+    const sc = W.readBoard('acme', 'store').cards.find((c) => c.active_run_id === 'run-7f3ac2');
+    if (sc) {
+      const fx = I.queueCommand({ from: 'you@example.com', subject: 'Re: Checks failed on #42', text: 'Make the failing checks on #42 pass (build, e2e).', command: 'fix', target: { customer: 'acme', project: 'store', card: sc.id, pr: 42 } });
+      I.patchInstruction(fx.id, (x) => Object.assign(x, { status: 'applied', result: 'sent to run run-7f3ac2 (applied)' }));
+    }
+  }
   const ask = I.submitInstruction({ text: 'Let shoppers save a cart for later and come back to it', action: 'po', mode: 'questions', target: { customer: 'acme', project: 'store' } }, { by: 'console' });
   const out = P.parsePoOutput(JSON.stringify({
     reply: 'Saved carts touch accounts, stock and email, so I would rather ask than guess. Three questions in your todo; my suggestions are filled in.',
@@ -802,7 +819,7 @@ function demoBackgroundPng(w, h) {
     id: `N-demo${i}`, ts: agoIso(ago[ev.kind] || 7200), kind: ev.kind, key: ev.key, title: ev.title, text: ev.text, ref: ev.ref,
     email: ['needs_you', 'card_done', 'instruction', 'card_blocked'].includes(ev.kind) ? 'sent' : 'off', attempts: 0, sent_at: agoIso((ago[ev.kind] || 7200) - 20),
   }));
-  feed.push({ id: 'N-demo-digest', ts: agoIso(4 * 3600), kind: 'digest', key: 'digest:demo', title: `Albert daily summary for ${iso(NOW).slice(0, 10)}`, text: '(digest)', ref: null, email: 'sent', attempts: 0 });
+  feed.push({ id: 'N-demo-digest', ts: agoIso(4 * 3600), kind: 'digest', key: 'digest:demo', title: `Amalia daily summary for ${iso(NOW).slice(0, 10)}`, text: '(digest)', ref: null, email: 'sent', attempts: 0 });
   feed.sort((a, b) => a.ts.localeCompare(b.ts));
   mkdirSync(join(WORKSPACE_ROOT, 'notifications'), { recursive: true });
   writeJson(join(WORKSPACE_ROOT, 'notifications', 'outbox.json'), { items: feed });

@@ -595,7 +595,7 @@
     const f = el('form', 'cfg-form');
     const on = check('Email me notifications', s.email.enabled);
     const to = input((s.email.to || []).join(', '), 'you@example.com, team@example.com');
-    const names = { needs_you: 'needs you', card_done: 'card done', card_blocked: 'card blocked', pr_opened: 'pull request opened', agent_fail: 'an agent reported a failure', sleeping: 'usage limit', budget: 'budget reached', sync_error: 'sync failing', instruction: 'email instruction waiting', digest: 'daily digest' };
+    const names = { needs_you: 'needs you', card_done: 'card done', card_blocked: 'card blocked', pr_opened: 'pull request opened', ci_failed: 'checks failed on a pull request', pr_merged: 'pull request merged', agent_fail: 'an agent reported a failure', sleeping: 'usage limit', budget: 'budget reached', sync_error: 'sync failing', instruction: 'email instruction waiting', digest: 'daily digest' };
     const evs = el('div', 'cfg-roles');
     const evChecks = Object.entries(names).map(([k, label]) => {
       const ch = check(label, s.email.events && s.email.events[k]);
@@ -619,6 +619,7 @@
     const tz = input(s.email.timezone || '', 'Europe/Lisbon');
     const inb = check('Read the mailbox for instructions and replies', s.inbound && s.inbound.enabled);
     const allow = input(((s.inbound && s.inbound.allow_from) || []).join(', '), 'empty: the addresses above');
+    const newMail = select([['approve', 'wait on Home until I accept it'], ['direct', 'create the card at once (allowed, authenticated senders only)']], (s.inbound && s.inbound.new_mail) || 'approve');
     const test = el('button', 'board-chip board-chip-btn', 'SEND TEST EMAIL');
     test.type = 'button';
     test.disabled = !writable() || C.busy;
@@ -627,12 +628,14 @@
       sub('ONLY THESE PROJECTS'), el('p', 'cfg-hint', 'Tick none to hear about every project.'), scopeP,
       field('Only these agents', agents, 'For "pull request opened" and "an agent reported a failure". Empty: every agent.'), dl,
       row(field('Digest hour', hour), field('Time zone', tz)),
-      sub('INSTRUCTIONS BY EMAIL'), inb, field('Accept email from', allow), row(saveBtn('SAVE EMAIL'), test));
+      sub('INSTRUCTIONS BY EMAIL'), inb, field('Accept email from', allow),
+      field('A new email tagged with a project', newMail, 'Subject [amalia customer/project] adds to BACKLOG; add "ready" to start it or "po" for the Product Owner, e.g. [amalia acme/store ready] Add a sitemap.'),
+      el('p', 'cfg-hint', 'Replies to pull request emails act on GitHub: APPROVE merges (green checks only, authenticated sender), CLOSE closes, FIX sends it back to the team, any other text is review feedback. Needs GH_TOKEN in the runner and the project connected to GitHub.'), row(saveBtn('SAVE EMAIL'), test));
     f.addEventListener('submit', (e) => {
       e.preventDefault();
       const events = Object.fromEntries(evChecks.map(([k, ch]) => [k, ch.input.checked]));
       const projects = pChecks.filter(([, ch]) => ch.input.checked).map(([k]) => k);
-      const body = { email: { ...s.email, enabled: on.input.checked, to: to.value, events, projects, agents: agents.value, digest_hour: Number(hour.value), timezone: tz.value.trim() }, inbound: { ...(s.inbound || {}), enabled: inb.input.checked, allow_from: allow.value } };
+      const body = { email: { ...s.email, enabled: on.input.checked, to: to.value, events, projects, agents: agents.value, digest_hour: Number(hour.value), timezone: tz.value.trim() }, inbound: { ...(s.inbound || {}), enabled: inb.input.checked, allow_from: allow.value, new_mail: newMail.value } };
       act(() => post('/api/notifications/settings', body), 'Email settings saved');
     });
     wrap.append(f);

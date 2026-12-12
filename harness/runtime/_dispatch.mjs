@@ -50,6 +50,7 @@ import {
 import { runCosts, spendBlock } from "./_costs.mjs";
 import { syncDue } from "./_integrations.mjs";
 import { mailTick } from "./_notify.mjs";
+import { processCommands, watchDue } from "./_prs.mjs";
 import { createProductDesk } from "./_product.mjs";
 import { pushOtlp } from "./_trace.mjs";
 import { guardFor, prepareGuard } from "./_guard.mjs";
@@ -577,6 +578,9 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
         await syncDue({ now: now(), log }).catch((e) => log(`integration sync: ${e.message}`));
         // Answers and steers into run inboxes, email instructions in, notifications out.
         productDesk.tick();
+        // Pull requests the runs opened (checks, merged), and APPROVE/CLOSE/FIX/feedback replies.
+        state.prs = await watchDue({ now: now(), state: state.prs || {}, log }).catch((e) => ({ ...(state.prs || {}), last_error: e.message }));
+        await processCommands({ log }).catch((e) => log(`email commands: ${e.message}`));
         state.mail = await mailTick({ now: now(), state: state.mail || {}, log }).catch((e) => ({ ...(state.mail || {}), last_error: e.message }));
       }
       saveState();

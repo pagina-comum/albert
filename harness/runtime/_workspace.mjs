@@ -846,6 +846,73 @@ export function moveCard(cust, proj, id, to, { by = "user", note, ask, patch } =
   return moved;
 }
 
+// --- pull requests on cards ----------------------------------------------------------------
+//
+// The runner's pull request watcher (_prs.mjs) records the pull requests a card's runs opened,
+// with their state and checks, so the board, Home and email can show them. `update_pr` asks the
+// next run of the card to push to an existing pull request's branch instead of opening a new
+// one (set when you send feedback on a pull request by email).
+
+const PR_STATES = ["open", "closed", "merged"];
+const PR_CHECKS = ["success", "failure", "pending", "none"];
+
+function cleanPr(x) {
+  const n = Number(x && x.number);
+  if (!Number.isInteger(n) || n <= 0) throw new Error("a pull request needs a number");
+  const branch = String(x.branch || "");
+  if (branch && !BRANCH_RE.test(branch)) throw new Error("bad pull request branch");
+  return {
+    number: n,
+    repository: String(x.repository || "").slice(0, 140),
+    url: String(x.url || "").slice(0, 300),
+    title: String(x.title || "").replace(/\s+/g, " ").slice(0, 160),
+    branch,
+    base: String(x.base || "").slice(0, 120),
+    run_id: x.run_id ? String(x.run_id).slice(0, 120) : null,
+    state: PR_STATES.includes(x.state) ? x.state : "open",
+    draft: !!x.draft,
+    checks: PR_CHECKS.includes(x.checks) ? x.checks : "none",
+    failed_checks: (Array.isArray(x.failed_checks) ? x.failed_checks : []).map((c) => String(c).slice(0, 80)).slice(0, 10),
+    head_sha: x.head_sha ? String(x.head_sha).slice(0, 64) : null,
+    merged_at: x.merged_at || null,
+    updated: x.updated || null,
+  };
+}
+
+/** Record pull requests on a card, merged by number with what is already there. */
+export function setCardPullRequests(cust, proj, id, prs) {
+  const list = (Array.isArray(prs) ? prs : []).map(cleanPr);
+  let out;
+  updateBoard(cust, proj, (board) => {
+    const card = board.cards.find((c) => c.id === id);
+    if (!card) throw new Error(`no such card ${id}`);
+    const by = new Map((card.prs || []).map((x) => [x.number, x]));
+    for (const x of list) by.set(x.number, { ...(by.get(x.number) || {}), ...x });
+    card.prs = [...by.values()].sort((a, b) => a.number - b.number).slice(-10);
+    // a merged or closed pull request can no longer be updated
+    if (card.update_pr && list.some((x) => x.number === card.update_pr.number && x.state !== "open")) card.update_pr = null;
+    out = card;
+    return board;
+  });
+  return out;
+}
+
+/** Ask the card's next run to update an existing pull request (null clears it). */
+export function setUpdatePr(cust, proj, id, pr) {
+  const val = pr ? (({ number, branch, url, repository }) => ({ number, branch, url, repository }))(cleanPr(pr)) : null;
+  if (val && !val.branch) throw new Error("updating a pull request needs its branch");
+  let out;
+  updateBoard(cust, proj, (board) => {
+    const card = board.cards.find((c) => c.id === id);
+    if (!card) throw new Error(`no such card ${id}`);
+    card.update_pr = val;
+    card.updated = new Date().toISOString();
+    out = card;
+    return board;
+  });
+  return out;
+}
+
 /**
  * A note on a card in any column, without moving it: how an answer to a NEEDS YOU card (from
  * the console's Home or an email reply) is kept on the card while the dispatcher delivers it
@@ -1219,6 +1286,14 @@ export function renderGoalMd(card, { customer, project, roles, goals = null, now
     if (dlv.require_pr && baseBranch) lines.push(`- All code reaches ${baseBranch} through a pull request against ${baseBranch}; never push to ${(dlv.protected_branches || [baseBranch]).join(", ")} directly.`);
     if (policy.merge_policy === "none" && dlv.merge === "human") lines.push("- Pull requests are merged by a person, never by the run.");
     for (const x of g.rules || []) lines.push(`- ${x.text}${x.check ? " [checked on every task]" : ""}`);
+  }
+  if (card.update_pr && card.update_pr.branch) {
+    const u = card.update_pr;
+    lines.push("", "## Pull request to update",
+      `pr_number: ${u.number}`,
+      `pr_branch: ${u.branch}`,
+      ...(u.url ? [`pr_url: ${u.url}`] : []),
+      `Work on ${u.branch}: fetch it and commit there, then push to it. Do not open a new pull request; reply on #${u.number} with what changed. The feedback to address is in the card's notes and at the end of the goal.`);
   }
   if (customer?.conventions) lines.push("", "## Customer conventions", customer.conventions);
   lines.push(

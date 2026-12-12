@@ -39,7 +39,7 @@ const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_W
 // The installed copy in the store wins, but only when it is the current set: a store installed
 // by 2.0 has _workspace.mjs without _looks.mjs, and mixing its modules with this console's
 // expectations would fail at the first looks or floor request.
-const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs', '_product.mjs', '_audit.mjs', '_guard.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
+const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs', '_product.mjs', '_audit.mjs', '_guard.mjs', '_prs.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
 const RUNTIME_DIR = path.resolve(argValue('--runtime', STORE_RUNTIME_OK ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
 const BOARD_WRITES = args.includes('--allow-board-writes');
 // Host header allowlist. Published from Docker the console listens on 0.0.0.0, and a hostile

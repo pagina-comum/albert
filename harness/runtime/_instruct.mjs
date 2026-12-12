@@ -118,6 +118,42 @@ export function submitInstruction(input = {}, { by = "console", apply = true } =
   return item;
 }
 
+/**
+ * A command about a pull request, from an email reply (APPROVE, CLOSE, FIX or feedback). It is
+ * queued here, never applied in place: the runner carries it out on GitHub (_prs.mjs
+ * processCommands) and records the result. _notify.mjs has already checked the sender, the
+ * sender's authentication and the signed reference.
+ */
+export const PR_COMMANDS = ["merge", "close", "fix", "feedback"];
+export function queueCommand(input = {}) {
+  const t = input.target || {};
+  if (!PR_COMMANDS.includes(input.command)) throw new Error(`command must be one of ${PR_COMMANDS.join(", ")}`);
+  if (!W.getProject(t.customer, t.project)) throw new Error("no such project");
+  const number = Number(t.pr);
+  if (!Number.isInteger(number) || number <= 0 || !t.card) throw new Error("a pull request command needs a card and a pull request number");
+  const messageId = input.message_id ? String(input.message_id).slice(0, 300) : null;
+  if (messageId) {
+    const seen = readInstructions().find((i) => i.message_id === messageId);
+    if (seen) return seen;
+  }
+  const item = {
+    id: `I-${Date.now().toString(36)}${randomBytes(2).toString("hex")}`,
+    ts: new Date().toISOString(),
+    source: "email",
+    from: String(input.from || "unknown").slice(0, 200),
+    subject: input.subject ? String(input.subject).slice(0, 200) : null,
+    text: String(input.text || "").trim().slice(0, 4000),
+    action: "pr",
+    pr_command: input.command,
+    target: { customer: t.customer, project: t.project, card: String(t.card).slice(0, 80), pr: number },
+    status: "queued",
+    result: null,
+    message_id: messageId,
+  };
+  save((items) => items.push(item));
+  return item;
+}
+
 const GO_AHEAD = /^\s*(ok[,.!]?\s*)?(go|went) with (your|the) suggestions?|^\s*(use|take) (your|the) suggestions?|^\s*your call\b|^\s*(sounds good|go ahead)[.!]?\s*$/i;
 
 function cleanAnswers(a) {
@@ -234,6 +270,11 @@ export function applyInstruction(id, { by = "console", override = {} } = {}) {
     });
     throw e;
   }
+}
+
+/** Update one instruction in place (the runner records a command's outcome this way). */
+export function patchInstruction(id, fn) {
+  return patchItem(id, fn);
 }
 
 export function rejectInstruction(id, { by = "console", reason = "" } = {}) {

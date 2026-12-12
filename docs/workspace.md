@@ -438,6 +438,7 @@ press **SEND TEST EMAIL**. Or:
 ```bash
 node _notify.mjs settings --email on --to you@example.com --digest-hour 8 --timezone Europe/Lisbon
 node _notify.mjs send-test-now      # in the runner: sends at once and prints the result
+node _notify.mjs settings --inbound on --new-mail direct   # tagged mail becomes a card at once
 ```
 
 | Event | When |
@@ -483,10 +484,17 @@ own inbox:
   `[albert customer/project/card k=...]` in the subject; `k` is a signature made with
   `ALBERT_MAIL_SECRET` (or the generated `.mail-key`), so a forged or edited reference is
   rejected. Quoted text below your reply is dropped.
-- **A new email to the +albert address** becomes an instruction that waits on HOME under
-  WAITING FOR APPROVAL,
-  where you pick the project and the action, then accept or reject it. Put
-  `[albert customer/project]` in the subject to preselect the project.
+- **A new email to the +albert address** becomes an instruction. Put
+  `[amalia customer/project]` in the subject to name the project, and optionally a word after
+  it: `ready` (start it now), `backlog` (the default) or `po` (a message to the Product
+  Owner, who plans it or replies with questions). For example
+  `[amalia acme/store ready] Add a sitemap with every product page`.
+  - With **A new email tagged with a project: wait on Home** (the default) it waits under
+    WAITING FOR APPROVAL, where you check the project and the action, then accept or reject.
+  - With **create the card at once**, a tagged email from an allowed sender whom your
+    provider authenticated (SPF or DKIM pass) is applied straight away. Anything else still
+    waits for you.
+- **A reply to a pull request email** acts on the pull request (next section).
 
 Only senders in **allowed senders** (or, when that is empty, the notification recipients)
 are read. Mail from anyone else is recorded as rejected without its text. Mail that fails
@@ -494,6 +502,32 @@ SPF, DKIM or DMARC according to your provider's Authentication-Results, automati
 and Albert's own mail (recognised by its `X-Albert-Kind` header, since with Gmail it comes
 from your own address) are ignored. An emailed instruction never merges or deploys on its
 own: cards it creates start as human cards under the project's normal policy.
+
+### Pull requests by email
+
+With the project connected to GitHub (CONFIG > Integrations) and `GH_TOKEN` in the runner,
+the runner watches the pull requests its runs open (branches `harness/<run-id>...`) every
+`ALBERT_PR_POLL_SECONDS` (120). It records each one on its card, so the board shows
+`PR #42 CI FAIL` or `PR #42 MERGED`, and it emails:
+
+| Event | When |
+|---|---|
+| `pr_opened` | A run's pull request is open and waiting for review. Replyable. |
+| `ci_failed` | Checks failed on it (once per commit). Replyable. |
+| `pr_merged` | It was merged. |
+
+Reply to `pr_opened` or `ci_failed`. The first line of your reply decides what happens:
+
+| Reply | What the runner does |
+|---|---|
+| `APPROVE` (or `MERGE`, `LGTM`) | Merges it with `ALBERT_MERGE_METHOD` (squash by default), but only if it is open, not a draft, without conflicts, and no check failed or is still running. Needs a sender your provider authenticated. Refused when the project merges on sign-off (the team merges then). |
+| `CLOSE` | Closes it without merging. Same authentication rule. |
+| `FIX` | Sends it back to the team: make the failing checks pass and resolve conflicts. |
+| anything else | Review feedback. It is posted on the pull request (without your address) and handed to the team: a live run gets it in its inbox; a finished card reopens in READY, and its next run pushes to the same pull request's branch instead of opening a new one. |
+
+Each reply shows on HOME under RECENT INSTRUCTIONS as APPROVE #42, FIX #42 and so on, with
+what happened or why it was refused. A merge you approve by email is a person merging, so it
+fits a project whose rule is "people merge". Branch protection on GitHub still applies.
 
 ## Driving it from the console and the chat
 

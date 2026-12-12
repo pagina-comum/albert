@@ -45,7 +45,7 @@
   ];
   const KIND = {
     needs_you: 'NEEDS YOU', card_done: 'DONE', card_blocked: 'BLOCKED', sleeping: 'LIMIT', budget: 'BUDGET',
-    sync_error: 'SYNC', instruction: 'INSTRUCTION', digest: 'DIGEST', test: 'TEST', pr_opened: 'PR', agent_fail: 'AGENT FAIL',
+    sync_error: 'SYNC', instruction: 'INSTRUCTION', digest: 'DIGEST', test: 'TEST', pr_opened: 'PR', ci_failed: 'CI FAILED', pr_merged: 'MERGED', agent_fail: 'AGENT FAIL',
   };
 
   async function load() {
@@ -552,7 +552,7 @@
     f.append(check('Email me notifications', () => s.email.enabled, (v) => { s.email.enabled = v; }));
     f.append(text('Send to', s.email.to.join(', '), (v) => { s.email.to = v; }, 'you@example.com, team@example.com'));
     const evs = el('div', 'home-events');
-    const names = { needs_you: 'needs you', card_done: 'card done', card_blocked: 'card blocked', pr_opened: 'pull request opened', agent_fail: 'an agent reported a failure', sleeping: 'usage limit', budget: 'budget reached', sync_error: 'sync failing', instruction: 'email instruction waiting', digest: 'daily digest' };
+    const names = { needs_you: 'needs you', card_done: 'card done', card_blocked: 'card blocked', pr_opened: 'pull request opened', ci_failed: 'checks failed on a pull request', pr_merged: 'pull request merged', agent_fail: 'an agent reported a failure', sleeping: 'usage limit', budget: 'budget reached', sync_error: 'sync failing', instruction: 'email instruction waiting', digest: 'daily digest' };
     for (const [k, label] of Object.entries(names)) evs.append(check(label, () => s.email.events[k], (v) => { s.email.events[k] = v; }));
     f.append(evs);
     const row = el('div', 'home-form-row');
@@ -638,10 +638,15 @@
     const p = panel('home-history', '// RECENT INSTRUCTIONS');
     for (const it of items) {
       const row = el('div', 'home-hist');
-      const tone = it.status === 'applied' ? 'p-ok' : it.status === 'rejected' ? 'p-dim' : 'p-err';
+      const tone = it.status === 'applied' ? 'p-ok' : it.status === 'rejected' ? 'p-dim' : it.status === 'queued' ? 'p-gold' : 'p-err';
       row.append(el('span', `pill ${tone}`, it.status.toUpperCase()), el('span', 'home-hist-src', it.source.toUpperCase()));
       const body = el('div', 'home-note-body');
-      body.append(el('span', '', it.text.split('\n')[0].slice(0, 120)));
+      if (it.action === 'pr' && it.target) {
+        // an APPROVE, CLOSE, FIX or feedback reply about a pull request
+        const word = { merge: 'APPROVE', close: 'CLOSE', fix: 'FIX', feedback: 'FEEDBACK' }[it.pr_command] || 'PR';
+        row.append(el('span', 'pill p-gold', `${word} #${it.target.pr}`));
+        body.append(el('span', '', `${it.target.customer}/${it.target.project} ${it.target.card}${it.text ? ': ' + it.text.split('\n')[0].slice(0, 100) : ''}`));
+      } else body.append(el('span', '', (it.text || '').split('\n')[0].slice(0, 120)));
       if (it.action === 'po' && it.po) {
         const st = { queued: 'PO: QUEUED', waiting: 'PO: WAITING', thinking: 'PO: THINKING', done: 'PO: REPLIED', failed: 'PO: FAILED' }[it.po.status] || 'PO';
         row.append(el('span', `pill ${it.po.status === 'done' ? 'p-ok' : it.po.status === 'failed' ? 'p-err' : 'p-gold'}`, st));

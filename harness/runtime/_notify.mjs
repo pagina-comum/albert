@@ -38,6 +38,7 @@ import { readJsonOr, runDir, updateJson } from "./_store.mjs";
 import { parseEvents } from "./_trace.mjs";
 import { fetchNew, isAddress, parseMessage, sendMail, stripQuoted } from "./_mail.mjs";
 import * as I from "./_instruct.mjs";
+import * as P from "./_prs.mjs";
 import * as W from "./_workspace.mjs";
 import { brandFromEnv, tagAlternation } from "./_brand.mjs";
 
@@ -47,27 +48,29 @@ const BRAND = brandFromEnv();
 // a rename still land on their card.
 const TAGS = tagAlternation(BRAND);
 
-export const EVENT_KINDS = ["needs_you", "card_done", "card_blocked", "pr_opened", "agent_fail", "sleeping", "budget", "sync_error", "instruction", "digest"];
+export const EVENT_KINDS = ["needs_you", "card_done", "card_blocked", "pr_opened", "ci_failed", "pr_merged", "agent_fail", "sleeping", "budget", "sync_error", "instruction", "digest"];
 // Kinds that come from what one agent did, so the agent filter applies to them.
 export const AGENT_KINDS = new Set(["agent_fail", "pr_opened"]);
 const FEED_KEEP = 400;
 const SEEN_DAYS = 21;
 const MAX_ATTEMPTS = 3;
 // Kinds whose email invites a reply that becomes an answer to the card.
-const REPLYABLE = new Set(["needs_you", "card_blocked"]);
+const REPLYABLE = new Set(["needs_you", "card_blocked", "pr_opened", "ci_failed"]);
 
 export const DEFAULT_SETTINGS = {
   email: {
     enabled: false,
     to: [],
-    events: { needs_you: true, card_done: true, card_blocked: true, pr_opened: true, agent_fail: false, sleeping: false, budget: true, sync_error: true, instruction: true, digest: true },
+    events: { needs_you: true, card_done: true, card_blocked: true, pr_opened: true, ci_failed: true, pr_merged: true, agent_fail: false, sleeping: false, budget: true, sync_error: true, instruction: true, digest: true },
     // empty means every project and every agent; otherwise only these get email
     projects: [],
     agents: [],
     digest_hour: 8,
     timezone: "UTC",
   },
-  inbound: { enabled: false, allow_from: [] },
+  // new_mail: "approve" (an email that is not a reply waits on Home) or "direct" (an email
+  // tagged with a project, from an allowed sender who authenticated, becomes a card at once)
+  inbound: { enabled: false, allow_from: [], new_mail: "approve" },
 };
 
 const settingsFile = () => join(W.root(), "notifications.json");
@@ -140,6 +143,10 @@ export function setSettings(patch = {}) {
   }
   if (n.enabled !== undefined) cur.inbound.enabled = n.enabled === true || n.enabled === "true";
   if (n.allow_from !== undefined) cur.inbound.allow_from = addrList(n.allow_from, 20);
+  if (n.new_mail !== undefined) {
+    if (!["approve", "direct"].includes(n.new_mail)) throw new Error("new_mail must be approve or direct");
+    cur.inbound.new_mail = n.new_mail;
+  }
   mkdirSync(W.root(), { recursive: true });
   updateJson(settingsFile(), {}, () => cur);
   return cur;
@@ -437,6 +444,7 @@ export function detect({ now = Date.now(), config = mailConfigFromEnv() } = {}) 
       }
     }
     for (const ev of runEvents(p, board, where, now, config)) out.push(ev);
+    for (const ev of prEvents(p, board, where, now, config)) out.push(ev);
     const integ = W.readIntegrations(p.customer, p.id);
     for (const k of W.INTEGRATIONS) {
       const last = integ.last_sync?.[k];
@@ -459,6 +467,54 @@ export function detect({ now = Date.now(), config = mailConfigFromEnv() } = {}) 
       ref: { instruction: it.id },
       text: `An email from ${it.from} arrived as an instruction and waits for you on the console's Home:\n\n${it.text.slice(0, 1500)}\n\nAccept it there (choose the project) or reject it.\nConsole: ${config.consoleUrl}/`,
     });
+  }
+  return out;
+}
+
+// Pull requests the watcher (_prs.mjs) recorded on cards: opened, CI failed, merged. The
+// first two are replyable: the reply's first line is APPROVE, CLOSE, FIX or your feedback.
+const PR_HELP = [
+  "Reply to this email to act on it. The first line of your reply decides:",
+  "  APPROVE   merge it (when no check failed or is still running)",
+  "  CLOSE     close it without merging",
+  "  FIX       send it back to the team to make the checks pass",
+  "  anything else is review feedback: posted on the pull request and handed to the team,",
+  "  who push the change to the same branch.",
+].join("\n");
+
+function prEvents(p, board, where, now, config) {
+  const out = [];
+  for (const card of board.cards || []) {
+    for (const pr of card.prs || []) {
+      const ref = { customer: p.customer, project: p.id, card: card.id, run: pr.run_id || null, pr: pr.number };
+      const head = `#${pr.number} ${pr.title || card.title}\n${pr.url}\n${pr.branch} -> ${pr.base}`;
+      if (pr.state === "open") {
+        out.push({
+          kind: "pr_opened",
+          key: `pr:${pr.repository}#${pr.number}`,
+          title: `Pull request #${pr.number} to review: ${card.title}`,
+          ref,
+          text: `${card.id} in ${where} opened a pull request${pr.draft ? " (draft)" : ""}.\n\n${head}\n\n${PR_HELP}\n\nConsole: ${cardLink(config, p.customer, p.id)}`,
+        });
+        if (pr.checks === "failure") {
+          out.push({
+            kind: "ci_failed",
+            key: `ci:${pr.repository}#${pr.number}:${pr.head_sha || ""}`,
+            title: `Checks failed on #${pr.number}: ${card.title}`,
+            ref,
+            text: `Checks failed on a pull request from ${card.id} in ${where}: ${(pr.failed_checks || []).join(", ") || "see the pull request"}.\n\n${head}\n\n${PR_HELP}\n\nConsole: ${cardLink(config, p.customer, p.id)}`,
+          });
+        }
+      } else if (pr.state === "merged" && pr.merged_at && now - Date.parse(pr.merged_at) < RECENT_MS) {
+        out.push({
+          kind: "pr_merged",
+          key: `merged:${pr.repository}#${pr.number}`,
+          title: `Merged #${pr.number}: ${card.title}`,
+          ref: { customer: p.customer, project: p.id, card: card.id },
+          text: `#${pr.number} from ${card.id} in ${where} was merged into ${pr.base}.\n${pr.url}\n\nConsole: ${cardLink(config, p.customer, p.id)}`,
+        });
+      }
+    }
   }
   return out;
 }
@@ -489,6 +545,7 @@ function runEvents(p, board, where, now, config) {
       if (!(now - ts < RECENT_MS)) continue;
       const agent = canonAgent(String(e.actor || ""));
       const ref = { customer: p.customer, project: p.id, card: card.id, run: runId, agent };
+      if (e.type === "pr.opened" && (card.prs || []).length) continue; // the watcher reports it, with its number
       if (e.type === "pr.opened") {
         out.push({
           kind: "pr_opened",
@@ -594,7 +651,7 @@ export async function deliver({ config = mailConfigFromEnv(), settings = readSet
           from: config.fromName ? `${config.fromName} <${config.from}>` : config.from,
           to,
           replyTo: config.inbox || undefined,
-          subject: `[${BRAND.name}] ${item.title}${item.ref?.card && REPLYABLE.has(item.kind) ? ` ${subjectRef(item.ref.customer, item.ref.project, item.ref.card, key)}` : ""}`,
+          subject: `[${BRAND.name}] ${item.title}${item.ref?.card && REPLYABLE.has(item.kind) ? ` ${subjectRef(item.ref.customer, item.ref.project, item.ref.pr ? `${item.ref.card}@pr${item.ref.pr}` : item.ref.card, key)}` : ""}`,
           text: item.text || item.title,
           headers: { "X-Albert-Kind": item.kind },
         });
@@ -638,6 +695,20 @@ export function ingest(msg, { settings = readSettings(), config = mailConfigFrom
   if (!text) return null;
   const ref = parseRef(msg.subject, key);
   if (ref && !ref.valid) return I.submitInstruction({ ...base, text, status: "rejected", result: `the [${BRAND.tag} ...] reference in the subject is not one ${BRAND.name} sent` }, { apply: false });
+  const prRef = ref && /@pr(\d+)$/.exec(ref.card);
+  if (prRef) {
+    // a reply about a pull request: APPROVE, CLOSE, FIX or feedback, carried out by the runner
+    const cmd = P.parseCommand(text);
+    const target = { customer: ref.customer, project: ref.project, card: ref.card.slice(0, prRef.index), pr: Number(prRef[1]) };
+    if (["merge", "close"].includes(cmd.command) && !authenticated(msg)) {
+      return I.submitInstruction({ ...base, text, status: "rejected", result: `${cmd.command === "merge" ? "merging" : "closing"} by email needs a sender the receiving server authenticated (SPF or DKIM pass)` }, { apply: false });
+    }
+    try {
+      return I.queueCommand({ ...base, text: cmd.text, command: cmd.command, target });
+    } catch (e) {
+      return I.submitInstruction({ ...base, text, status: "rejected", result: e.message }, { apply: false });
+    }
+  }
   if (ref) {
     try {
       return I.submitInstruction({ ...base, text, action: "answer", target: ref }, { by: "email", apply: true });
@@ -645,13 +716,25 @@ export function ingest(msg, { settings = readSettings(), config = mailConfigFrom
       return I.readInstructions().find((x) => x.message_id === base.message_id) || null;
     }
   }
-  // "[albert acme/shop] Add a sitemap" names the project; the person accepting confirms it.
-  const m = String(msg.subject).match(new RegExp(`\\[(?:${TAGS}) ([A-Za-z0-9._-]+)\\/([A-Za-z0-9._-]+)\\]`, "i"));
+  // "[amalia acme/shop] Add a sitemap" names the project; a word after it picks what happens:
+  // ready (start it), backlog (the default), po (a message to the Product Owner).
+  const m = String(msg.subject).match(new RegExp(`\\[(?:${TAGS}) ([A-Za-z0-9._-]+)\\/([A-Za-z0-9._-]+)(?:\\s+(ready|backlog|po|start))?\\]`, "i"));
   const target = m && W.getProject(m[1], m[2]) ? { customer: m[1], project: m[2] } : {};
+  const word = m && m[3] ? m[3].toLowerCase() : "backlog";
+  const action = word === "start" ? "ready" : word;
   const tagRe = new RegExp(`\\[(?:${TAGS}) [^\\]]*\\]\\s*`, "i");
   const subj = msg.subject ? msg.subject.replace(tagRe, "") : "";
   const body = subj && !text.startsWith(subj) ? `${subj}\n\n${text}` : text;
-  return I.submitInstruction({ ...base, text: body.trim(), action: "backlog", target }, { apply: false });
+  // With new_mail "direct", a tagged email from an allowed sender who authenticated is applied
+  // at once; otherwise it waits on Home for someone to accept it.
+  const direct = settings.inbound.new_mail === "direct" && target.project && authenticated(msg);
+  return I.submitInstruction({ ...base, text: body.trim(), action, target }, { apply: !!direct, by: "email" });
+}
+
+// The receiving server's verdict on the sender (Gmail adds Authentication-Results).
+function authenticated(msg) {
+  const a = String(msg.auth_results || "");
+  return /\b(dkim|spf)=pass\b/i.test(a) && !/\b(dmarc|dkim|spf)=fail\b/i.test(a);
 }
 
 const inboxFile = () => join(dir(), "inbox.json");
@@ -724,6 +807,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
       // settings [--email on|off] [--to a,b] [--events needs_you,digest] [--digest-hour 8]
       //          [--timezone Europe/Lisbon] [--inbound on|off] [--allow-from a,b]
       //          [--projects acme/store,acme/widgets] [--agents loop-qa,code-reviewer]  (empty: all)
+      //          [--new-mail approve|direct]
       const f = {};
       for (let i = 3; i < process.argv.length; i++) {
         const k = process.argv[i];
@@ -743,6 +827,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
       if ("agents" in f) email.agents = f.agents === "on" ? [] : f.agents;
       if ("inbound" in f) inbound.enabled = on(f.inbound);
       if ("allow-from" in f) inbound.allow_from = f["allow-from"];
+      if ("new-mail" in f) inbound.new_mail = f["new-mail"];
       const patch = {};
       if (Object.keys(email).length) patch.email = email;
       if (Object.keys(inbound).length) patch.inbound = inbound;

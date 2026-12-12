@@ -126,7 +126,10 @@ header with 421 (DNS-rebinding guard).
    **Goals & rules** sets each customer's and project's goals, rules (optionally checked on
    every task) and delivery (base branch, pull requests only, protected branches, who merges),
    with a preview of what every run of the project gets. Email also chooses which projects
-   and agents email you. See `docs/workspace.md`.
+   and agents email you, whether a new email tagged with a project waits for you or becomes
+   a card at once, and explains the APPROVE, CLOSE, FIX and feedback replies to pull request
+   emails. Board cards show the pull requests their runs opened (`PR #42 CI FAIL`). See
+   `docs/workspace.md`.
 10. **Looks** - every agent's look (body, eyes, accessory, style, color) and every customer's
    and project's floor, edited in place, and a MOODS strip that shows any agent in every mood.
    It lives in the CONFIG menu. See `docs/workspace.md`.

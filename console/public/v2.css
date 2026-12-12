@@ -888,3 +888,10 @@ button.home-todo:hover .home-todo-title { color: var(--cyan-hi); }
 .cfg-preview-list .is-key { color: var(--cyan-hi); }
 .cfg-preview-list .is-warn { color: var(--gold); }
 .cfg-preview-list .is-dim { color: var(--dim); }
+
+/* pull request badges on board cards */
+.board-tag.t-pr { text-decoration: none; white-space: nowrap; }
+.board-tag.t-pr-ok { color: var(--green, #3fb950); border-color: currentColor; }
+.board-tag.t-pr-bad { color: var(--red, #f85149); border-color: currentColor; }
+.board-tag.t-pr-wait { color: var(--gold); border-color: currentColor; }
+.board-tag.t-pr-dim { color: var(--dim); }
