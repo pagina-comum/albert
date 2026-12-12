@@ -1298,6 +1298,15 @@ function agentCard(agent, isWorking) {
   meta.appendChild(el('span', 'hb-label', 'HB'));
   meta.appendChild(hb);
   meta.appendChild(modelBadge(agent.model));
+  // One click to everything on record about this agent (OPS > AUDIT).
+  const audit = el('button', 'agent-audit-btn', 'AUDIT');
+  audit.type = 'button';
+  audit.title = 'Audit this agent: prompt, skills, projects, requests in and out';
+  audit.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (window.AlbertViews && window.AlbertViews.audit) window.AlbertViews.audit.open(canonAgent(agent.name));
+  });
+  meta.appendChild(audit);
   body.appendChild(meta);
   card.appendChild(body);
   return card;
@@ -3539,10 +3548,10 @@ function wireModal() {
 
 // board, trace and world are rendered by board.js, trace.js and world.js through
 // window.AlbertViews, so this file only routes to them.
-const VIEWS = ['home', 'fleet', 'comms', 'graph', 'sessions', 'board', 'trace', 'world', 'looks', 'costs', 'config'];
+const VIEWS = ['home', 'fleet', 'comms', 'graph', 'sessions', 'board', 'trace', 'world', 'looks', 'costs', 'config', 'audit'];
 // The run-level views live under one OPS button with a fly-out menu, and every setting under
 // one CONFIG button, to keep the rail short.
-const OPS_VIEWS = ['trace', 'comms', 'sessions', 'graph'];
+const OPS_VIEWS = ['trace', 'comms', 'sessions', 'graph', 'audit'];
 const CFG_VIEWS = ['config', 'looks'];
 const FLYOUTS = [
   { group: '#opsGroup', btn: '#opsBtn', menu: '#opsMenu', sub: '#opsSub', views: OPS_VIEWS },

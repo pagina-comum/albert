@@ -84,3 +84,55 @@ secrets or file contents.
   finished run. OTLP needs hex ids, so trace and span ids are derived with SHA-256 from the
   run and span ids. The readable ids are kept as attributes (`albert.run_id`
   on the resource, `albert.span_id` on each span).
+
+## Auditing one agent
+
+The AUDIT view answers, for a single agent: who is it, what is it told, which skills does it
+load, where has it worked, what was it asked to do, what did it ask of others, and what did
+it report back. Everything comes from files already on disk; nothing new is recorded.
+
+**Open it** from any of three places:
+
+- **OPS > AUDIT** in the console rail, then pick the agent.
+- The **AUDIT** button on an agent's Fleet card.
+- The **AUDIT <agent>** button under a span in the TRACE view, which opens the audit
+  narrowed to that run.
+
+Filter by **customer**, **project**, **run** and **period** (7, 30, 90 days or all). **EXPORT
+MARKDOWN** and **EXPORT JSON** download the same audit for a ticket or an audit trail.
+
+**What it shows**
+
+| Section | Source |
+| --- | --- |
+| Identity: description, model, tools, other front-matter, file, SHA-256 | `agents/<name>.md`; for Amalia, `skills/albert/SKILL.md` |
+| System prompt (SHOW SYSTEM PROMPT) | the body of that file, as the agent loads it |
+| Skills | the `skills:` it declares, each with its file, hash and description |
+| Executor | the SHA-256 of `workflows/chunk-exec.js`, whose templates wrap every brief |
+| Where it works | runs, grouped by customer and project (`card.json`, else the board card that lists the run, else the project folder) |
+| What was asked of it | each span the agent ran, who opened the parent span (Amalia, another agent, or the dispatcher for Amalia's own wakes), the task brief from `tasks.json` (description, role, model, chunk, depends on, verify commands, expect, gates), the outcome and duration |
+| What it asked of others | spans opened under its spans, and its `*.dispatched`, `*.requested` and `chat.msg` events |
+| What it reported | its other events addressed to someone, with PASS and FAIL counted; its narration and tool counts |
+| Claude Code sessions | ad-hoc sessions in which it was dispatched as a subagent type |
+
+The hashes let you prove which version of a prompt and executor an agent ran with: compare
+the SHA-256 in an exported audit with `git log -p` on the file.
+
+**What it does not show, on purpose.** The exact prompt text sent to a subagent and its reply
+live only in Claude Code's transcripts, and the console's privacy contract
+(`console/lib/transcript-adapter.mjs`) never lets that text out. A request is rebuilt instead
+from the task brief the executor turned into the prompt, plus the executor's hash. Tool
+counts need `telemetry: verbose` and narration needs `narrated` on the project.
+
+**CLI and HTTP**
+
+```bash
+node _audit.mjs loop-worker                         # Markdown report
+node _audit.mjs loop-worker --customer acme --days 30 --json
+node _audit.mjs albert --run run-5a61f0
+```
+
+`GET /api/audit/agents` lists the names; `GET /api/agents/<name>/audit` returns the JSON
+(query `run`, `days`, `customer`, `project`), and `.../audit.md` or `.../audit.json`
+download it.
+

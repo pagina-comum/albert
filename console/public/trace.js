@@ -188,6 +188,13 @@
       add('result', sel.result);
       add('span id', sel.span_id);
       info.append(dl);
+      if (sel.actor && window.AlbertViews && window.AlbertViews.audit) {
+        const go = el('button', 'board-form-go aud-btn', 'AUDIT ' + String(sel.actor).toUpperCase());
+        go.type = 'button';
+        go.title = 'Everything on record about this agent, narrowed to this run';
+        go.addEventListener('click', () => window.AlbertViews.audit.open(sel.actor, { run: T.runId }));
+        info.append(go);
+      }
     } else {
       const open = t.spans.filter((s) => s.open && s.status === 'open');
       info.append(el('div', 'section-title', '// NOW'));

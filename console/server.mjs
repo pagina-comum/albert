@@ -39,7 +39,7 @@ const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_W
 // The installed copy in the store wins, but only when it is the current set: a store installed
 // by 2.0 has _workspace.mjs without _looks.mjs, and mixing its modules with this console's
 // expectations would fail at the first looks or floor request.
-const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs', '_product.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
+const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs', '_product.mjs', '_audit.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
 const RUNTIME_DIR = path.resolve(argValue('--runtime', STORE_RUNTIME_OK ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
 const BOARD_WRITES = args.includes('--allow-board-writes');
 // Host header allowlist. Published from Docker the console listens on 0.0.0.0, and a hostile
@@ -75,6 +75,7 @@ let H = null; // _home.mjs
 let O = null; // _office.mjs
 let N = null; // _notify.mjs
 let I = null; // _instruct.mjs
+let A = null; // _audit.mjs
 try {
   W = await import(pathToFileURL(path.join(RUNTIME_DIR, '_workspace.mjs')).href);
   T = await import(pathToFileURL(path.join(RUNTIME_DIR, '_trace.mjs')).href);
@@ -84,6 +85,7 @@ try {
   O = await import(pathToFileURL(path.join(RUNTIME_DIR, '_office.mjs')).href);
   N = await import(pathToFileURL(path.join(RUNTIME_DIR, '_notify.mjs')).href);
   I = await import(pathToFileURL(path.join(RUNTIME_DIR, '_instruct.mjs')).href);
+  A = await import(pathToFileURL(path.join(RUNTIME_DIR, '_audit.mjs')).href);
 } catch (e) {
   console.error(`runtime modules unavailable in ${RUNTIME_DIR} (${e.message}); board and trace endpoints are off`);
 }
@@ -530,6 +532,53 @@ function ownerForRun(r, owners, card) {
     if (p) return { customer: p.customer, project: p.id };
   }
   return null;
+}
+
+// Agent audit (harness/runtime/_audit.mjs): definitions sit in --agents; skills and the
+// executor workflow are its siblings once installed, else the repo's harness folder.
+const HARNESS_DIR = path.join(__dirname, '..', 'harness');
+function siblingOr(name) {
+  const p = path.join(path.dirname(AGENTS_DIR), name);
+  return fs.existsSync(p) ? p : path.join(HARNESS_DIR, name);
+}
+const AUDIT_DIRS = {
+  agentsDir: fs.existsSync(AGENTS_DIR) ? AGENTS_DIR : path.join(HARNESS_DIR, 'agents'),
+  skillsDir: siblingOr('skills'),
+  workflowsDir: siblingOr('workflows'),
+};
+
+/** Every agent worth auditing: the orchestrator, each definition file, every look. */
+function auditAgentNames() {
+  const names = new Set(['albert']);
+  try {
+    for (const f of fs.readdirSync(AUDIT_DIRS.agentsDir)) if (f.endsWith('.md')) names.add(f.slice(0, -3));
+  } catch { /* no agents dir */ }
+  if (L) for (const n of Object.keys(L.DEFAULT_LOOKS)) names.add(n);
+  return [...names].filter((n) => /^[A-Za-z0-9._-]{1,80}$/.test(n)).sort((a, b) => (a === 'albert' ? -1 : b === 'albert' ? 1 : a.localeCompare(b)));
+}
+
+function buildAudit(name, q) {
+  const owners = W ? runOwners() : new Map();
+  const audit = A.auditAgent(name, {
+    ...AUDIT_DIRS,
+    run: q.get('run') || undefined,
+    days: q.get('days') || undefined,
+    customer: q.get('customer') || undefined,
+    project: q.get('project') || undefined,
+    owner: (runId, dir) => {
+      if (owners.has(runId)) return owners.get(runId);
+      const pj = (() => { try { return JSON.parse(stripBom(fs.readFileSync(path.join(dir, 'project.json'), 'utf8'))); } catch { return {}; } })();
+      return ownerForRun({ id: runId, project_path: pj.project_path }, owners, null);
+    },
+  });
+  // Claude Code sessions that dispatched this agent type: counts and times only, from the
+  // transcript adapter's allowlist (never a prompt or a reply).
+  audit.sessions = [];
+  for (const sess of listSessions()) {
+    const hit = (sess.agents || []).find((x) => x && x.agentType === name);
+    if (hit) audit.sessions.push({ session_id: sess.session_id, project: sess.project || null, title: sess.title || null, count: hit.count, last_seen: hit.lastSeen, model: hit.model });
+  }
+  return audit;
 }
 
 function buildLooks() {
@@ -1260,6 +1309,24 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/brand.js') {
       res.writeHead(200, { 'Content-Type': 'text/javascript; charset=utf-8', 'Cache-Control': 'no-store' });
       return res.end(`window.AlbertBrand = ${JSON.stringify(BRAND).replace(/</g, '\\u003c')};\n`);
+    }
+    if (pathname === '/api/audit/agents') return sendJson(res, 200, { available: !!A, agents: auditAgentNames() });
+    const auditM = pathname.match(/^\/api\/agents\/([^/]+)\/audit(\.md|\.json)?$/);
+    if (auditM) {
+      if (!A) return sendJson(res, 503, { error: 'audit module unavailable' });
+      const name = decodeURIComponent(auditM[1]);
+      if (!/^[A-Za-z0-9._-]{1,80}$/.test(name)) return sendJson(res, 400, { error: 'invalid agent name' });
+      let audit;
+      try { audit = buildAudit(name, url.searchParams); } catch (e) { return sendJson(res, 400, { error: String(e.message || e) }); }
+      if (auditM[2] === '.md') {
+        res.writeHead(200, { 'Content-Type': 'text/markdown; charset=utf-8', 'Content-Disposition': `attachment; filename="audit-${name}.md"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        return res.end(A.toMarkdown(audit));
+      }
+      if (auditM[2] === '.json') {
+        res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': `attachment; filename="audit-${name}.json"`, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' });
+        return res.end(JSON.stringify(audit, null, 2));
+      }
+      return sendJson(res, 200, audit);
     }
     if (pathname === '/api/workspace') return sendJson(res, 200, buildWorkspace());
     if (pathname === '/api/setup') return sendJson(res, 200, buildSetup());

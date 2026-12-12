@@ -70,7 +70,7 @@
     <span class="rail-label">COSTS</span>
   </button>
   <div class="rail-group" id="opsGroup">
-    <button id="opsBtn" class="rail-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="opsMenu" aria-label="Operations views: trace, comms, sessions, graph">
+    <button id="opsBtn" class="rail-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="opsMenu" aria-label="Operations views: trace, comms, sessions, graph, audit">
       <svg viewBox="0 0 24 24" aria-hidden="true">
         <circle cx="6" cy="6" r="2" fill="none" stroke="currentColor" stroke-width="1.3"/>
         <circle cx="18" cy="6" r="2" fill="none" stroke="currentColor" stroke-width="1.3"/>
@@ -118,6 +118,14 @@
         <circle cx="4" cy="15" r="1.4" fill="currentColor"/>
       </svg>
       <span class="rail-label">GRAPH</span>
+    </button>
+    <button class="rail-btn rail-item" data-view="audit" type="button" role="menuitem" aria-label="Audit one agent: identity, prompt, skills, where it works, requests in and out">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="10.5" cy="10.5" r="5.5" fill="none" stroke="currentColor" stroke-width="1.3"/>
+        <line x1="14.6" y1="14.6" x2="20" y2="20" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+        <path d="M8 10.6l1.8 1.8L13.2 9" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+      <span class="rail-label">AUDIT</span>
     </button>
     </div>
   </div>
@@ -213,6 +221,7 @@
   <section id="view-world" class="view" aria-label="Office"></section>
   <section id="view-looks" class="view" aria-label="Looks"></section>
   <section id="view-config" class="view" aria-label="Configuration"></section>
+  <section id="view-audit" class="view" aria-label="Agent audit"></section>
   <section id="view-costs" class="view" aria-label="Costs"></section>
 
   <section id="view-sessions" class="view" aria-label="Sessions">
@@ -268,5 +277,6 @@
 <script src="/costs.js"></script>
 <script src="/home.js"></script>
 <script src="/config.js"></script>
+<script src="/audit.js"></script>
 </body>
 </html>

@@ -365,3 +365,21 @@ test("office: agents with no open cards are in the lounge, the rest keep their d
   assert.ok(worker.todos > 0 && worker.next_todo, "a todo count and the next one");
   assert.equal(office.totals.lounge, office.customers.flatMap((c) => c.projects.flatMap((p) => p.team)).filter((m) => m.lounge).length);
 });
+
+test("agent audit: JSON, Markdown download and name guard", async () => {
+  const list = (await get("/api/audit/agents")).body;
+  assert.equal(list.available, true);
+  assert.ok(list.agents.includes("albert") && list.agents.includes("loop-worker"));
+  const a = (await get("/api/agents/loop-worker/audit?customer=acme")).body;
+  assert.equal(a.agent, "loop-worker");
+  assert.equal(a.definition.found, true);
+  assert.ok(a.definition.system_prompt.length > 0, "the definition's system prompt is shown");
+  assert.ok(a.where.customers.every((c) => c.customer === "acme"), "the customer filter holds");
+  assert.ok(a.requests_in.length > 0);
+  assert.match(a.privacy, /not stored or shown/);
+  const md = await fetch(base + "/api/agents/loop-worker/audit.md");
+  assert.equal(md.status, 200);
+  assert.match(md.headers.get("content-type"), /text\/markdown/);
+  assert.match(md.headers.get("content-disposition"), /attachment/);
+  assert.equal((await get("/api/agents/..%2Fetc/audit")).status, 400);
+});

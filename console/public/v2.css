@@ -827,3 +827,50 @@ button.home-todo:hover .home-todo-title { color: var(--cyan-hi); }
 .cfg-msg.is-err { color: var(--red, #ff5c5c); }
 .cfg-note { margin: 0 0 var(--s2); font-size: var(--fs-xs); color: var(--gold-hi); }
 @media (max-width: 900px) { .cfg-body { grid-template-columns: 1fr; } .cfg-list { position: static; } }
+
+/* ---------------- AUDIT: one agent on record ---------------- */
+.agent-audit-btn { margin-left: auto; font: inherit; font-size: 10px; letter-spacing: 0.14em; color: var(--cyan); background: transparent; border: 1px solid var(--cyan-25); padding: 2px 6px; cursor: pointer; }
+.agent-audit-btn:hover, .agent-audit-btn:focus-visible { border-color: var(--cyan); background: var(--cyan-06); outline: none; }
+.aud-wrap { display: flex; flex-direction: column; gap: var(--s3, 14px); padding: var(--s3, 14px); }
+.aud-bar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; }
+.aud-filter { display: flex; flex-direction: column; gap: 4px; font-size: 10px; letter-spacing: 0.14em; color: var(--dim); }
+.aud-select { min-width: 150px; font: inherit; font-size: 12px; letter-spacing: 0; color: var(--text); background: var(--panel, transparent); border: 1px solid var(--cyan-25); padding: 5px 6px; }
+.aud-export { margin-left: auto; display: flex; gap: 8px; }
+.aud-export a { text-decoration: none; }
+.aud-tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; }
+.aud-tile { border: 1px solid var(--cyan-16); padding: 8px 10px; display: flex; flex-direction: column; gap: 2px; font-size: 10px; letter-spacing: 0.1em; color: var(--dim); text-transform: uppercase; }
+.aud-tile b { font-size: 20px; color: var(--text); letter-spacing: 0; }
+.aud-tile.good b { color: var(--green, #2ed67a); }
+.aud-tile.bad b { color: var(--red, #ff4d4d); }
+.aud-grid { display: grid; grid-template-columns: minmax(300px, 380px) 1fr; gap: 14px; align-items: start; }
+@media (max-width: 1100px) { .aud-grid { grid-template-columns: 1fr; } }
+.aud-col-l, .aud-col-r { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.aud-panel { padding: 14px; position: relative; min-width: 0; }
+.aud-panel .section-title { margin: 0 0 10px; }
+.aud-id-head { display: flex; gap: 12px; align-items: center; }
+.aud-id-name { font-size: 18px; letter-spacing: 0.08em; color: var(--text); text-transform: uppercase; }
+.aud-id-sub { font-size: 11px; color: var(--dim); }
+.aud-desc { font-size: 12px; line-height: 1.5; color: var(--text); }
+.aud-kv { display: grid; grid-template-columns: 82px 1fr; gap: 6px 10px; font-size: 11px; margin: 10px 0; }
+.aud-kv dt { color: var(--dim); letter-spacing: 0.12em; font-size: 10px; padding-top: 2px; }
+.aud-kv dd { margin: 0; color: var(--text); overflow-wrap: anywhere; }
+.aud-sub { font-size: 10px; letter-spacing: 0.16em; color: var(--cyan); margin: 12px 0 6px; }
+.aud-skill { font-size: 12px; margin-bottom: 6px; }
+.aud-prompt { margin-top: 10px; max-height: 520px; overflow: auto; white-space: pre-wrap; font-size: 11px; line-height: 1.45; padding: 10px; border: 1px solid var(--cyan-16); background: var(--cyan-03); color: var(--text); }
+.aud-where { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; }
+.aud-cust { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12px; }
+.aud-cust b { min-width: 80px; color: var(--text); }
+.aud-chip { cursor: pointer; font: inherit; }
+.aud-table { width: 100%; border-collapse: collapse; font-size: 11px; }
+.aud-table th { text-align: left; font-weight: normal; font-size: 10px; letter-spacing: 0.14em; color: var(--dim); border-bottom: 1px solid var(--cyan-16); padding: 6px 8px 6px 0; }
+.aud-table td { vertical-align: top; padding: 7px 8px 7px 0; border-bottom: 1px solid var(--cyan-06); color: var(--text); }
+.aud-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
+.aud-brief { min-width: 220px; }
+.aud-brief-main { color: var(--text); }
+.aud-brief-meta { color: var(--dim); font-size: 10.5px; margin-top: 2px; overflow-wrap: anywhere; }
+.aud-who { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.aud-who svg { flex: none; }
+.aud-link { font: inherit; color: var(--cyan); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline dotted; }
+.aud-thoughts { margin: 0; padding-left: 16px; font-size: 12px; line-height: 1.5; }
+.aud-privacy { font-size: 11px; color: var(--dim); border-left: 2px solid var(--gold-45); padding-left: 10px; }
+.aud-btn { display: inline-block; margin-top: 8px; }

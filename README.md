@@ -126,6 +126,17 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 
 ![HOME: needs you, working now, customers and projects, instructions, attention and notifications](previews/home-dark.png)
 
+### New in 2.11
+
+- **Audit any agent.** OPS > AUDIT (or AUDIT on a Fleet card, or under a span in TRACE)
+  shows one agent in full: its system prompt, model, tools and skills with file hashes, the
+  customers, projects and runs it worked in, every request it received and from whom with
+  the task brief, every request it sent to others, its reports and narration. Filter by
+  customer, project, run and period, and export Markdown or JSON. Also `node _audit.mjs
+  <agent>`. Transcript prompt text is never shown; see `docs/tracing.md`.
+
+![AUDIT: the worker's identity, where it works and what it was asked](previews/audit-worker-dark.png)
+
 ### New in 2.10
 
 - **A new Amalia mark.** A swallow in flight under a small gold crown. In the console's top

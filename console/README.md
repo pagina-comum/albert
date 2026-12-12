@@ -107,6 +107,11 @@ header with 421 (DNS-rebinding guard).
    `docs/workspace.md`.
 6. **Trace** - one run as a flame chart of spans, who is working now, and the agents' narration.
    See `docs/tracing.md`.
+6b. **Audit** - one agent in full: its definition and system prompt, model, tools and skills
+   with file hashes, the customers, projects and runs it worked in, what it was asked and by
+   whom (with the task brief), what it asked of others, what it reported, and the Claude
+   Code sessions that dispatched it. Filters and Markdown or JSON export. Opened from OPS, an
+   agent's Fleet card or a span in Trace. See `docs/tracing.md`.
 7. **World** - the Godot office view (`world/`), when its web export is present.
 8. **Costs** - tokens and estimated money per customer and project: today, week and month,
    daily spend stacked by customer, budgets with pause and resume, the model tier split and
@@ -131,7 +136,7 @@ a working avatar gets an idea bulb now and then, a happy one confetti, and an id
 stretches and looks around.
 
 The rail shows Home, Fleet, Board, Office and Costs; Home opens first. **OPS** opens a menu with Trace, Comms,
-Sessions and Graph; **CONFIG** opens a menu with Customers, Projects, Integrations, Email and
+Sessions, Graph and Audit; **CONFIG** opens a menu with Customers, Projects, Integrations, Email and
 Looks. Each button shows which of its views is open. Arrow keys, Home and End move in a menu,
 Escape closes it, and opening one menu closes the other.
 
@@ -172,6 +177,8 @@ counts Bash calls by tool name, not what they ran).
 - `POST /api/customers/:c/projects/:p/cards` and `POST .../cards/:id/move` - only with
   `--allow-board-writes` and the header `X-Albert-Board: 1`
 - `GET /api/runs/:id/trace` and `GET /api/runs/:id/trace.otlp`
+- `GET /api/audit/agents` and `GET /api/agents/:name/audit` (query `run`, `days`, `customer`,
+  `project`); `.../audit.md` and `.../audit.json` download it (`harness/runtime/_audit.mjs`)
 - `GET /api/looks` (catalog plus every agent's effective look) and `GET /api/looks/:agent`
 - `GET /api/backgrounds` (presets, palette, images) and `GET /api/backgrounds/:file`
 - `POST /api/looks/:agent` (a partial look, or `{"reset": true}`),
