@@ -25,7 +25,9 @@ function argValue(flag, fallback) {
   const i = args.indexOf(flag);
   return i !== -1 && args[i + 1] !== undefined ? args[i + 1] : fallback;
 }
-const PORT = Number(argValue('--port', '4400')) || 4400;
+// --port 0 asks the OS for a free port (tests); the port actually bound is printed on start.
+const PORT_ARG = Number(argValue('--port', '4400'));
+const PORT = Number.isInteger(PORT_ARG) && PORT_ARG >= 0 ? PORT_ARG : 4400;
 const STORE_ROOT = path.resolve(argValue('--store', path.join(os.homedir(), '.claude', 'agent-runs')));
 const AGENTS_DIR = path.resolve(argValue('--agents', path.join(os.homedir(), '.claude', 'agents')));
 const PROJECTS_ROOT = path.resolve(argValue('--projects', path.join(os.homedir(), '.claude', 'projects')));
@@ -1689,7 +1691,7 @@ if (POLL_MS > 0) {
 }
 server.listen(PORT, HOST, () => {
   console.log(
-    `albert-console listening on http://${HOST}:${PORT} (store: ${STORE_ROOT}, projects: ${PROJECTS_ROOT}, workspace: ${WORKSPACE_ROOT}${BOARD_WRITES ? ', board writes on' : ''})`
+    `albert-console listening on http://${HOST}:${server.address().port} (store: ${STORE_ROOT}, projects: ${PROJECTS_ROOT}, workspace: ${WORKSPACE_ROOT}${BOARD_WRITES ? ', board writes on' : ''})`
   );
   // Started only once the socket is up, so a slow transcript scan cannot delay
   // the server becoming reachable. Not awaited (this callback is sync), so the

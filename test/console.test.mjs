@@ -10,27 +10,35 @@ import { fileURLToPath } from "node:url";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const out = mkdtempSync(join(tmpdir(), "albert-console-"));
-const port = 41000 + Math.floor(Math.random() * 20000);
-const base = `http://127.0.0.1:${port}`;
+// The server picks a free port (--port 0) and prints it: a random port can fall in a range
+// Windows reserves, and then the console never starts.
+let base;
 let proc;
 
 before(async () => {
   execFileSync(process.execPath, [join(repo, "tools/make-demo-data.mjs"), out], { stdio: "pipe" });
   mkdirSync(join(out, "code", "shop"), { recursive: true });
   proc = spawn(process.execPath, [
-    join(repo, "console/server.mjs"), "--port", String(port), "--store", join(out, "agent-runs"),
+    join(repo, "console/server.mjs"), "--port", "0", "--store", join(out, "agent-runs"),
     "--projects", join(out, "projects"), "--workspace", join(out, "workspace"),
     "--agents", join(repo, "harness/agents"), "--world", join(out, "no-world"), "--allow-board-writes",
   ], { stdio: "pipe", env: { ...process.env, ALBERT_PROJECTS_DIR: join(out, "code") } });
-  for (let i = 0; i < 50; i++) {
-    try {
-      await fetch(base + "/api/config");
-      return;
-    } catch {
-      await new Promise((r) => setTimeout(r, 100));
-    }
-  }
-  throw new Error("console did not start");
+  let output = "";
+  base = await new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(`console did not start:\n${output}`)), 30000);
+    const read = (d) => {
+      output += d;
+      const m = /listening on (http:\/\/127\.0\.0\.1:\d+)/.exec(output);
+      if (m) {
+        clearTimeout(timer);
+        resolve(m[1]);
+      }
+    };
+    proc.stdout.on("data", read);
+    proc.stderr.on("data", read);
+    proc.on("exit", (code) => reject(new Error(`console exited ${code}:\n${output}`)));
+  });
+  await fetch(base + "/api/config");
 });
 
 after(() => {
@@ -95,6 +103,7 @@ test("dispatcher state is served", async () => {
 
 test("a foreign Host header is refused (DNS rebinding guard)", async () => {
   const { request } = await import("node:http");
+  const port = new URL(base).port;
   const status = (host) => new Promise((resolve, reject) => {
     const req = request({ host: "127.0.0.1", port, path: "/api/config", headers: { Host: host } }, (res) => {
       res.resume();
