@@ -26,6 +26,9 @@ email reply commands, delegation by email).
 4. **Playbooks** (flaky tests and coverage, security sweep).
 5. **Quality and model tuning** (needs a few weeks of run history).
 6. **Planning and progress** (estimates come from the same history).
+7. **Visual improvements and interactions** (owner's addition). Spread across the phases: each
+   phase ships its own screens and office pieces (section 7 lists which), and a final polish
+   pass covers the rest.
 
 Each phase ships on its own, with tests, docs, previews and a version bump (3.0-alpha after
 phases 1 and 2, 3.0-beta after 3 and 4, 3.0 after 5 and 6).
@@ -155,6 +158,111 @@ view can show how far off they were.
 hours, budget and the project's WIP limit gives a likely finish date and a warning when it slips.
 A weekly progress summary goes by email and Google Chat.
 
+## 7. Visual improvements and interactions
+
+### The office (Godot)
+
+**Talk to the team where they sit.**
+- Click an agent: a side panel with what it is doing now, its current card, the files it
+  touched, its last verdicts, its cost today, and links to its AUDIT and trace. Buttons: ASK
+  (a question to that agent, becomes a note on its card), REASSIGN, and PAUSE for that role.
+- Click a desk: filters the wall board and the feed to that role.
+- Hover any agent: a speech bubble with its current step in plain words, from span events.
+- Drag cards on the wall board between columns, with the same rules as the BOARD tab (backlog,
+  ready and blocked for you), and drop a card on an agent to assign it.
+- Right-click (or long-press) a card: START NOW, PARK, ANSWER, OPEN.
+
+**New rooms for the new work.**
+- **Intake desk** at the door: new ClickUp tasks, emails and chat messages arrive as envelopes;
+  the Product Owner opens them, stamps them BUG, FEATURE or CHORE, and files duplicates in a
+  bin. Clicking an envelope opens its triage.
+- **Memory library**: a bookshelf that fills as the project learns; new proposals glow until you
+  keep or drop them; agents walk to it before a run and carry a book back (the memory block).
+- **Test lab** for the flaky-test playbook: a bench where a test is run five times with green
+  and red lights; flaky ones flicker and become cards. A coverage meter on the wall.
+- **Security vault** for the sweep: a door with a dial; findings appear as locked boxes,
+  opened by the security reviewer when fixed. Secret findings show only a padlock, never text.
+- **Quality wall** in the team room: a small leaderboard of pass rates per role and model.
+- **Goal banners** over each team's area with a progress bar and the target date; confetti
+  when a goal reaches 100%.
+
+**Livelier agents.**
+- Paths around furniture instead of straight lines, small walking animations per body kind.
+- Agents hand each other things they really exchange: a folder for a brief, a stamp for a
+  verdict, a book for memory, an envelope for an email or chat message.
+- Emotes over heads: a light bulb when a memory entry is proposed, a question mark for a
+  question to you, a wrench while fixing CI, a shield in the security vault.
+- Queen Amalia walks to a team when you message it and reads the message aloud in a bubble.
+
+**Camera and comfort.**
+- Zoom with the wheel or pinch, pan by dragging, double-click a team to fly in, a minimap in a
+  corner, and keyboard shortcuts (1 to 9 jumps to a team, F follows the busiest agent).
+- Day and night: the windows follow each customer's local time; lights dim outside allowed
+  hours and the team heads to the lounge.
+- Optional sound: soft typing, a chime for PASS, a low tone for FAIL, the espresso machine.
+  Off by default, one switch in the office header.
+- Replay: a timeline under the office to scrub back through a finished run, with play, pause
+  and speed, drawn from the same span events as the trace.
+
+### The console
+
+**Moving around.**
+- A command palette (Ctrl or Cmd plus K): jump to any customer, project, card, agent, run or
+  setting, and run actions such as "new card in acme/store", "run security sweep", "pause
+  globex".
+- Keyboard shortcuts across views (G then H for HOME, G then B for BOARD, N for a new card, ?
+  for the list), shown in a help overlay.
+- A breadcrumb of customer, project and card in the top bar, clickable.
+
+**Doing more in place.**
+- Inline editing on board cards: title, role, model, priority and labels with one click, saved
+  with the same rules as today.
+- A card drawer instead of dialogs: opens from the right with the card's whole story (goal,
+  questions, runs, pull requests, memory used, cost and estimate), comments, and actions.
+- Bulk actions: select several cards to move, assign, label or park them together.
+- Toasts for what just happened (card created, email sent, merge refused and why) with UNDO for
+  your own board moves for ten seconds.
+- Live presence on cards: a small avatar of the agent working on it, animated in its mood, and a
+  progress ring from the run's chunk count.
+
+**New screens, drawn with the existing chart rules.**
+- MEMORY (CONFIG): cards per entry with kind colour, source, uses and last used; a "what a run
+  gets" preview.
+- INTAKE (HOME): a triage inbox with the Product Owner's proposal beside the original text,
+  ACCEPT, EDIT and REJECT, and keyboard triage (J, K, A, R).
+- PLAYBOOKS (CONFIG): one tile per playbook with the last result, next run and RUN NOW.
+- QUALITY (OPS): pass rate per role and model over time, cost per completed card, estimate
+  error, and suggestion cards with APPLY.
+- GOALS: progress bars, burn-up chart toward the target date, and the forecast band.
+- SECURITY (project): findings by severity with status, never secret values.
+
+**Look and feel.**
+- A refreshed visual pass on both themes: softer panels, consistent spacing and type scale,
+  clearer empty states with a small agent illustration, and focus rings for keyboard use.
+- Motion with purpose: cards slide between columns when the dispatcher moves them, new feed rows
+  fade in, and everything respects reduced motion.
+- Accessibility check (contrast, keyboard paths, screen reader labels) on every view, with the
+  smoke test extended to cover it.
+- Responsive layout down to a tablet width, so approving and answering work from an iPad.
+
+### Google Chat cards
+
+Designed to match the console: the Amalia mark, the card's project and role colour, the agent's
+avatar image, and buttons laid out the same way as on HOME, so an approval looks the same
+everywhere.
+
+### Where each piece ships
+
+| Phase | Visual and interaction pieces |
+|---|---|
+| 1. Memory | MEMORY screen, memory library room, book hand-offs, light-bulb emote |
+| 2. Google Chat | Chat card design, Amalia reading messages aloud, envelope hand-offs |
+| 3. Intake | INTAKE inbox with keyboard triage, intake desk room |
+| 4. Playbooks | PLAYBOOKS tiles, SECURITY screen, test lab and security vault rooms |
+| 5. Quality | QUALITY view, quality wall |
+| 6. Planning | GOALS progress, burn-up and forecast, goal banners and confetti |
+| Polish pass | Command palette, shortcuts, card drawer, inline edit, bulk actions, toasts and undo, agent side panel, drag to assign, camera, minimap, day and night, sound, replay, visual refresh, accessibility, tablet layout |
+
 ## Not in 3.0
 
 - Releases, version bumps, preview environments and deploys (owner's choice).
@@ -176,3 +284,4 @@ A weekly progress summary goes by email and Google Chat.
    commands first? [Node and .NET first, then Python.]
 5. Playbook schedules: flaky tests and coverage weekly, security sweep weekly and on every
    dependency change? [Weekly for both, Sunday night in the customer's time zone.]
+6. Office sound and replay: worth including in 3.0, or later? [Included, sound off by default.]
