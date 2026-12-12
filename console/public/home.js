@@ -108,9 +108,9 @@
     return el('p', 'board-hint home-empty', text);
   }
 
-  function avatar(agent, size, mood) {
+  function avatar(agent, size, mood, key) {
     if (!window.AlbertLooks || !window.AlbertLooks.ready || !agent || agent === 'controller') return null;
-    return window.AlbertLooks.avatar(agent, { size, mood });
+    return window.AlbertLooks.avatar(agent, { size, mood, key });
   }
   // A run's crew wears the run's state: typing while it runs, a question mark at a checkpoint,
   // asleep while it waits for a usage limit to reset.
@@ -260,7 +260,7 @@
       const mood = RUN_MOOD[w.status] || 'idle';
       for (const a of w.actors) {
         const chip = el('span', 'home-crew-chip');
-        const av = avatar(a, 24, mood);
+        const av = avatar(a, 24, mood, `home:${w.run_id}:${a}`);
         if (av) chip.append(av);
         chip.append(el('span', '', a.replace(/^loop-/, '')));
         crew.append(chip);

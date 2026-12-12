@@ -229,6 +229,61 @@ export function addProject(cust, id, { path, name, platform, baseBranch } = {}) 
   return project;
 }
 
+// --- editing customers and projects ---------------------------------------------------------
+//
+// The console's CONFIG menu edits what addCustomer and addProject wrote. Ids never change: run
+// folders, cards and links all carry them. Spend controls, roles, backgrounds and integrations
+// have their own setters below.
+
+export function updateCustomer(cust, patch = {}) {
+  const cur = getCustomer(cust);
+  if (!cur) throw new Error(`no such customer: ${cust}`);
+  const known = ["name", "timezone", "allowed_hours", "days", "conventions"];
+  for (const k of Object.keys(patch)) if (!known.includes(k)) throw new Error(`unknown customer setting ${k}; known: ${known.join(", ")}`);
+  const next = { ...cur };
+  if (patch.name !== undefined) next.name = String(patch.name || "").trim().slice(0, 80) || cust;
+  if (patch.timezone !== undefined) {
+    const tz = String(patch.timezone || "").trim();
+    if (tz) {
+      try { new Intl.DateTimeFormat("en", { timeZone: tz }); } catch { throw new Error(`unknown time zone ${tz}`); }
+    }
+    next.timezone = tz || cur.timezone;
+  }
+  if (patch.allowed_hours !== undefined || patch.days !== undefined) {
+    const spec = patch.allowed_hours !== undefined ? String(patch.allowed_hours || "").trim() : cur.allowed_hours ? `${cur.allowed_hours.start}-${cur.allowed_hours.end}` : "";
+    const days = patch.days !== undefined ? String(patch.days || "").trim() : (cur.allowed_hours?.days || []).join(",");
+    next.allowed_hours = spec ? { ...parseHours(spec), days: parseDays(days || undefined) } : null;
+  }
+  if (patch.conventions !== undefined) next.conventions = String(patch.conventions || "").slice(0, 2000);
+  next.updated = new Date().toISOString();
+  writeJsonAtomic(join(customerDir(cust), "customer.json"), next);
+  updateJson(wsFile(), {}, (ws) => ({ ...ws, customers: (ws.customers || []).map((c) => (c.id === cust ? { ...c, name: next.name } : c)) }));
+  return next;
+}
+
+export function updateProject(cust, proj, patch = {}) {
+  if (!getProject(cust, proj)) throw new Error(`no such project: ${cust}/${proj}`);
+  const known = ["name", "path", "base_branch", "platform"];
+  for (const k of Object.keys(patch)) if (!known.includes(k)) throw new Error(`unknown project setting ${k}; known: ${known.join(", ")}`);
+  if (patch.base_branch && (!/^[A-Za-z0-9._/-]+$/.test(patch.base_branch) || String(patch.base_branch).startsWith("-"))) throw new Error("base_branch must be a plain branch name");
+  if (patch.platform && !["windows", "linux", "macos"].includes(patch.platform)) throw new Error("platform must be windows, linux or macos");
+  let out = null;
+  updateJson(wsFile(), {}, (ws) => {
+    const projects = (ws.projects || []).map((p) => {
+      if (!(p.customer === cust && p.id === proj)) return p;
+      out = { ...p };
+      if (patch.name !== undefined) out.name = String(patch.name || "").trim().slice(0, 80) || proj;
+      if (patch.path !== undefined && String(patch.path).trim()) out.path = String(patch.path).trim();
+      if (patch.base_branch !== undefined) out.base_branch = String(patch.base_branch || "").trim() || null;
+      if (patch.platform !== undefined) out.platform = patch.platform;
+      out.updated = new Date().toISOString();
+      return out;
+    });
+    return { ...ws, projects };
+  });
+  return out;
+}
+
 // --- spend controls -------------------------------------------------------------------------
 //
 // Pause switches and weekly budgets the dispatcher checks before it starts a card

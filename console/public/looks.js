@@ -445,6 +445,12 @@
           s('circle', { cx: -10, cy: -1, r: 3.2, fill: shade(col, 0.1), class: 'av-hand av-hand-l' }),
           s('circle', { cx: 10, cy: -1, r: 3.2, fill: shade(col, 0.1), class: 'av-hand av-hand-r' }),
           s('path', { d: `M${P(hx + r * 0.95, top + r * 0.35)} q 2.4 3.6 0 5 q -2.4 -1.4 0 -5 z`, fill: '#7fd6ff', class: 'av-sweat' }));
+        // now and then a light bulb: it just had an idea
+        const bulb = s('g', { class: 'av-idea' });
+        bulb.append(s('circle', { cx: hx - r * 0.2, cy: top - 9, r: 4.2, fill: '#ffd84a' }),
+          s('rect', { x: hx - r * 0.2 - 2, y: top - 5.4, width: 4, height: 2.6, rx: 0.6, fill: '#8a96a8' }),
+          s('circle', { cx: hx - r * 0.2 - 1.3, cy: top - 10.3, r: 1.2, fill: '#ffffff', opacity: 0.8 }));
+        fx.append(bulb);
         return;
       }
       case 'sleeping':
@@ -466,6 +472,8 @@
       case 'happy': {
         const star = (x, y, k, cls) => s('path', { d: `M${P(x, y - k)} Q ${P(x, y)} ${P(x + k, y)} Q ${P(x, y)} ${P(x, y + k)} Q ${P(x, y)} ${P(x - k, y)} Q ${P(x, y)} ${P(x, y - k)} z`, fill: '#ffd23f', class: `av-spark ${cls}` });
         fx.append(star(hx - r - 5, top + 3, 5, 'av-spark1'), star(hx + r + 6, top, 6, 'av-spark2'), star(hx + r * 0.25, top - 10, 4, 'av-spark3'));
+        // a little confetti falling past
+        ['#ff6b8b', '#5ad1ff', '#7cf29a', '#ffd54a'].forEach((c, i) => fx.append(s('rect', { x: hx - 14 + i * 9, y: top - 14, width: 2.6, height: 1.6, rx: 0.4, fill: c, class: `av-conf av-conf${i + 1}` })));
         return;
       }
       case 'waiting': {
@@ -562,6 +570,26 @@
   }
 
   const MOODS = ['idle', 'working', 'sleeping', 'angry', 'happy', 'waiting'];
+  // The last mood drawn per place (opts.key), so an avatar whose mood just changed pops and
+  // shows an emote once, like a double take, instead of silently swapping.
+  const lastMood = new Map();
+
+  // A thought balloon with the new mood's sign: a heart, an anger mark, a z, a ? or a !.
+  function emote(mood, f) {
+    const [hx, hy] = f.h;
+    const x = hx + f.r * 0.95, y = hy - f.r - 13;
+    const g = s('g', { class: 'av-emote', 'aria-hidden': 'true' });
+    g.append(s('circle', { cx: x, cy: y, r: 8.5, fill: isLight() ? '#ffffff' : '#1b2430', stroke: '#b07cff', 'stroke-width': 1 }),
+      s('circle', { cx: x - 6, cy: y + 8, r: 2, fill: isLight() ? '#ffffff' : '#1b2430', stroke: '#b07cff', 'stroke-width': 0.8 }));
+    if (mood === 'happy') g.append(s('path', { d: `M${P(x, y + 4.5)} L ${P(x - 4.6, y)} A 2.4 2.4 0 0 1 ${P(x, y - 2.4)} A 2.4 2.4 0 0 1 ${P(x + 4.6, y)} Z`, fill: '#ff5a7a' }));
+    else if (mood === 'angry') for (const [a, b] of [[-1, -1], [1, -1], [1, 1], [-1, 1]]) g.append(arc(x + a * 2.2, y + b * 2.2, 2.1, Math.atan2(-b, -a) - 0.9, Math.atan2(-b, -a) + 0.9, '#ff2d2d', 1.5));
+    else {
+      const t = s('text', { x, y: y + 4, 'text-anchor': 'middle', 'font-size': 11, 'font-weight': 700, fill: mood === 'sleeping' ? '#b07cff' : '#f2c230', 'font-family': 'monospace' });
+      t.textContent = { sleeping: 'z', waiting: '?', working: '!' }[mood] || '…';
+      g.append(t);
+    }
+    return g;
+  }
   const MOOD_WORD = { idle: 'idle', working: 'working', sleeping: 'asleep', angry: 'angry', happy: 'happy', waiting: 'waiting for you' };
   // Each avatar starts its loops at a different point, so a grid of agents never moves in step.
   function phaseOf(name) {
@@ -581,8 +609,14 @@
     const size = opts.size || 48;
     const soft = look.style !== 'flat';
     const mood = MOODS.includes(opts.mood) ? opts.mood : 'idle';
+    let popped = false;
+    if (opts.key) {
+      const prev = lastMood.get(opts.key);
+      lastMood.set(opts.key, mood);
+      popped = prev !== undefined && prev !== mood;
+    }
     const svg = s('svg', {
-      viewBox: '-32 -66 64 72', width: size, height: size, class: `avatar mood-${mood}`, role: 'img',
+      viewBox: '-32 -66 64 72', width: size, height: size, class: `avatar mood-${mood}${popped ? ' av-pop' : ''}`, role: 'img',
       'aria-label': `${name}: ${look.body}, ${look.eyes} eyes, ${look.accessory}${soft ? '' : ', flat'}, ${MOOD_WORD[mood]}`,
       style: `--av-phase:-${phaseOf(name).toFixed(2)}s`,
     });
@@ -611,6 +645,7 @@
         moodFx(fx, mood, f, col);
         svg.append(fx);
       }
+      if (popped) svg.append(emote(mood, f));
     } finally {
       R.defs = null;
       R.cache = null;

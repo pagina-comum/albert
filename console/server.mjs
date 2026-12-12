@@ -390,6 +390,121 @@ function buildWorkspace() {
   };
 }
 
+// Everything the CONFIG menu edits, in one read: each customer with its hours, budgets and
+// background, and each project with its folder, roles, limits and integrations. Tokens are
+// never here: they live in the runner's environment.
+function buildSetup() {
+  if (!W) return { available: false, customers: [], projects: [] };
+  const ws = W.loadWorkspace();
+  return {
+    available: true,
+    board_writes: BOARD_WRITES,
+    roles: W.ROLES,
+    tiers: W.TIERS,
+    telemetry: W.TELEMETRY,
+    background_presets: L ? L.BACKGROUND_PRESETS : [],
+    projects_root: listProjectFolders(),
+    customers: (ws.customers || []).map((c) => {
+      const full = W.getCustomer(c.id) || c;
+      return {
+        id: c.id, name: full.name || c.id, timezone: full.timezone || null,
+        allowed_hours: full.allowed_hours || null, conventions: full.conventions || '',
+        week_token_budget: full.week_token_budget ?? null, week_cost_budget: full.week_cost_budget ?? null,
+        paused: !!full.paused, paused_reason: full.paused_reason || null,
+        background: full.background || null, created: full.created || null,
+      };
+    }),
+    projects: (ws.projects || []).map((p) => {
+      const roles = W.readRoles(p.customer, p.id);
+      return {
+        id: p.id, customer: p.customer, name: p.name || p.id, path: p.path, base_branch: p.base_branch || null,
+        platform: p.platform || null, background: p.background || null,
+        counts: boardSummary(W.readBoard(p.customer, p.id)),
+        roles: {
+          allowed_roles: roles.allowed_roles, model_cap: roles.model_cap, telemetry: roles.telemetry,
+          relax_for_schedule: !!roles.relax_for_schedule, wip: roles.wip, budget: roles.budget,
+          paused: !!roles.paused, paused_reason: roles.paused_reason || null,
+        },
+        integrations: W.readIntegrations(p.customer, p.id),
+      };
+    }),
+  };
+}
+
+const PROJECT_LIMITS = ['max_iterations_per_run', 'max_tokens_per_run', 'wall_hours_per_run'];
+
+async function handleSettingsWrite(req, res, cust, proj) {
+  if (writeGuard(req, res)) return;
+  if (!W) return sendJson(res, 503, { error: 'workspace module unavailable' });
+  let body;
+  try {
+    body = await readBody(req, 16 * 1024);
+  } catch (e) {
+    return sendJson(res, e.status || 400, { error: e.message });
+  }
+  try {
+    if (!proj) {
+      const patch = {};
+      for (const k of ['name', 'timezone', 'allowed_hours', 'days', 'conventions']) if (body[k] !== undefined) patch[k] = body[k] === null ? '' : String(body[k]).slice(0, 2000);
+      const customer = W.updateCustomer(cust, patch);
+      broadcast('workspace', { customer: cust });
+      return sendJson(res, 200, { customer });
+    }
+    if (!W.getProject(cust, proj)) return sendJson(res, 404, { error: `no such project: ${cust}/${proj}` });
+    const patch = {};
+    for (const k of ['name', 'base_branch', 'platform']) if (body[k] !== undefined) patch[k] = body[k] === null ? '' : String(body[k]).slice(0, 300);
+    if (body.path !== undefined && String(body.path).trim()) {
+      // a new folder must sit under the projects folder, as when the project was created
+      const root = projectsRootDir();
+      if (!root) return sendJson(res, 400, { error: `the projects folder (${W.projectsRoot()}) is not available here; change the path with the command line` });
+      const rel = String(body.path).trim().replace(/\\/g, '/');
+      const folder = path.resolve(root, rel);
+      const inside = path.relative(root, folder);
+      if (!inside || inside.startsWith('..') || path.isAbsolute(inside)) return sendJson(res, 400, { error: `pick a folder under ${root}` });
+      let isDirectory = false;
+      try { isDirectory = fs.statSync(folder).isDirectory(); } catch { /* missing */ }
+      if (!isDirectory) return sendJson(res, 400, { error: `${rel} is not a folder under ${root}` });
+      patch.path = inside.split(path.sep).join('/');
+    }
+    // Validate role and limit changes before writing anything, so a bad form changes nothing.
+    const roles = {};
+    if (Array.isArray(body.allowed_roles)) {
+      roles.allowed_roles = body.allowed_roles.map(String);
+      if (!roles.allowed_roles.length) return sendJson(res, 400, { error: 'pick at least one role' });
+      for (const r of roles.allowed_roles) if (!W.ROLES.includes(r)) return sendJson(res, 400, { error: `unknown role ${r}` });
+    }
+    if (body.model_cap !== undefined) {
+      if (!W.TIERS.includes(String(body.model_cap))) return sendJson(res, 400, { error: `model_cap must be one of ${W.TIERS.join(', ')}` });
+      roles.model_cap = String(body.model_cap);
+    }
+    if (body.telemetry !== undefined) {
+      if (!W.TELEMETRY.includes(String(body.telemetry))) return sendJson(res, 400, { error: `telemetry must be one of ${W.TELEMETRY.join(', ')}` });
+      roles.telemetry = String(body.telemetry);
+    }
+    if (body.relax_for_schedule !== undefined) roles.relax_for_schedule = body.relax_for_schedule === true || body.relax_for_schedule === 'true';
+    if (body.wip_in_progress !== undefined) {
+      const n = Number(body.wip_in_progress);
+      if (!Number.isInteger(n) || n < 1 || n > 10) return sendJson(res, 400, { error: 'cards in progress at once must be 1 to 10' });
+      roles.wip = { in_progress: n };
+    }
+    const budget = {};
+    for (const k of PROJECT_LIMITS) {
+      if (body[k] === undefined) continue;
+      const n = Number(body[k]);
+      if (!Number.isFinite(n) || n <= 0) return sendJson(res, 400, { error: `${k} must be a positive number` });
+      budget[k] = n;
+    }
+    if (Object.keys(budget).length) roles.budget = budget;
+    const project = Object.keys(patch).length ? W.updateProject(cust, proj, patch) : W.getProject(cust, proj);
+    if (Object.keys(roles).length) W.setRoles(cust, proj, roles);
+    broadcast('workspace', { customer: cust, project: proj });
+    broadcast('board', { customer: cust, project: proj });
+    return sendJson(res, 200, { project, roles: W.readRoles(cust, proj) });
+  } catch (e) {
+    return sendJson(res, 400, { error: e.message });
+  }
+}
+
 // Which customer/project a run belongs to: the dispatcher writes card.json into runs it
 // launches; runs started by hand are matched by a board card that lists them, then by path.
 function runOwners() {
@@ -1147,6 +1262,15 @@ const server = http.createServer(async (req, res) => {
       return res.end(`window.AlbertBrand = ${JSON.stringify(BRAND).replace(/</g, '\\u003c')};\n`);
     }
     if (pathname === '/api/workspace') return sendJson(res, 200, buildWorkspace());
+    if (pathname === '/api/setup') return sendJson(res, 200, buildSetup());
+    const custSettings = pathname.match(/^\/api\/customers\/([^/]+)\/settings$/);
+    if (custSettings) {
+      if (isUnsafeSegment(custSettings[1])) return sendJson(res, 400, { error: 'invalid path' });
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'POST customer settings' });
+      const cust = decodeURIComponent(custSettings[1]);
+      if (W && !W.getCustomer(cust)) return sendJson(res, 404, { error: `no such customer: ${cust}` });
+      return await handleSettingsWrite(req, res, cust, null);
+    }
     if (pathname === '/api/looks') {
       if (!W || !L) return sendJson(res, 503, { error: 'looks module unavailable' });
       return sendJson(res, 200, buildLooks());
@@ -1265,6 +1389,7 @@ const server = http.createServer(async (req, res) => {
       const cust = decodeURIComponent(rawC);
       const proj = decodeURIComponent(rawP);
       if (req.method === 'POST' && rest === 'background') return await handleBackgroundWrite(req, res, cust, proj);
+      if (req.method === 'POST' && rest === 'settings') return await handleSettingsWrite(req, res, cust, proj);
       if (req.method === 'POST') return await handleBoardWrite(req, res, cust, proj, rest);
       if (rest !== 'board') return sendJson(res, 404, { error: 'not found' });
       const board = buildBoard(cust, proj);

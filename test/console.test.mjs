@@ -311,3 +311,57 @@ test("a todo from the product owner: answered from the console, its answers go b
   r = await postJson(`/api/customers/${todo.customer}/projects/${todo.project}/cards/C-1/dismiss`, {});
   assert.equal(r.status, 400);
 });
+
+test("config: one read of every setting, then edits to a customer and a project", async () => {
+  assert.equal((await postJson("/api/customers", { id: "hooli", name: "Hooli" })).status, 201);
+  assert.equal((await postJson("/api/customers/hooli/projects", { id: "web", path: "shop" })).status, 201);
+  let setup = (await get("/api/setup")).body;
+  assert.ok(setup.roles.includes("worker") && setup.tiers.includes("opus"));
+  assert.ok(setup.projects_root.available && setup.projects_root.folders.includes("shop"));
+  const proj = setup.projects.find((p) => p.customer === "hooli" && p.id === "web");
+  assert.ok(proj.roles.allowed_roles.length && proj.integrations.github, "a project carries its team and integrations");
+  assert.ok(!JSON.stringify(setup).match(/token"\s*:\s*"[^"]/i), "no secrets in the setup read");
+  // edits need the board guard, and ids never change
+  assert.equal((await postJson("/api/customers/hooli/settings", { name: "Hooli XYZ" }, {})).status, 403);
+  assert.equal((await postJson("/api/customers/nobody/settings", { name: "x" })).status, 404);
+  assert.equal((await postJson("/api/customers/hooli/settings", { timezone: "Mars/Olympus" })).status, 400);
+  assert.equal((await postJson("/api/customers/hooli/settings", { allowed_hours: "9-5" })).status, 400);
+  let r = await postJson("/api/customers/hooli/settings", { name: "Hooli XYZ", timezone: "Europe/Lisbon", allowed_hours: "09:00-18:00", days: "1-5", conventions: "British English" });
+  assert.equal(r.status, 200);
+  assert.deepEqual(r.body.customer.allowed_hours, { start: "09:00", end: "18:00", days: [1, 2, 3, 4, 5] });
+  assert.equal(r.body.customer.id, "hooli");
+  r = await postJson("/api/customers/hooli/settings", { allowed_hours: "" });
+  assert.equal(r.body.customer.allowed_hours, null, "empty hours: any time");
+  // a project's team and limits; a bad form changes nothing
+  assert.equal((await postJson("/api/customers/hooli/projects/web/settings", { allowed_roles: ["wizard"] })).status, 400);
+  assert.equal((await postJson("/api/customers/hooli/projects/web/settings", { allowed_roles: [] })).status, 400);
+  assert.equal((await postJson("/api/customers/hooli/projects/web/settings", { name: "Renamed", wip_in_progress: 50 })).status, 400);
+  assert.equal((await postJson("/api/customers/hooli/projects/web/settings", { path: "../../etc" })).status, 400);
+  setup = (await get("/api/setup")).body;
+  assert.equal(setup.projects.find((p) => p.customer === "hooli" && p.id === "web").name, "web", "nothing written by the rejected forms");
+  r = await postJson("/api/customers/hooli/projects/web/settings", { name: "Hooli web", base_branch: "develop", allowed_roles: ["worker", "designer"], model_cap: "sonnet", telemetry: "narrated", wip_in_progress: 2, max_tokens_per_run: 1000000, relax_for_schedule: false });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.project.name, "Hooli web");
+  assert.equal(r.body.project.base_branch, "develop");
+  assert.deepEqual(r.body.roles.allowed_roles, ["worker", "designer"]);
+  assert.equal(r.body.roles.model_cap, "sonnet");
+  assert.equal(r.body.roles.wip.in_progress, 2);
+  assert.equal(r.body.roles.budget.max_tokens_per_run, 1000000);
+  assert.equal(r.body.roles.budget.max_iterations_per_run, 30, "other limits are kept");
+  const ws = (await get("/api/workspace")).body;
+  assert.equal(ws.customers.find((c) => c.id === "hooli").name, "Hooli XYZ", "the workspace list follows the rename");
+});
+
+test("office: agents with no open cards are in the lounge, the rest keep their desks", async () => {
+  const office = (await get("/api/office")).body;
+  const team = office.customers.find((c) => c.id === "acme").projects.find((p) => p.id === "store").team;
+  for (const m of team) {
+    assert.equal(typeof m.todos, "number");
+    assert.equal(m.lounge, m.todos === 0 && !["working", "waiting"].includes(m.state), `${m.agent}: ${m.state}, ${m.todos} todos`);
+  }
+  assert.ok(team.some((m) => m.lounge), "someone is on a break");
+  assert.ok(team.filter((m) => m.state === "working").every((m) => !m.lounge), "working agents never are");
+  const worker = team.find((m) => m.agent === "loop-worker");
+  assert.ok(worker.todos > 0 && worker.next_todo, "a todo count and the next one");
+  assert.equal(office.totals.lounge, office.customers.flatMap((c) => c.projects.flatMap((p) => p.team)).filter((m) => m.lounge).length);
+});

@@ -179,7 +179,7 @@ func _draw_overview(font: Font, vp: Vector2) -> void:
 	draw_circle(Vector2(tx + 14, 34), 4, GOLD if connected else RED)
 	draw_string(font, Vector2(tx + 24, 39), "LIVE" if connected else "OFFLINE", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, GOLD if connected else RED)
 	draw_string(font, Vector2(tx + 80, 39), "ALL TEAMS", HORIZONTAL_ALIGNMENT_LEFT, -1, 11, DIM)
-	var line := "%d teams   ·   %d at work   ·   %d need you   ·   %d asleep" % [int(t.get("teams", 0)), int(t.get("working", 0)), int(t.get("needs_you", 0)), int(t.get("sleeping", 0))]
+	var line := "%d teams   ·   %d at work   ·   %d need you   ·   %d asleep   ·   %d on a break" % [int(t.get("teams", 0)), int(t.get("working", 0)), int(t.get("needs_you", 0)), int(t.get("sleeping", 0)), int(t.get("lounge", 0))]
 	draw_string(font, Vector2(30, 66), line, HORIZONTAL_ALIGNMENT_LEFT, -1, 13, TEXT)
 	var d: Dictionary = data.get("dispatcher", {})
 	var sub := "%d room%s running" % [int(t.get("running_rooms", 0)), "" if int(t.get("running_rooms", 0)) == 1 else "s"]

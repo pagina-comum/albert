@@ -99,6 +99,21 @@ function teamFor(cust, proj, board, runs, allowed, po = []) {
  * budget, a usage limit), then working, waiting on you, angry over a blocked card, happy
  * after a recent DONE, else idle.
  */
+// A todo is a card on this agent's plate that is not finished yet. A questions card waits on
+// you, not on the product owner, so it does not keep the product owner at its desk.
+const OPEN = new Set(["backlog", "ready", "in_progress", "review", "needs_you", "blocked"]);
+function openTodos(name, board, po = []) {
+  const cards = (board.cards || []).filter((c) => c.kind !== "questions" && OPEN.has(c.column) && cardAgent(c) === name);
+  const mine = cards.length + (name === "loop-product-owner" ? po.filter((i) => ["queued", "waiting", "thinking"].includes(i.po?.status)).length : 0);
+  return { todos: mine, next: cards.sort((a, b) => (a.priority ?? 9) - (b.priority ?? 9))[0]?.title || null };
+}
+
+// Nothing left on its plate and nothing running: the agent takes a break in the lounge.
+// Working agents stay at the desk, and so does anyone a card or a run is waiting on.
+function inLounge(state, todos) {
+  return todos === 0 && !["working", "waiting"].includes(state);
+}
+
 function memberState(name, { runs, board, roomAsleep, now, po = [] }) {
   if (roomAsleep) return { state: "sleeping", why: roomAsleep };
   if (name === "loop-product-owner") {
@@ -149,7 +164,7 @@ function roomStatus(p, runs) {
 export function buildOffice({ now = Date.now(), dispatcher = null } = {}) {
   const home = buildHome({ now, dispatcher });
   const limited = !!(home.dispatcher?.rate_limit && !home.dispatcher.rate_limit.expired);
-  const totals = { teams: 0, working: 0, waiting: 0, sleeping: 0, angry: 0, happy: 0, idle: 0, running_rooms: 0, needs_you: home.totals.needs_you || 0 };
+  const totals = { teams: 0, working: 0, waiting: 0, sleeping: 0, angry: 0, happy: 0, idle: 0, lounge: 0, running_rooms: 0, needs_you: home.totals.needs_you || 0 };
   const customers = home.customers.map((c) => ({
     id: c.id,
     name: c.name,
@@ -164,8 +179,11 @@ export function buildOffice({ now = Date.now(), dispatcher = null } = {}) {
       const po = poMessages(c.id, p.id);
       const team = teamFor(c.id, p.id, board, runs, roles.allowed_roles, po).map((name) => {
         const s = memberState(name, { runs, board, roomAsleep, now, po });
+        const t = openTodos(name, board, po);
+        const lounge = inLounge(s.state, t.todos);
         totals[s.state] = (totals[s.state] || 0) + 1;
-        return { agent: name, role: name.replace(/^loop-/, ""), ...s, why: s.why ? String(s.why).slice(0, 140) : null };
+        if (lounge) totals.lounge += 1;
+        return { agent: name, role: name.replace(/^loop-/, ""), ...s, why: s.why ? String(s.why).slice(0, 140) : null, todos: t.todos, next_todo: t.next ? String(t.next).slice(0, 80) : null, lounge };
       });
       const status = roomStatus({ ...p, paused_any: !!(c.paused || p.paused) }, runs);
       // a room with a live run is running even when something there also waits on you

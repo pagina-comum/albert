@@ -71,16 +71,6 @@
     </svg>
     <span class="rail-label">COSTS</span>
   </button>
-  <button class="rail-btn" data-view="looks" type="button" aria-label="Looks view">
-    <svg viewBox="0 0 24 24" aria-hidden="true">
-      <circle cx="12" cy="9" r="5" fill="none" stroke="currentColor" stroke-width="1.3"/>
-      <rect x="7" y="14" width="10" height="7" fill="none" stroke="currentColor" stroke-width="1.3"/>
-      <line x1="12" y1="4" x2="12" y2="1.5" stroke="currentColor" stroke-width="1.3"/>
-      <circle cx="10" cy="9" r="0.9" fill="currentColor"/>
-      <circle cx="14" cy="9" r="0.9" fill="currentColor"/>
-    </svg>
-    <span class="rail-label">LOOKS</span>
-  </button>
   <div class="rail-group" id="opsGroup">
     <button id="opsBtn" class="rail-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="opsMenu" aria-label="Operations views: trace, comms, sessions, graph">
       <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -133,6 +123,57 @@
     </button>
     </div>
   </div>
+  <div class="rail-group" id="cfgGroup">
+    <button id="cfgBtn" class="rail-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="cfgMenu" aria-label="Configuration: customers, projects, integrations, email, looks">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="3.2" fill="none" stroke="currentColor" stroke-width="1.3"/>
+        <path d="M12 2.8v3M12 18.2v3M2.8 12h3M18.2 12h3M5.5 5.5l2.1 2.1M16.4 16.4l2.1 2.1M5.5 18.5l2.1-2.1M16.4 7.6l2.1-2.1" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
+      </svg>
+      <span class="rail-label">CONFIG</span>
+      <span class="rail-sub" id="cfgSub"></span>
+    </button>
+    <div id="cfgMenu" class="rail-flyout" role="menu" aria-label="Configuration" hidden>
+      <div class="rail-flyout-title">CONFIGURATION</div>
+    <button class="rail-btn rail-item" data-view="config" data-section="customers" type="button" role="menuitem" aria-label="Customers: new and edit">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="4" y="9" width="16" height="11" fill="none" stroke="currentColor" stroke-width="1.3"/>
+        <path d="M8 9V6h8v3M4 13h16" fill="none" stroke="currentColor" stroke-width="1.3"/>
+      </svg>
+      <span class="rail-label">CUSTOMERS</span>
+    </button>
+    <button class="rail-btn rail-item" data-view="config" data-section="projects" type="button" role="menuitem" aria-label="Projects: new and edit, team and limits">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <path d="M3 7h7l2 2h9v10H3z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
+      </svg>
+      <span class="rail-label">PROJECTS</span>
+    </button>
+    <button class="rail-btn rail-item" data-view="config" data-section="integrations" type="button" role="menuitem" aria-label="Integrations: GitHub and ClickUp">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="7" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.3"/>
+        <circle cx="17" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.3"/>
+        <path d="M10 12h4" stroke="currentColor" stroke-width="1.3"/>
+      </svg>
+      <span class="rail-label">INTEGRATIONS</span>
+    </button>
+    <button class="rail-btn rail-item" data-view="config" data-section="email" type="button" role="menuitem" aria-label="Email: notifications and instructions">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="3.5" y="6" width="17" height="12" fill="none" stroke="currentColor" stroke-width="1.3"/>
+        <path d="M3.5 6l8.5 7 8.5-7" fill="none" stroke="currentColor" stroke-width="1.3"/>
+      </svg>
+      <span class="rail-label">EMAIL</span>
+    </button>
+    <button class="rail-btn rail-item" data-view="looks" type="button" role="menuitem" aria-label="Looks: agent avatars">
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+      <circle cx="12" cy="9" r="5" fill="none" stroke="currentColor" stroke-width="1.3"/>
+      <rect x="7" y="14" width="10" height="7" fill="none" stroke="currentColor" stroke-width="1.3"/>
+      <line x1="12" y1="4" x2="12" y2="1.5" stroke="currentColor" stroke-width="1.3"/>
+      <circle cx="10" cy="9" r="0.9" fill="currentColor"/>
+      <circle cx="14" cy="9" r="0.9" fill="currentColor"/>
+    </svg>
+      <span class="rail-label">LOOKS</span>
+    </button>
+    </div>
+  </div>
   <button id="chatBtn" class="rail-btn" type="button" aria-label="Toggle chat" aria-expanded="false">
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M4 5h16v11H9l-5 4z" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linejoin="round"/>
@@ -173,6 +214,7 @@
   <section id="view-trace" class="view" aria-label="Trace"></section>
   <section id="view-world" class="view" aria-label="Office"></section>
   <section id="view-looks" class="view" aria-label="Looks"></section>
+  <section id="view-config" class="view" aria-label="Configuration"></section>
   <section id="view-costs" class="view" aria-label="Costs"></section>
 
   <section id="view-sessions" class="view" aria-label="Sessions">
@@ -227,5 +269,6 @@
 <script src="/world.js"></script>
 <script src="/costs.js"></script>
 <script src="/home.js"></script>
+<script src="/config.js"></script>
 </body>
 </html>

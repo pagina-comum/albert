@@ -86,6 +86,8 @@ node _workspace.mjs customer add acme --name "Acme Corp" --timezone Europe/Lisbo
   ISO week, READY cards wait with the ask "weekly token budget reached".
 - `conventions`: copied into every goal.md for this customer's runs.
 
+In the console, **CONFIG > Customers** does the same with a form, and edits any of it later.
+
 ## Projects and roles
 
 ```bash
@@ -443,6 +445,10 @@ own: cards it creates start as human cards under the project's normal policy.
   and the most expensive runs.
 - **Board integrations.** The chip above the columns connects GitHub or ClickUp, shows the
   last sync, and has SYNC NOW.
-- **Console LOOKS tab.** Every agent's look and every customer's and project's floor, edited
+- **Console CONFIG menu.** Customers, Projects, Integrations, Email and Looks in one place:
+  create and edit customers and projects (team, model cap, limits, budgets, floor), connect
+  GitHub and ClickUp, and set up email. Same endpoints and checks as the command line; needs
+  `--allow-board-writes`.
+- **Console LOOKS tab** (under CONFIG). Every agent's look and every customer's and project's floor, edited
   in place (needs `--allow-board-writes`). Board cards and the team strip above the columns
   wear the role's look.

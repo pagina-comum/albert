@@ -1285,23 +1285,34 @@ const LOUNGE_SPOTS := [
 	[Vector2(324, 712), "foosball"], [Vector2(500, 712), "foosball"],
 	[Vector2(180, 712), "coffee"], [Vector2(122, 786), "books"],
 ]
-## Sleepy agents find a seat; happy ones play; idle ones get a coffee or browse the shelf.
+## Sleepy agents find a seat; happy ones play; idle ones get a coffee or browse the shelf; a
+## grumpy one with nothing left to fix cools off with a coffee or a book.
 const LOUNGE_PREFS := {
 	"sleeping": ["sofa", "beanbag", "armchair"],
 	"happy": ["foosball", "coffee", "armchair", "sofa"],
 	"idle": ["coffee", "books", "armchair", "sofa", "beanbag", "foosball"],
+	"angry": ["coffee", "books", "armchair", "beanbag"],
 }
 var _lounge_poll := 0.0
 var _foosball_players := 0
 
 
-## Team members with nothing to do take a break in the lounge and walk back to their desk the
-## moment work starts. Angry and waiting agents stay at their desk: their card needs looking at.
+## Team members with no open cards left take a break in the lounge, and walk back to their desk
+## the moment work starts. The console says who that is (each member's "lounge" flag, from its
+## open todos); without it, anyone idle, happy or asleep goes, as before.
 func _assign_lounge() -> void:
 	var states := {}
+	var lounge := {}
 	if mode == "team" and team_customer != "":
 		for m in team_room.get("team", []):
-			states[String((m as Dictionary).get("agent", ""))] = String((m as Dictionary).get("state", ""))
+			var d := m as Dictionary
+			var n0 := String(d.get("agent", ""))
+			states[n0] = String(d.get("state", ""))
+			if d.has("lounge"):
+				lounge[n0] = bool(d.get("lounge"))
+			var bot0: AgentBot = agents.get(n0)
+			if bot0 != null:
+				bot0.todos = int(d.get("todos", -1))
 	var names: Array = agents.keys()
 	names.sort()
 	var taken := {}
@@ -1312,18 +1323,21 @@ func _assign_lounge() -> void:
 			continue
 		var st := String(states.get(n, ""))
 		var spot: Variant = null
-		if bot.visible and not bot.is_busy() and LOUNGE_PREFS.has(st) and hud.get("selected") != bot:
-			for kind in LOUNGE_PREFS[st]:
+		var kind := ""
+		var goes: bool = bool(lounge[n]) if lounge.has(n) else LOUNGE_PREFS.has(st) and st != "angry"
+		if goes and bot.visible and not bot.is_busy() and hud.get("selected") != bot:
+			for k in LOUNGE_PREFS.get(st, LOUNGE_PREFS["idle"]):
 				for i in LOUNGE_SPOTS.size():
-					if not taken.has(i) and String(LOUNGE_SPOTS[i][1]) == kind:
+					if not taken.has(i) and String(LOUNGE_SPOTS[i][1]) == k:
 						spot = LOUNGE_SPOTS[i][0]
+						kind = k
 						taken[i] = true
-						if kind == "foosball":
+						if k == "foosball":
 							_foosball_players += 1
 						break
 				if spot != null:
 					break
-		bot.rest_at(spot)
+		bot.rest_at(spot, kind)
 
 
 ## The lounge: parquet, an azulejo rug, a sofa, an armchair and a beanbag, a coffee bar, a

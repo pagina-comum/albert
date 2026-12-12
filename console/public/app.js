@@ -1274,7 +1274,7 @@ function agentCard(agent, isWorking) {
   card.dataset.mood = mood;
   if (looks && looks.ready && canonAgent(agent.name) !== ALBERT_ID) {
     const wrap = el('div', 'emblem emblem-avatar');
-    wrap.appendChild(looks.avatar(agent.name, { size: 64, cls: agent.class, mood }));
+    wrap.appendChild(looks.avatar(agent.name, { size: 64, cls: agent.class, mood, key: 'fleet:' + agent.name }));
     card.appendChild(wrap);
   } else {
     const emblem = svg('svg', { class: 'emblem', viewBox: '0 0 64 64', 'aria-hidden': 'true' });
@@ -1340,7 +1340,7 @@ function ambientCard(a) {
   const looks = window.AlbertLooks;
   if (looks && looks.ready) {
     const wrap = el('div', 'emblem emblem-avatar');
-    wrap.appendChild(looks.avatar(a.agentType, { size: 64, cls: 'guest', mood }));
+    wrap.appendChild(looks.avatar(a.agentType, { size: 64, cls: 'guest', mood, key: 'fleet:' + a.agentType }));
     card.appendChild(wrap);
   } else {
     const emblem = svg('svg', { class: 'emblem', viewBox: '0 0 64 64', 'aria-hidden': 'true' });
@@ -1424,7 +1424,7 @@ function patchFleet() {
     const wrap = $('.emblem-avatar', card);
     if (wrap && card.dataset.mood !== mood && window.AlbertLooks && window.AlbertLooks.ready) {
       wrap.textContent = '';
-      wrap.appendChild(window.AlbertLooks.avatar(name, { size: 64, cls: card.dataset.cls || undefined, mood }));
+      wrap.appendChild(window.AlbertLooks.avatar(name, { size: 64, cls: card.dataset.cls || undefined, mood, key: 'fleet:' + name }));
     }
     card.dataset.mood = mood;
     const hb = $('[data-hb]', card);
@@ -3530,9 +3530,15 @@ function wireModal() {
 
 // board, trace and world are rendered by board.js, trace.js and world.js through
 // window.AlbertViews, so this file only routes to them.
-const VIEWS = ['home', 'fleet', 'comms', 'graph', 'sessions', 'board', 'trace', 'world', 'looks', 'costs'];
-// The run-level views live under one OPS button with a fly-out menu, to keep the rail short.
+const VIEWS = ['home', 'fleet', 'comms', 'graph', 'sessions', 'board', 'trace', 'world', 'looks', 'costs', 'config'];
+// The run-level views live under one OPS button with a fly-out menu, and every setting under
+// one CONFIG button, to keep the rail short.
 const OPS_VIEWS = ['trace', 'comms', 'sessions', 'graph'];
+const CFG_VIEWS = ['config', 'looks'];
+const FLYOUTS = [
+  { group: '#opsGroup', btn: '#opsBtn', menu: '#opsMenu', sub: '#opsSub', views: OPS_VIEWS },
+  { group: '#cfgGroup', btn: '#cfgBtn', menu: '#cfgMenu', sub: '#cfgSub', views: CFG_VIEWS },
+];
 const VIEW_KEY = 'hc.view';
 
 // Remember the last tab so a refresh does not always dump the user back on Graph.
@@ -3546,23 +3552,31 @@ function restoreView() {
   return 'home';
 }
 
-function setView(v) {
+function setView(v, section) {
   state.view = v;
   try { localStorage.setItem(VIEW_KEY, v); } catch (e) { /* storage unavailable */ }
   for (const sec of $$('.view')) sec.classList.toggle('active', sec.id === 'view-' + v);
+  const cfgSection = v === 'config' ? (section || (window.AlbertViews && window.AlbertViews.config && window.AlbertViews.config.section) || 'customers') : null;
   for (const btn of $$('.rail-btn')) {
     if (!btn.dataset.view) continue; // #chatBtn's active state tracks the dock, not the view
-    btn.classList.toggle('active', btn.dataset.view === v);
-    if (btn.classList.contains('rail-item')) btn.setAttribute('aria-current', btn.dataset.view === v ? 'page' : 'false');
+    const on = btn.dataset.view === v && (!btn.dataset.section || btn.dataset.section === cfgSection);
+    btn.classList.toggle('active', on);
+    if (btn.classList.contains('rail-item')) btn.setAttribute('aria-current', on ? 'page' : 'false');
   }
-  const ops = $('#opsBtn');
-  if (ops) {
-    const inOps = OPS_VIEWS.includes(v);
-    ops.classList.toggle('active', inOps);
-    const sub = $('#opsSub');
-    if (sub) sub.textContent = inOps ? v.toUpperCase() : '';
+  for (const f of FLYOUTS) {
+    const b = $(f.btn);
+    if (!b) continue;
+    const inside = f.views.includes(v);
+    b.classList.toggle('active', inside);
+    const sub = $(f.sub);
+    // the rail is narrow: long section names are shortened under the button
+    if (sub) sub.textContent = inside ? ({ integrations: 'INTEGR.' }[cfgSection] || (cfgSection || v)).toUpperCase() : '';
+    closeFlyout(f, false);
   }
-  closeOpsMenu(false);
+  if (v === 'config') {
+    if (window.AlbertViews && window.AlbertViews.config) window.AlbertViews.config.show(cfgSection);
+    return;
+  }
   if (v === 'fleet') renderFleet();
   else if (v === 'comms') {
     renderComms();
@@ -3636,60 +3650,61 @@ function wireChat() {
 function wireNav() {
   for (const btn of $$('.rail-btn')) {
     if (!btn.dataset.view) continue; // #chatBtn toggles the dock, not a view
-    btn.addEventListener('click', () => setView(btn.dataset.view));
+    btn.addEventListener('click', () => setView(btn.dataset.view, btn.dataset.section));
   }
-  wireOpsMenu();
+  for (const f of FLYOUTS) wireFlyout(f);
 }
 
-/* ---------------- OPS fly-out (trace, comms, sessions, graph) ---------------- */
+/* ---------------- rail fly-outs (OPS and CONFIG) ---------------- */
 
 // A disclosure menu: the button toggles it, arrow keys move between items, Escape closes and
 // returns focus, and a click anywhere else closes it.
-function opsItems() {
-  return $$('#opsMenu .rail-item');
+function flyoutItems(f) {
+  return $$(f.menu + ' .rail-item');
 }
 
-function openOpsMenu() {
-  const menu = $('#opsMenu');
-  const btn = $('#opsBtn');
+function openFlyout(f) {
+  const menu = $(f.menu);
+  const btn = $(f.btn);
   if (!menu || !btn) return;
+  for (const other of FLYOUTS) if (other !== f) closeFlyout(other, false);
   menu.hidden = false;
   btn.setAttribute('aria-expanded', 'true');
-  const items = opsItems();
-  const cur = items.find((b) => b.dataset.view === state.view) || items[0];
+  const items = flyoutItems(f);
+  const cur = items.find((b) => b.classList.contains('active')) || items[0];
   if (cur) cur.focus();
 }
 
-function closeOpsMenu(refocus) {
-  const menu = $('#opsMenu');
-  const btn = $('#opsBtn');
+function closeFlyout(f, refocus) {
+  const menu = $(f.menu);
+  const btn = $(f.btn);
   if (!menu || !btn || menu.hidden) return;
   menu.hidden = true;
   btn.setAttribute('aria-expanded', 'false');
   if (refocus) btn.focus();
 }
 
-function wireOpsMenu() {
-  const btn = $('#opsBtn');
-  const menu = $('#opsMenu');
+function wireFlyout(f) {
+  const btn = $(f.btn);
+  const menu = $(f.menu);
   if (!btn || !menu) return;
   btn.addEventListener('click', (e) => {
     e.stopPropagation();
-    if (menu.hidden) openOpsMenu();
-    else closeOpsMenu(true);
+    if (menu.hidden) openFlyout(f);
+    else closeFlyout(f, true);
   });
   btn.addEventListener('keydown', (e) => {
     if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
       e.preventDefault();
-      openOpsMenu();
+      openFlyout(f);
     }
   });
   menu.addEventListener('keydown', (e) => {
-    const items = opsItems();
+    const items = flyoutItems(f);
     const i = items.indexOf(document.activeElement);
     if (e.key === 'Escape' || e.key === 'ArrowLeft') {
       e.preventDefault();
-      closeOpsMenu(true);
+      closeFlyout(f, true);
     } else if (e.key === 'ArrowDown') {
       e.preventDefault();
       items[(i + 1) % items.length].focus();
@@ -3700,11 +3715,11 @@ function wireOpsMenu() {
       e.preventDefault();
       items[e.key === 'Home' ? 0 : items.length - 1].focus();
     } else if (e.key === 'Tab') {
-      closeOpsMenu(false);
+      closeFlyout(f, false);
     }
   });
   document.addEventListener('click', (e) => {
-    if (!e.target.closest('#opsGroup')) closeOpsMenu(false);
+    if (!e.target.closest(f.group)) closeFlyout(f, false);
   });
 }
 

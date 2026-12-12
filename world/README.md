@@ -48,11 +48,17 @@ Backspace goes back. `--run=<id>` or `?run=` opens the room of that run.
   chat to whoever the message is for. It writes through the console's own endpoints, so a
   console started without `--allow-board-writes` shows the chat READ ONLY.
 - **The lounge** (bottom left): parquet, an azulejo rug, a sofa, an armchair and a beanbag,
-  a coffee bar, a bookshelf, a foosball table and a floor lamp. Team members with nothing to
-  do take a break there (sleepy ones sit down, happy ones play foosball, idle ones get a
-  coffee or browse the shelf) and leave a BRB note on their screen; the moment work starts
-  they hurry back to their desk. Angry and waiting agents stay at their desk: their card
-  needs looking at.
+  a coffee bar, a bookshelf, a foosball table and a floor lamp. An agent goes there when it
+  has **no open cards** (none of its cards in backlog, ready, in progress, review, needs you
+  or blocked; for the Product Owner, no message queued or being thought about) and is not
+  working or waiting. Critics wait there until a producer calls them. Sleepy ones sit down or
+  nap under a blanket, happy ones play foosball, idle ones sip coffee, read or scroll a
+  phone, and an angry one with nothing left to fix cools off with a coffee. They leave a BRB
+  note on their screen and hurry back when work arrives. The console decides who is on a
+  break (`lounge` on each team member in `/api/office`) and the HUD counts them.
+
+In the bird's-eye view each room has a lounge corner on its right with the same rule:
+agents with no open cards stroll there from their desk and back.
 
 Inside a team the layout is by class: the planner, the producers along the top, the critics on
 the right, the maintainers at the bottom, the product team on the left, and the orchestrator as
@@ -126,7 +132,12 @@ Every agent acts out what it is doing, in the world and on every avatar in the c
 | waiting | its run is paused at a checkpoint for you | sways, a question mark bobs above its head |
 | idle | none of the above | breathes and blinks |
 
-New work wakes a sleeper and calms an angry agent. To see every mood side by side:
+New work wakes a sleeper and calms an angry agent.
+
+On top of the moods: a walk cycle with footsteps and dust and a squash on landing; a pop and
+an emote balloon (! working, ? waiting, z sleeping, a heart when happy, an anger mark when angry) on every mood change; confetti on PASS and
+smoke on FAIL; an idea bulb and a lit keyboard while working; a stretch at an idle desk; and
+one sticky note on the desk per open card (up to four). To see every mood side by side:
 
 ```
 xvfb-run godot --path world --rendering-driver opengl3 -- --moods --moods-agent=loop-worker \

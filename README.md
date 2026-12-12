@@ -126,6 +126,29 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 
 ![HOME: needs you, working now, customers and projects, instructions, attention and notifications](previews/home-dark.png)
 
+### New in 2.9
+
+- **Agents go to the lounge when they run out of work.** An agent with no open cards (backlog,
+  ready, in progress, review, needs you or blocked) that is not working or waiting walks to the
+  lounge, in the team room and in a lounge corner of every room in the bird's-eye view. Critics
+  wait there until a producer calls them. The header counts who is on a break.
+- **Livelier agents.** A walk cycle with footsteps and dust, a squash when they land, an emote
+  balloon and a pop on every mood change, confetti on PASS, smoke on FAIL, an idea bulb while
+  working, a stretch at an idle desk, sticky notes on the desk for each open card, and lounge
+  activities: sipping coffee, turning pages, cheering at foosball, scrolling a phone, napping
+  under a blanket. The console avatars pop, emote, sparkle and stretch the same way, and still
+  stop moving when your system asks for reduced motion.
+- **CONFIG menu.** A new rail menu, opened like OPS, holds everything you set up:
+  **Customers** (new and edit: name, time zone, hours, days, conventions, pause and weekly
+  budgets, background), **Projects** (new and edit: folder, base branch, platform, team roles,
+  model cap, work-in-progress limit, telemetry, per-run limits, spend and background),
+  **Integrations** (GitHub and ClickUp, sync status, SYNC NOW), **Email** (notifications,
+  digest, inbound mail, SEND TEST EMAIL) and **Looks**, which moved here from the rail.
+
+![CONFIG: a project's team, limits and spend](previews/config-projects-dark.png)
+
+![The lounge: agents with nothing to do take a break](previews/office-lounge-team-dark.png)
+
 ### New in 2.8
 
 - **The Product Owner asks before it guesses.** Write to it from Home, the office's team chat

@@ -66,6 +66,24 @@ var _idle_since: float = 0.0
 const DOZE_SECONDS := 75.0
 ## Fixed mood for the moods showcase (--moods); empty means "follow the agent's state".
 var pinned_mood: String = ""
+## Open cards on this agent's plate (from the office feed); -1 when unknown. Shown as sticky
+## notes on the desk; none left sends the agent to the lounge.
+var todos: int = -1
+## Overview copies of agents in a room's lounge corner have no desk.
+var show_desk: bool = true
+## What the agent does on a break: the kind of lounge spot it took (sofa, armchair, beanbag,
+## coffee, books, foosball), or "" at the desk.
+var activity: String = ""
+
+# animation state
+var _face: float = 1.0 # which way the agent looks: -1 left, 1 right
+var _step: float = 0.0 # walk cycle phase
+var _was_walking: bool = false
+var _land_t: float = -10.0
+var _last_mood: String = ""
+var _pop_t: float = -10.0 # when the mood last changed: a little pop and an emote
+var _seed: float = 0.0 # per agent, so a team does not stretch or sip in unison
+var _fx: Array = [] # particles in parent coordinates: {p, v, life, ttl, kind, col, spin}
 const LIGHT_DIR := Vector2(-0.55, -0.75)
 
 
@@ -81,17 +99,39 @@ func setup(name_: String, class_: String, model_: String, color_: Color, home_: 
 	_walk_target = home_
 	_t = randf() * 10.0
 	_idle_since = _t
+	_seed = float(absi(hash(name_)) % 997) / 97.0
 
 
 func _process(delta: float) -> void:
 	_t += delta
 	var dest := _walk_target
-	if position.distance_to(dest) > 2.0:
+	var walking := position.distance_to(dest) > 2.0
+	if walking:
 		state = State.WALKING
+		if absf(dest.x - position.x) > 2.0:
+			_face = signf(dest.x - position.x)
+		var before := _step
+		_step += delta * 13.0 * clampf(_walk_speed / WALK_SPEED, 0.6, 2.2)
 		position = position.move_toward(dest, _walk_speed * delta)
+		# a puff of dust each time a foot lands
+		if int(before / PI) != int(_step / PI):
+			_puff(Vector2(-_face * 9.0, 1.0), "dust", 1)
 	else:
 		position = dest
 		state = State.WORKING if not open_spans.is_empty() else State.IDLE
+		if _was_walking:
+			_land_t = _t
+			_puff(Vector2(-12, 1), "dust", 1)
+			_puff(Vector2(12, 1), "dust", 1)
+	_was_walking = walking
+	var m := current_mood()
+	if m != _last_mood:
+		if _last_mood != "":
+			_pop_t = _t
+			if m == "angry":
+				_puff(Vector2(0, -60), "smoke", 3)
+		_last_mood = m
+	_tick_fx(delta)
 	if not open_spans.is_empty():
 		_idle_since = _t
 	var mouse := get_local_mouse_position()
@@ -179,6 +219,10 @@ func stamp(text: String, col: Color) -> void:
 	_stamp_color = col
 	_stamp_until = _t + STAMP_SECONDS
 	if text == "PASS":
+		_puff(Vector2(0, -50), "confetti", 18)
+	elif text not in ["ZZZ", "PLAN"]:
+		_puff(Vector2(0, -50), "smoke", 5)
+	if text == "PASS":
 		_mood = "happy"
 		_mood_until = _t + 3.2
 	elif text == "ZZZ":
@@ -210,14 +254,21 @@ func current_mood() -> String:
 ## A break in the lounge (a Vector2 spot) or back to the desk (null). Only while idle: work
 ## always wins, and the stroll there is slower than the dash back.
 var rest_spot: Variant = null
-func rest_at(spot: Variant) -> void:
+func rest_at(spot: Variant, kind: String = "") -> void:
 	rest_spot = spot
+	activity = kind if spot is Vector2 else ""
 	if is_busy():
 		return
 	var dest: Vector2 = spot if spot is Vector2 else home
 	if _walk_target.distance_to(dest) > 1.0:
 		_walk_target = dest
 		_walk_speed = WALK_SPEED * 0.5
+
+
+## A walk to a new spot at an easy pace (the office's lounge corner and back).
+func stroll_to(dest: Vector2) -> void:
+	_walk_target = dest
+	_walk_speed = maxf(WALK_SPEED * 0.45, position.distance_to(dest) / 2.2)
 
 
 func clear_spans() -> void:
@@ -242,6 +293,67 @@ func current_summary() -> String:
 	return ""
 
 
+# ---------------------------------------------------------------- particles
+
+## Small effects that outlive a frame: dust under the feet, confetti after a PASS, smoke after
+## a FAIL. Kept in the parent's coordinates so dust stays where the foot landed.
+func _puff(at: Vector2, kind: String, n: int) -> void:
+	if _fx.size() > 80:
+		return
+	var palette := [Color("#ffd54a"), Color("#ff6b8b"), Color("#5ad1ff"), Color("#7cf29a"), Color("#c69cff")]
+	for i in n:
+		var d := {"p": position + at * scale, "life": 0.0, "kind": kind, "spin": randf() * TAU}
+		match kind:
+			"confetti":
+				d["v"] = Vector2(randf_range(-90, 90), randf_range(-170, -70))
+				d["ttl"] = randf_range(1.1, 1.7)
+				d["col"] = palette[i % palette.size()]
+			"smoke":
+				d["v"] = Vector2(randf_range(-18, 18), randf_range(-38, -20))
+				d["ttl"] = randf_range(0.9, 1.4)
+				d["col"] = Color(0.55, 0.57, 0.62)
+			_:
+				d["v"] = Vector2(randf_range(-14, 14), randf_range(-12, -4))
+				d["ttl"] = 0.45
+				d["col"] = Color(0.6, 0.55, 0.48) if WorldPalette.light else Color(0.55, 0.6, 0.66)
+		_fx.append(d)
+
+
+func _tick_fx(delta: float) -> void:
+	var keep: Array = []
+	for d in _fx:
+		d["life"] = float(d["life"]) + delta
+		if float(d["life"]) >= float(d["ttl"]):
+			continue
+		var v: Vector2 = d["v"]
+		if String(d["kind"]) == "confetti":
+			v.y += 260.0 * delta
+			v.x *= 0.985
+		d["v"] = v
+		d["p"] = (d["p"] as Vector2) + v * delta
+		d["spin"] = float(d["spin"]) + delta * 9.0
+		keep.append(d)
+	_fx = keep
+
+
+func _draw_fx() -> void:
+	var sc := scale.x if scale.x > 0.01 else 1.0
+	for d in _fx:
+		var k := float(d["life"]) / float(d["ttl"])
+		var p := ((d["p"] as Vector2) - position) / sc
+		var col: Color = d["col"]
+		match String(d["kind"]):
+			"confetti":
+				var a := float(d["spin"])
+				var dx := Vector2(cos(a), sin(a)) * 3.0
+				var dy := Vector2(-sin(a), cos(a)) * 1.6 * absf(cos(a * 1.7))
+				draw_colored_polygon(PackedVector2Array([p - dx - dy, p + dx - dy, p + dx + dy, p - dx + dy]), Color(col, 1.0 - k * k))
+			"smoke":
+				draw_circle(p, 4.0 + k * 9.0, Color(col, 0.55 * (1.0 - k)))
+			_:
+				draw_circle(p, 2.0 + k * 4.0, Color(col, 0.45 * (1.0 - k)))
+
+
 # ---------------------------------------------------------------- drawing
 
 func _draw() -> void:
@@ -257,10 +369,28 @@ func _draw() -> void:
 	var happy := mood == "happy"
 	var angry := mood == "angry"
 	var sleeping := mood == "sleeping"
+	var walking := state == State.WALKING
+	# on a break: the spot it took decides what it does there
+	var act := activity if (activity != "" and not walking and not busy) else ""
+	var seated := act in ["sofa", "armchair", "beanbag"]
+	var away := (home - position).length() > 40.0 or not show_desk
 	var bob := sin(_t * (6.0 if busy else 1.6)) * (1.5 if busy else 2.5)
 	var tilt := 0.0
 	var shake := 0.0
-	if happy:
+	# idle at the desk with time on its hands: now and then a big stretch
+	var stretch := 0.0
+	if mood == "idle" and not walking and not away:
+		var sc_ := fmod(_t + _seed * 3.0, 15.0)
+		if sc_ > 13.6:
+			stretch = sin((sc_ - 13.6) / 1.4 * PI)
+	# foosball: a cheer every few seconds when a goal goes in
+	var cheer := act == "foosball" and fmod(_t + _seed, 7.0) > 6.3
+	if walking:
+		bob = -absf(sin(_step)) * 4.5
+		tilt = sin(_step) * 0.06
+	elif cheer:
+		bob = -absf(sin(_t * 12.0)) * 9.0
+	elif happy:
 		bob = -absf(sin(_t * 7.0)) * 10.0 # hops after a PASS
 	elif angry:
 		bob = 1.5
@@ -285,6 +415,10 @@ func _draw() -> void:
 	# the monitor beside it. The desk is drawn relative to home so it stays put when the
 	# agent walks over to another desk.
 	var at_desk := home - position
+	if seated:
+		bob += 9.0 # sunk into the seat
+		if sleeping and act == "sofa":
+			tilt = -0.55 + sin(_t * 1.3) * 0.02 # curled up on the cushions
 	var c := Vector2(shake, -30 + bob)
 	if _hover:
 		draw_circle(c + Vector2(0, 10), 36, Color(base, 0.10))
@@ -300,11 +434,22 @@ func _draw() -> void:
 		k = sin(_t * 1.3) * 0.04
 	elif happy:
 		k = 0.06 if bob > -1.5 else -0.03
+	elif walking:
+		k = 0.05 * cos(_step * 2.0) # stretch mid-stride, squash on each step
+	k += stretch * 0.07
+	var landed := _t - _land_t
+	if landed < 0.32:
+		k -= 0.13 * (1.0 - landed / 0.32) # a soft squash on arrival
 	var lean := 0.0
-	if state == State.WALKING:
+	if walking:
 		lean = clampf((_walk_target.x - position.x) / 300.0, -0.1, 0.1)
-	if _soft or tilt != 0.0:
-		draw_set_transform(Vector2.ZERO, lean + tilt, Vector2(1.0 - k * 0.6, 1.0 + k) if _soft else Vector2.ONE)
+	# a mood change pops the whole agent, like a cartoon double take
+	var popped := _t - _pop_t
+	var pop := 1.0 + (0.17 * sin(popped / 0.38 * PI) * (1.0 - popped / 0.38) if popped < 0.38 else 0.0)
+	if away and not seated:
+		_draw_feet(Vector2(shake, 0), body_col, walking)
+	if _soft or tilt != 0.0 or pop != 1.0:
+		draw_set_transform(Vector2.ZERO, lean + tilt, (Vector2(1.0 - k * 0.6, 1.0 + k) if _soft else Vector2.ONE) * pop)
 	var blink := 1.0 if fmod(_t, 4.3) > 0.12 else 0.2
 	var f := _draw_body(c, body_col, busy)
 	var h: Vector2 = f["head"]
@@ -321,6 +466,13 @@ func _draw() -> void:
 	_draw_face(h, r, mood)
 	_draw_accessory(h, r, float(f["neck"]), body_col)
 	var typing := busy and state != State.WALKING
+	if stretch > 0.0:
+		var sh0 := Vector2(h.x, float(f["neck"]))
+		var up := stretch * (r + 16.0)
+		draw_line(sh0 + Vector2(-12, 0), sh0 + Vector2(-16 - stretch * 4.0, -up), body_col, 3.5)
+		draw_line(sh0 + Vector2(12, 0), sh0 + Vector2(16 + stretch * 4.0, -up), body_col, 3.5)
+	if act != "":
+		_draw_activity(act, h, r, float(f["neck"]), body_col, mood, cheer)
 	if typing:
 		var hand := sin(_t * 18.0) * 3.0
 		var sh := Vector2(h.x, float(f["neck"]))
@@ -330,6 +482,16 @@ func _draw() -> void:
 		draw_arc(h, r + 6, a, a + 2.0, 16, Color(WorldPalette.gold(), 0.9), 2.0)
 	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 	_draw_mood_fx(font, mood, h, r, at_desk, typing)
+	if popped < 1.6:
+		_draw_emote(mood, h + Vector2(r * 0.9, -r - 20), popped)
+	if typing and fmod(_t + _seed * 5.0, 11.0) > 9.9:
+		_draw_idea(h + Vector2(-r * 0.2, -r - 22), fmod(_t + _seed * 5.0, 11.0) - 9.9)
+	_draw_fx()
+	if not show_desk:
+		draw_string(font, Vector2(-60, 18), display_name, HORIZONTAL_ALIGNMENT_CENTER, 120, 10, Color(base, 0.85))
+		_draw_bubble(font, c)
+		_draw_stamp(font, c)
+		return
 	var desk := Rect2(at_desk + Vector2(-desk_size.x / 2.0, -2), desk_size)
 	if _soft:
 		_box(desk, WorldPalette.desk_fill(), 5.0)
@@ -344,6 +506,14 @@ func _draw() -> void:
 		# screen light spilling onto the agent's side
 		draw_circle(at_desk + Vector2(30, -18), 18, Color(base, 0.08))
 	draw_line(at_desk + Vector2(39, -3), at_desk + Vector2(39, -1), Color(base, 0.8), 2.0)
+	if typing:
+		# a keyboard whose keys light up under the fingers
+		var kb := Rect2(at_desk + Vector2(-17, -7), Vector2(34, 5))
+		draw_rect(kb, Color(base, 0.35))
+		var key := int(_t * 16.0 + _seed * 7.0) % 6
+		draw_rect(Rect2(kb.position + Vector2(2 + key * 5.2, 1), Vector2(4, 3)), Color(WorldPalette.gold(), 0.9))
+	if todos > 0:
+		_draw_sticky_notes(font, at_desk + Vector2(-desk_size.x / 2.0 + 6, -2))
 	if rest_spot is Vector2 and at_desk.length() > 40.0:
 		# on a break: a note on the screen, and the name goes with the agent
 		var note := Rect2(mon.position + Vector2(4, 3), Vector2(22, 14))
@@ -358,6 +528,150 @@ func _draw() -> void:
 
 	_draw_bubble(font, c)
 	_draw_stamp(font, c)
+
+
+# ---------------------------------------------------------------- acting it out
+
+## Two little feet under the body when it is away from the desk: they take turns lifting
+## while it walks and stand side by side when it stops.
+func _draw_feet(c: Vector2, col: Color, walking: bool) -> void:
+	var shoe := col.darkened(0.38)
+	for i in 2:
+		var side := -1.0 if i == 0 else 1.0
+		var ph := _step + (0.0 if i == 0 else PI)
+		var stride := sin(ph) * 5.0 * _face if walking else 0.0
+		var lift := maxf(0.0, -cos(ph)) * 3.5 if walking else 0.0
+		var p := c + Vector2(side * 7.0 + stride, -lift)
+		draw_colored_polygon(_ellipse(p, 5.5, 3.0, 12), shoe)
+		if _soft:
+			draw_colored_polygon(_ellipse(p + Vector2(-1.2, -1.0), 2.4, 1.1, 8), Color(1, 1, 1, 0.18))
+
+
+## What it does with its hands on a break, by the spot it took in the lounge.
+func _draw_activity(act: String, h: Vector2, r: float, neck: float, col: Color, mood: String, cheer: bool) -> void:
+	var sh := Vector2(h.x, neck)
+	var arm := 3.5 if _soft else 3.0
+	match act:
+		"coffee":
+			# holds a mug at its side and lifts it for a sip every few seconds
+			var cyc := fmod(_t + _seed * 2.0, 6.0)
+			var sip := clampf((cyc - 4.4) / 0.3, 0.0, 1.0) * clampf((5.6 - cyc) / 0.3, 0.0, 1.0)
+			var mug := (sh + Vector2(r + 4.0, 12.0)).lerp(h + Vector2(r * 0.55, r * 0.55), sip)
+			draw_line(sh + Vector2(10, 2), mug + Vector2(-2, 2), col, arm)
+			_box(Rect2(mug + Vector2(-4, -5), Vector2(8, 9)), Color("#f4efe6"), 2.0)
+			draw_rect(Rect2(mug + Vector2(-4, -5), Vector2(8, 2)), Color("#6b3f22"))
+			draw_arc(mug + Vector2(5, -0.5), 2.6, -PI * 0.5, PI * 0.5, 8, Color("#f4efe6"), 1.4)
+			for i in 2:
+				var k := fmod(_t * 0.7 + float(i) * 0.5, 1.0)
+				var p := mug + Vector2(sin(k * 6.0 + float(i)) * 2.5 - 1.0 + float(i) * 2.0, -7.0 - k * 12.0)
+				draw_circle(p, 1.4 + k * 1.2, Color(1, 1, 1, 0.45 * (1.0 - k)))
+		"books":
+			# an open book held up to the face; a page turns now and then
+			var b := h + Vector2(0, r * 0.95)
+			draw_line(sh + Vector2(-10, 2), b + Vector2(-8, 3), col, arm)
+			draw_line(sh + Vector2(10, 2), b + Vector2(8, 3), col, arm)
+			var cover := Color("#3a6ea5") if agent_class != "critic" else Color("#a5523a")
+			draw_colored_polygon(PackedVector2Array([b + Vector2(-13, -6), b + Vector2(0, -3), b + Vector2(13, -6), b + Vector2(13, 5), b + Vector2(0, 8), b + Vector2(-13, 5)]), cover)
+			draw_colored_polygon(PackedVector2Array([b + Vector2(-11, -5), b + Vector2(0, -2), b + Vector2(0, 6), b + Vector2(-11, 3.5)]), Color("#fbf6ea"))
+			draw_colored_polygon(PackedVector2Array([b + Vector2(11, -5), b + Vector2(0, -2), b + Vector2(0, 6), b + Vector2(11, 3.5)]), Color("#f2ecdd"))
+			var turn := fmod(_t + _seed, 4.0)
+			if turn > 3.4:
+				var x := lerpf(10.0, -10.0, (turn - 3.4) / 0.6)
+				draw_line(b + Vector2(0, -2), b + Vector2(x, -4.5), Color("#d8cfbb"), 1.4)
+				draw_line(b + Vector2(0, 6), b + Vector2(x, 3.5), Color("#d8cfbb"), 1.0)
+		"foosball":
+			if cheer:
+				draw_line(sh + Vector2(-11, 0), sh + Vector2(-17, -r - 12), col, arm)
+				draw_line(sh + Vector2(11, 0), sh + Vector2(17, -r - 12), col, arm)
+			else:
+				# hands on the rods, spinning them
+				var j := sin(_t * 15.0 + _seed) * 4.0
+				draw_line(sh + Vector2(-11, 2), sh + Vector2(-18 + j, 17), col, arm)
+				draw_line(sh + Vector2(11, 2), sh + Vector2(18 - j, 17), col, arm)
+		_:
+			if mood == "sleeping":
+				# a blanket pulled up to the chin
+				var bl := PackedVector2Array()
+				for i in 13:
+					var a := PI * float(i) / 12.0
+					bl.append(h + Vector2(cos(a) * (r + 9.0), r * 0.75 + sin(a) * 16.0 - 2.0 + sin(float(i) * 1.7) * 1.2))
+				draw_colored_polygon(bl, Color("#8fb3e8") if not WorldPalette.light else Color("#b9d0f2"))
+				draw_line(h + Vector2(-r - 8, r * 0.75 - 1), h + Vector2(r + 8, r * 0.75 - 1), Color("#6f93c8"), 2.0)
+			else:
+				# scrolling a phone, its screen lighting the face
+				var ph := h + Vector2(r * 0.15, r + 9.0)
+				draw_line(sh + Vector2(10, 2), ph + Vector2(3, 3), col, arm)
+				draw_line(sh + Vector2(-10, 2), ph + Vector2(-3, 4), col, arm)
+				draw_rect(Rect2(ph + Vector2(-4, -6), Vector2(8, 12)), Color("#20242c"))
+				draw_rect(Rect2(ph + Vector2(-3, -5), Vector2(6, 10)), Color(0.55, 0.85, 1.0, 0.85))
+				var line := fmod(_t * 6.0, 10.0)
+				draw_line(ph + Vector2(-2, -5 + line), ph + Vector2(2, -5 + line), Color(1, 1, 1, 0.7), 1.0)
+				draw_circle(h + Vector2(0, r * 0.4), r * 0.9, Color(0.55, 0.85, 1.0, 0.06))
+
+
+## A thought balloon that pops up for a moment when the mood changes.
+func _draw_emote(mood: String, at: Vector2, since: float) -> void:
+	var grow := clampf(since / 0.18, 0.0, 1.0)
+	var fade := clampf((1.6 - since) / 0.4, 0.0, 1.0)
+	var s := grow * (1.0 + 0.2 * sin(clampf(since / 0.35, 0.0, 1.0) * PI))
+	if s <= 0.01:
+		return
+	var col := Color.WHITE
+	var fill := WorldPalette.bubble_fill()
+	draw_circle(at, 11.0 * s, Color(fill, 0.95 * fade))
+	draw_arc(at, 11.0 * s, 0, TAU, 20, Color(WorldPalette.violet(), 0.7 * fade), 1.2)
+	draw_circle(at + Vector2(-8, 10) * s, 2.4 * s, Color(fill, 0.95 * fade))
+	match mood:
+		"happy":
+			col = Color("#ff5a7a")
+			var hc := at + Vector2(0, 1) * s
+			draw_circle(hc + Vector2(-2.8, -2.0) * s, 3.4 * s, Color(col, fade))
+			draw_circle(hc + Vector2(2.8, -2.0) * s, 3.4 * s, Color(col, fade))
+			draw_colored_polygon(PackedVector2Array([hc + Vector2(-6.0, -1.0) * s, hc + Vector2(6.0, -1.0) * s, hc + Vector2(0, 6.0) * s]), Color(col, fade))
+		"angry":
+			col = Color("#ff2d2d")
+			for q in [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]:
+				var ang := atan2(-q.y, -q.x)
+				draw_arc(at + q * 2.6 * s, 2.5 * s, ang - 0.9, ang + 0.9, 8, Color(col, fade), 1.8)
+		"sleeping":
+			draw_string(ThemeDB.fallback_font, at + Vector2(-4, 5) * s, "z", HORIZONTAL_ALIGNMENT_LEFT, -1, int(14 * s), Color(WorldPalette.violet(), fade))
+		"waiting":
+			draw_string(ThemeDB.fallback_font, at + Vector2(-4, 6) * s, "?", HORIZONTAL_ALIGNMENT_LEFT, -1, int(16 * s), Color(WorldPalette.gold(), fade))
+		"working":
+			draw_string(ThemeDB.fallback_font, at + Vector2(-2.5, 6) * s, "!", HORIZONTAL_ALIGNMENT_LEFT, -1, int(16 * s), Color(WorldPalette.gold(), fade))
+		_:
+			for i in 3:
+				draw_circle(at + Vector2(-5 + i * 5, 0) * s, 1.5 * s, Color(WorldPalette.dim(), fade))
+
+
+## A light bulb over the head now and then while it works: it just had an idea.
+func _draw_idea(at: Vector2, since: float) -> void:
+	var k := clampf(since / 0.2, 0.0, 1.0) * clampf((1.1 - since) / 0.3, 0.0, 1.0)
+	if k <= 0.0:
+		return
+	var glow := Color(1.0, 0.86, 0.3)
+	for i in 8:
+		var a := TAU * float(i) / 8.0 + _t
+		draw_line(at + Vector2(cos(a), sin(a)) * 10.0, at + Vector2(cos(a), sin(a)) * (13.0 + 2.0 * sin(_t * 9.0)), Color(glow, 0.8 * k), 1.5)
+	draw_circle(at, 7.0 * k, Color(glow, k))
+	draw_circle(at + Vector2(-2, -2), 2.2 * k, Color(1, 1, 1, 0.8 * k))
+	draw_rect(Rect2(at + Vector2(-3, 6) * k, Vector2(6, 4) * k), Color(0.55, 0.58, 0.62, k))
+
+
+## Open cards on the agent's plate as sticky notes on the desk, with a count past three.
+func _draw_sticky_notes(font: Font, at: Vector2) -> void:
+	var cols := [Color("#ffe27a"), Color("#ffb3c7"), Color("#a8e6ff")]
+	var n := mini(todos, 3)
+	for i in n:
+		var p := at + Vector2(float(i) * 7.0, -8.0 - float(i) * 1.5)
+		var wob := sin(_t * 2.0 + float(i)) * 0.05
+		draw_set_transform(p, -0.12 + float(i) * 0.1 + wob, Vector2.ONE)
+		draw_rect(Rect2(Vector2(-5, -5), Vector2(10, 10)), cols[i % 3])
+		draw_line(Vector2(-3, -1), Vector2(3, -1), Color(0, 0, 0, 0.3), 1.0)
+		draw_line(Vector2(-3, 2), Vector2(2, 2), Color(0, 0, 0, 0.3), 1.0)
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	if todos > 3:
+		draw_string(font, at + Vector2(22, -5), "+%d" % (todos - 3), HORIZONTAL_ALIGNMENT_LEFT, -1, 9, WorldPalette.dim())
 
 
 # ---------------------------------------------------------------- soft shading

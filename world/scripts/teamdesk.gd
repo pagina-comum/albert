@@ -357,7 +357,7 @@ func send() -> void:
 			res = await api.post_json("/api/instructions", {"text": text, "customer": customer, "project": project, "action": String(tgt["kind"]), "card": String(tgt.get("card", ""))})
 			var c := card_by_id(String(tgt.get("card", "")))
 			to_agent = "loop-" + String(c.get("role", "")) if c.get("role") != null else ""
-			if String(c.get("kind", "")) == "questions":
+			if str(c.get("kind", "")) == "questions":
 				# one answer per message, to the first open question; stay on the card while
 				# questions are left, so the next message answers the next one
 				to_agent = "loop-product-owner"
@@ -526,7 +526,7 @@ func _draw_card(font: Font, cr: Rect2, c: Dictionary, lane_col: Color) -> void:
 	var lines := _wrap(font, String(c.get("title", "")), cr.size.x - 10, 9, 2)
 	for k in lines.size():
 		draw_string(font, cr.position + Vector2(5, 26 + k * 11), lines[k], HORIZONTAL_ALIGNMENT_LEFT, cr.size.x - 10, 9, ink)
-	if String(c.get("kind", "")) == "questions" and cr.size.y > 44:
+	if str(c.get("kind", "")) == "questions" and cr.size.y > 44:
 		# a todo for you from the product owner: its colour, and how many questions are open
 		var po_col: Color = world.call("class_color", world.call("_class_of", "loop-product-owner", "guest"))
 		var n := _open_questions(c)
@@ -549,7 +549,7 @@ func _draw_popover(font: Font) -> void:
 	var ask_lines := _wrap(font, "? " + String(c["ask"]), POPOVER.size.x - 28, 11, 3) if c.get("ask") != null else PackedStringArray()
 	var goal_lines := _wrap(font, String(c["goal"]), POPOVER.size.x - 28, 11, 5) if c.get("goal") != null else PackedStringArray()
 	var hist: Array = c.get("history", [])
-	var todo := String(c.get("kind", "")) == "questions"
+	var todo := str(c.get("kind", "")) == "questions"
 	var qblock := []
 	if todo:
 		# a todo for you: the orientation and every question, instead of the goal and history
@@ -687,7 +687,7 @@ func _draw_chat(font: Font) -> void:
 		if skip > 0:
 			skip -= 1
 			continue
-		var mine := String(f.get("kind", "")) == "you"
+		var mine := str(f.get("kind", "")) == "you"
 		var who := String(f.get("who", ""))
 		var text := String(f.get("text", ""))
 		var lines := _wrap(font, text, area.size.x - 90, 10, 3)
@@ -731,7 +731,7 @@ func _draw_chat(font: Font) -> void:
 			chips.append(["@" + role, {"kind": "agent", "role": role}])
 	var lanes: Dictionary = detail.get("lanes", {})
 	for c in lanes.get("needs_you", []):
-		chips.insert(1, [("ANSWER %s ?" if String(c.get("kind", "")) == "questions" else "ANSWER %s") % String(c["id"]), {"kind": "answer", "card": String(c["id"])}])
+		chips.insert(1, [("ANSWER %s ?" if str(c.get("kind", "")) == "questions" else "ANSWER %s") % String(c["id"]), {"kind": "answer", "card": String(c["id"])}])
 	if String(target.get("kind", "")) in ["steer", "reopen"]:
 		chips.insert(1, ["%s %s" % [String(target["kind"]).to_upper(), String(target.get("card", ""))], target])
 	for ch in chips:
@@ -783,7 +783,7 @@ func _draw_chat(font: Font) -> void:
 		hint = _status
 	draw_string(font, r.position + Vector2(12, r.end.y - r.position.y - 42), hint, HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 24, 9, (WorldPalette.green() if _status_ok else WorldPalette.red()) if (_status != "" and _t < _status_until) else dim)
 	var tq := card_by_id(String(target.get("card", ""))) if kind == "answer" else {}
-	if String(tq.get("kind", "")) == "questions":
+	if str(tq.get("kind", "")) == "questions":
 		input.placeholder_text = "Answer %s, or type: go with your suggestions" % String(_next_question(tq).get("id", "it"))
 	else:
 		input.placeholder_text = "Message %s   (@role to pick an agent)" % ("the Product Owner" if kind == "po" else ("the team" if kind == "team" else (String(target.get("role", "")) if kind == "agent" else String(target.get("card", "")))))

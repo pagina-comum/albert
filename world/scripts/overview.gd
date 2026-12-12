@@ -30,6 +30,8 @@ var data: Dictionary = {}
 var rooms: Array = [] # [{rect, customer, project, room}]
 var groups: Array = [] # [{label, sub, y, x}]
 var _bots: Dictionary = {} # "customer/project/agent" -> AgentBot
+var _nooks: Dictionary = {} # "customer/project" -> Rect2 of the room's lounge corner
+const NOOK_KINDS := ["sofa", "coffee", "books", "beanbag", "armchair", "foosball"]
 var _hover := ""
 var _hover_bot: AgentBot = null
 var _t := 0.0
@@ -176,11 +178,26 @@ func _group_sub(g: Dictionary) -> String:
 
 ## Desks in rows under the band; the agent scale follows the cell so big teams still fit.
 func _place_team(rc: Rect2, customer: String, p: Dictionary, seen: Dictionary) -> void:
-	var team: Array = p.get("team", [])
+	var everyone: Array = p.get("team", [])
+	var room_key := "%s/%s" % [customer, String(p.get("id"))]
+	_nooks.erase(room_key)
+	if everyone.is_empty():
+		return
+	var inner := Rect2(rc.position + Vector2(WALL + 10, WALL + BAND + 4), rc.size - Vector2(2 * WALL + 20, 2 * WALL + BAND + TICKER + 8))
+	# Agents with no open cards left sit in the room's lounge corner; the rest keep their desks.
+	var team: Array = everyone.filter(func(m: Variant) -> bool: return not bool((m as Dictionary).get("lounge", false)))
+	var resting: Array = everyone.filter(func(m: Variant) -> bool: return bool((m as Dictionary).get("lounge", false)))
+	if not resting.is_empty():
+		var nw := clampf(inner.size.x * (0.42 if team.is_empty() else 0.3), 96.0, 230.0)
+		if team.is_empty():
+			nw = inner.size.x
+		var nook := Rect2(Vector2(inner.end.x - nw, inner.position.y + 6), Vector2(nw, inner.size.y - 6))
+		_nooks[room_key] = nook
+		inner.size.x -= nw + 6
+		_place_resting(nook, customer, p, resting, seen)
 	var n := team.size()
 	if n == 0:
 		return
-	var inner := Rect2(rc.position + Vector2(WALL + 10, WALL + BAND + 4), rc.size - Vector2(2 * WALL + 20, 2 * WALL + BAND + TICKER + 8))
 	var cols := clampi(ceili(sqrt(float(n) * inner.size.x / maxf(inner.size.y, 1.0))), 1, n)
 	var rows := ceili(float(n) / cols)
 	var cw := inner.size.x / cols
@@ -207,12 +224,80 @@ func _place_team(rc: Rect2, customer: String, p: Dictionary, seen: Dictionary) -
 				bot.set_look(looks[name])
 			add_child(bot)
 			_bots[key] = bot
-		bot.home = pos
-		bot.position = pos
+		bot.show_desk = true
+		bot.activity = ""
+		bot.todos = int(m.get("todos", -1))
+		if bot.home != pos and bot.position != Vector2.ZERO and bot.get_meta("placed", false):
+			bot.home = pos
+			bot.stroll_to(pos) # back from the lounge corner
+		else:
+			bot.home = pos
+			bot.position = pos
+		bot.set_meta("placed", true)
 		bot.scale = Vector2(s, s)
 		bot.pinned_mood = String(m.get("state", "idle"))
 		bot.set_meta("why", String(m.get("why", "")) if m.get("why") != null else "")
 		bot.set_meta("room", "%s/%s" % [customer, String(p.get("id"))])
+
+
+## The lounge corner: a rug and a little sofa, with each resting agent at its own spot. They
+## stroll over from their desk when their last card is done, and back when one arrives.
+func _place_resting(nook: Rect2, customer: String, p: Dictionary, resting: Array, seen: Dictionary) -> void:
+	var n := resting.size()
+	var cols := clampi(int(nook.size.x / 70.0), 1, n)
+	var rows := ceili(float(n) / cols)
+	var cw := nook.size.x / cols
+	var ch := (nook.size.y - 18.0) / rows
+	var s := clampf(minf(cw / 92.0, ch / 84.0), 0.32, 0.6)
+	for i in n:
+		var m: Dictionary = resting[i]
+		var name := String(m.get("agent", ""))
+		var key := "%s/%s/%s" % [customer, String(p.get("id")), name]
+		seen[key] = true
+		var pos := nook.position + Vector2((i % cols + 0.5) * cw, 18.0 + (i / cols + 0.5) * ch + 26.0 * s)
+		var bot: AgentBot = _bots.get(key)
+		if bot == null:
+			bot = AgentBotScript.new()
+			var cls: String = world.call("_class_of", name, "guest")
+			bot.setup(name, cls, "", world.call("class_color", cls), pos)
+			var looks: Dictionary = world.get("looks")
+			if looks.has(name):
+				bot.set_look(looks[name])
+			add_child(bot)
+			_bots[key] = bot
+		var st := String(m.get("state", "idle"))
+		bot.show_desk = false
+		bot.todos = 0
+		bot.activity = "sofa" if st == "sleeping" else String(NOOK_KINDS[(i + absi(hash(name))) % NOOK_KINDS.size()])
+		if bot.get_meta("placed", false) and bot.home != pos:
+			bot.home = pos
+			bot.stroll_to(pos)
+		else:
+			bot.home = pos
+			bot.position = pos
+		bot.set_meta("placed", true)
+		bot.scale = Vector2(s, s)
+		bot.pinned_mood = st
+		bot.set_meta("why", ("on a break: no open cards" if m.get("why") == null else String(m.get("why"))))
+		bot.set_meta("room", "%s/%s" % [customer, String(p.get("id"))])
+
+
+func _draw_nook(font: Font, r: Rect2) -> void:
+	var L := WorldPalette.light
+	draw_rect(r, Color(0.78, 0.62, 0.42, 0.35) if L else Color(0.36, 0.26, 0.17, 0.45))
+	for i in int(r.size.x / 14.0):
+		draw_line(Vector2(r.position.x + i * 14.0, r.position.y), Vector2(r.position.x + i * 14.0, r.end.y), Color(0, 0, 0, 0.05), 1.0)
+	var rug := r.grow(-10)
+	rug.position.y += 14
+	rug.size.y -= 16
+	draw_rect(rug, Color(0.17, 0.35, 0.67, 0.35) if L else Color(0.17, 0.35, 0.67, 0.4))
+	draw_rect(rug.grow(-4), Color(1, 1, 1, 0.25), false, 1.0)
+	draw_string(font, r.position + Vector2(6, 12), "LOUNGE", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(WorldPalette.text(), 0.6))
+	# a small plant in the corner
+	var pc := Vector2(r.end.x - 10, r.position.y + 12)
+	draw_rect(Rect2(pc + Vector2(-4, 0), Vector2(8, 7)), Color("#b5643c"))
+	for a in [-0.8, -0.3, 0.2, 0.7]:
+		draw_line(pc, pc + Vector2(sin(a + sin(_t + a) * 0.08), -cos(a)) * 9.0, Color("#3f9a5a"), 2.0)
 
 
 ## Looks changed in the console or the customiser: every office copy of that agent follows.
@@ -324,6 +409,9 @@ func _draw_room(font: Font, rc: Rect2, p: Dictionary, hover: bool) -> void:
 	draw_rect(rc, base)
 	var inner := rc.grow(-WALL)
 	_floor_pattern(preset, inner, acc)
+	var nk := "%s/%s" % [String(p.get("customer", "")), String(p.get("id", ""))]
+	if _nooks.has(nk):
+		_draw_nook(font, _nooks[nk])
 	# warm light pooled on a room that is working
 	if status == "running":
 		var k := 0.5 + 0.5 * sin(_t * 2.0)

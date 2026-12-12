@@ -111,19 +111,29 @@ header with 421 (DNS-rebinding guard).
 8. **Costs** - tokens and estimated money per customer and project: today, week and month,
    daily spend stacked by customer, budgets with pause and resume, the model tier split and
    the most expensive runs. 7, 30 or 90 days. See `docs/workspace.md`.
-9. **Looks** - every agent's look (body, eyes, accessory, style, color) and every customer's
+9. **Config** - everything you set up, one section at a time: **Customers** (new and edit:
+   name, time zone, allowed hours and days, conventions, pause and weekly budgets, floor, its
+   projects), **Projects** (new and edit: folder under the projects root, base branch,
+   platform, allowed roles, model cap, work-in-progress limit, telemetry, scheduled-run
+   policy, per-run limits, spend and floor), **Integrations** (GitHub and ClickUp, sync status,
+   SYNC NOW) and **Email** (notifications, events, digest, inbound mail, SEND TEST EMAIL).
+   Tokens never appear here: they stay in `.env`. Edits need `--allow-board-writes`.
+10. **Looks** - every agent's look (body, eyes, accessory, style, color) and every customer's
    and project's floor, edited in place, and a MOODS strip that shows any agent in every mood.
-   See `docs/workspace.md`.
+   It lives in the CONFIG menu. See `docs/workspace.md`.
 
 Avatars everywhere act out a mood (see `world/README.md`): in Fleet from the agent's spans and
 verdicts (asleep after 30 minutes without activity), on board cards from the card's column
 (working in progress, waiting when it needs you, angry when blocked, happy for a day after
 done), and on HOME from the run's status. People who ask their system for less motion get the
-faces without the animation.
+faces without the animation. When a mood changes the avatar pops and shows an emote balloon;
+a working avatar gets an idea bulb now and then, a happy one confetti, and an idle one
+stretches and looks around.
 
-The rail shows Home, Fleet, Board, World, Costs and Looks; Home opens first. **OPS** opens a menu with Trace, Comms,
-Sessions and Graph; the button shows which of them is open. Arrow keys, Home and End move in
-the menu, Escape closes it.
+The rail shows Home, Fleet, Board, Office and Costs; Home opens first. **OPS** opens a menu with Trace, Comms,
+Sessions and Graph; **CONFIG** opens a menu with Customers, Projects, Integrations, Email and
+Looks. Each button shows which of its views is open. Arrow keys, Home and End move in a menu,
+Escape closes it, and opening one menu closes the other.
 
 The **DARK/LIGHT** button in the top bar switches the theme. The choice is kept in the
 browser (`albert.theme`); with none saved, the console follows the system setting. The world
@@ -172,6 +182,14 @@ counts Bash calls by tool name, not what they ran).
   "week_token_budget"?, "week_cost_budget"?}`) and
   `POST /api/customers/:c/projects/:p/integrations/(github|clickup)` and `.../integrations/sync`.
   Same guard as the board writes.
+- `GET /api/setup` - one read for the CONFIG view: roles, model tiers, telemetry levels,
+  floor presets, the projects root and its folders, every customer in full and every project
+  with its roles and integration settings (never a token).
+- `POST /api/customers/:c/settings` (`name`, `timezone`, `allowed_hours`, `days`,
+  `conventions`) and `POST /api/customers/:c/projects/:p/settings` (`name`, `path` under the
+  projects root, `base_branch`, `platform`, `roles`: `allowed_roles`, `model_cap`,
+  `telemetry`, `relax_for_schedule`, `wip_in_progress` 1 to 10, `budget`). Roles are checked
+  before anything is written. Both need `--allow-board-writes` and the board header.
 - `GET /api/home` - the HOME overview (`harness/runtime/_home.mjs`)
 - `GET /api/office` - the OFFICE view: every project as a room with its team and each member's mood (`harness/runtime/_office.mjs`)
 - `GET /api/office/:customer/:project` - one room up close: the board in lanes, the roles a
