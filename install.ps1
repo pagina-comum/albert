@@ -34,6 +34,11 @@
 .PARAMETER NoTask
   Install the console files but do not register the always-on scheduled task.
 
+.PARAMETER WithHooks
+  Also add Albert's async tracing hook (SubagentStart, SubagentStop, PostToolUse, StopFailure)
+  to <ClaudeDir>\settings.json, so agent spans and usage-limit sleeps are recorded even for
+  agents the harness did not wrap itself. Your other settings and hooks are kept.
+
 .EXAMPLE
   powershell -ExecutionPolicy Bypass -File .\install.ps1
 
@@ -48,7 +53,8 @@ param(
   [int]$Port           = 4400,
   [switch]$DemoOnly,
   [switch]$NoConsole,
-  [switch]$NoTask
+  [switch]$NoTask,
+  [switch]$WithHooks
 )
 
 $ErrorActionPreference = 'Stop'
@@ -63,16 +69,13 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
 }
 
 # Writes $src to $dst with the three path tokens resolved. UTF-8, no BOM, line endings kept.
-# -JsEscape doubles backslashes for tokens that sit inside JavaScript string literals.
+# Tokens resolve with FORWARD slashes: Windows, Node, git and PowerShell all accept them, they
+# need no escaping inside JavaScript string literals, and the same templates serve the Linux
+# installer and the Docker runner unchanged.
 function Install-File {
-  param([string]$Src, [string]$Dst, [switch]$JsEscape)
+  param([string]$Src, [string]$Dst)
   $text = [System.IO.File]::ReadAllText($Src)
-  $claude = $ClaudeDir; $projects = $ProjectsDir; $console = $ConsoleDir
-  if ($JsEscape) {
-    $claude   = $claude.Replace('\', '\\')
-    $projects = $projects.Replace('\', '\\')
-    $console  = $console.Replace('\', '\\')
-  }
+  $claude = $ClaudeDir.Replace('\', '/'); $projects = $ProjectsDir.Replace('\', '/'); $console = $ConsoleDir.Replace('\', '/')
   $text = $text.Replace('{{CLAUDE_DIR}}', $claude).Replace('{{PROJECTS_DIR}}', $projects).Replace('{{CONSOLE_DIR}}', $console)
   $dstDir = Split-Path -Parent $Dst
   if (-not (Test-Path $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
@@ -119,13 +122,21 @@ foreach ($f in Get-ChildItem (Join-Path $repo 'harness\agents') -Filter *.md) {
 Ok "agents: 11 loop-* roster + generic helpers"
 if ($skippedDeps) { Info ("kept your existing helper agents: " + ($skippedDeps -join ', ')) }
 
-Install-File (Join-Path $repo 'harness\workflows\chunk-exec.js') (Join-Path $ClaudeDir 'workflows\chunk-exec.js') -JsEscape
+Install-File (Join-Path $repo 'harness\workflows\chunk-exec.js') (Join-Path $ClaudeDir 'workflows\chunk-exec.js')
 Ok "workflow: chunk-exec (parallel executor)"
 
-Install-File (Join-Path $repo 'harness\runtime\_emit.mjs')            (Join-Path $ClaudeDir 'agent-runs\_emit.mjs')
-Install-File (Join-Path $repo 'harness\runtime\_inbox.mjs')           (Join-Path $ClaudeDir 'agent-runs\_inbox.mjs')
+# Every _*.mjs runtime module (emit, inbox, store, limits, cron, workspace, dispatch, hook). They
+# import each other by relative path, so they must sit together in the store folder.
+foreach ($f in Get-ChildItem (Join-Path $repo 'harness\runtime') -Filter '_*.mjs') {
+  Install-File $f.FullName (Join-Path $ClaudeDir "agent-runs\$($f.Name)")
+}
 Install-File (Join-Path $repo 'harness\runtime\agent-runs-README.md') (Join-Path $ClaudeDir 'agent-runs\README.md')
-Ok "run store: _emit.mjs + _inbox.mjs + README (existing run data left untouched)"
+Ok "run store: runtime modules + README (existing run data left untouched)"
+
+if ($WithHooks) {
+  node (Join-Path $repo 'tools\install-hooks.mjs') add (Join-Path $ClaudeDir 'settings.json') (Join-Path $ClaudeDir 'agent-runs\_hook.mjs')
+  Ok "tracing hooks added to settings.json (async, never block a session)"
+}
 
 # --- Console --------------------------------------------------------------------------------
 if (-not $NoConsole) {

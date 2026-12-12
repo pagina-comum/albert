@@ -8,14 +8,16 @@
 // Usage: node make-demo-data.mjs <output-dir>
 //   writes <out>/agent-runs/  (run store the server reads via --store)
 //         <out>/projects/     (transcripts the tailer reads via --projects)
+//         <out>/workspace/    (customers, projects and Kanban boards, via --workspace)
 //
 // Real Node runs this, so Date.now() is used deliberately: every timestamp is
 // relative to now, which is what makes the active run and active session read
 // as live at screenshot time.
 
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { deflateSync } from 'node:zlib';
 
 const outArg = process.argv[2];
 if (!outArg) {
@@ -47,8 +49,10 @@ function writeText(file, text) {
 
 // Clean overwrite: remove only the two generated subtrees so pointing the
 // script at a shared scratch dir cannot nuke unrelated siblings, then recreate.
+const WORKSPACE_ROOT = join(OUT, 'workspace');
 rmSync(RUNS_ROOT, { recursive: true, force: true });
 rmSync(PROJECTS_ROOT, { recursive: true, force: true });
+rmSync(WORKSPACE_ROOT, { recursive: true, force: true });
 mkdirSync(RUNS_ROOT, { recursive: true });
 mkdirSync(PROJECTS_ROOT, { recursive: true });
 
@@ -61,6 +65,8 @@ const RUNS = [
   { id: 'run-4b19de', project: 'widgetworks-ui', path: 'C:\\demo\\widgetworks-ui', status: 'checkpoint' },
   { id: 'run-2c88a1', project: 'demo-blog', path: 'C:\\demo\\demo-blog', status: 'done' },
   { id: 'run-9de034', project: 'pixel-forge', path: 'C:\\demo\\pixel-forge', status: 'done' },
+  { id: 'run-5a61f0', project: 'globex-site', path: 'C:\\demo\\globex-site', status: 'sleeping' },
+  { id: 'run-6e20b7', project: 'tagus-orders', path: 'C:\\demo\\tagus-orders', status: 'running' },
 ];
 const ACTIVE_RUN_ID = RUNS[0].id;
 
@@ -463,6 +469,421 @@ function runEvents(run, timeline) {
   ]));
 }
 
+/* ---- 2.0 additions: spans, narration, a sleeping run, a workspace ---- */
+
+// Span pairs for the live run, written the way chunk-exec and _emit write them. T7 and T8 have
+// no end yet, so the trace view draws them as open bars and the world view shows them working.
+function spanEvents(run, rows) {
+  return rows.map((r) => {
+    const e = {
+      ts: agoIso(r.sec), run_id: run.id, project: run.project, type: r.type, actor: r.actor,
+      target: r.target || '', trace_id: run.id, span_id: r.span, parent_id: r.parent || null,
+      phase: r.phase, summary: r.summary || '',
+    };
+    if (r.task) e.task_id = r.task;
+    if (r.chunk) e.chunk = r.chunk;
+    if (r.phase === 'end') { e.span_status = r.status || 'ok'; if (r.dur) e.duration_ms = r.dur * 1000; }
+    return e;
+  });
+}
+{
+  const run = RUNS[0];
+  const rows = [
+    { sec: 120, type: 'wake', actor: 'controller', target: 'run', span: 'w8', phase: 'start', summary: 'wake 8' },
+    { sec: 115, type: 'chunk.run', actor: 'controller', target: 'chunk-b', span: 'c-chunk-b-8', parent: 'w8', phase: 'start', chunk: 'chunk-b', summary: 'chunk chunk-b' },
+    { sec: 110, type: 'producer.run', actor: 'loop-devops', target: 'T5', span: 'p.chunk-b.T5.haiku', parent: 'c-chunk-b-8', phase: 'start', task: 'T5', chunk: 'chunk-b', summary: 'T5: provision the staging deploy target' },
+    { sec: 62, type: 'producer.run', actor: 'loop-devops', target: 'T5', span: 'p.chunk-b.T5.haiku', parent: 'c-chunk-b-8', phase: 'end', dur: 48, task: 'T5', chunk: 'chunk-b' },
+    { sec: 108, type: 'producer.run', actor: 'loop-worker', target: 'T6', span: 'p.chunk-b.T6.sonnet', parent: 'c-chunk-b-8', phase: 'start', task: 'T6', chunk: 'chunk-b', summary: 'T6: wire cart totals into the order builder' },
+    { sec: 45, type: 'producer.run', actor: 'loop-worker', target: 'T6', span: 'p.chunk-b.T6.sonnet', parent: 'c-chunk-b-8', phase: 'end', dur: 63, task: 'T6', chunk: 'chunk-b' },
+    { sec: 44, type: 'verify.run', actor: 'loop-verifier-dev', target: 'T6', span: 'v.chunk-b.T6.sonnet', parent: 'c-chunk-b-8', phase: 'start', task: 'T6', chunk: 'chunk-b', summary: 'T6 verify' },
+    { sec: 31, type: 'verify.run', actor: 'loop-verifier-dev', target: 'T6', span: 'v.chunk-b.T6.sonnet', parent: 'c-chunk-b-8', phase: 'end', dur: 13, task: 'T6', chunk: 'chunk-b' },
+    { sec: 29, type: 'gate.run', actor: 'code-reviewer', target: 'T6', span: 'g.chunk-b.T6.code-reviewer', parent: 'c-chunk-b-8', phase: 'start', task: 'T6', chunk: 'chunk-b', summary: 'T6 code-reviewer' },
+    { sec: 19, type: 'gate.run', actor: 'code-reviewer', target: 'T6', span: 'g.chunk-b.T6.code-reviewer', parent: 'c-chunk-b-8', phase: 'end', dur: 10, task: 'T6', chunk: 'chunk-b' },
+    { sec: 17, type: 'qa.run', actor: 'loop-qa', target: 'T6', span: 'q.chunk-b.T6', parent: 'c-chunk-b-8', phase: 'start', task: 'T6', chunk: 'chunk-b', summary: 'T6 qa' },
+    { sec: 9, type: 'qa.run', actor: 'loop-qa', target: 'T6', span: 'q.chunk-b.T6', parent: 'c-chunk-b-8', phase: 'end', dur: 8, task: 'T6', chunk: 'chunk-b' },
+    { sec: 50, type: 'producer.run', actor: 'loop-worker', target: 'T7', span: 'p.chunk-b.T7.opus', parent: 'c-chunk-b-8', phase: 'start', task: 'T7', chunk: 'chunk-b', summary: 'T7: build the checkout API endpoint' },
+    { sec: 42, type: 'producer.run', actor: 'loop-designer', target: 'T8', span: 'p.chunk-b.T8.sonnet', parent: 'c-chunk-b-8', phase: 'start', task: 'T8', chunk: 'chunk-b', summary: 'T8: design the order confirmation email' },
+  ];
+  const thoughts = [
+    { sec: 38, actor: 'loop-worker', target: 'T7', parent: 'p.chunk-b.T7.opus', summary: 'Reading the cart service to reuse its total calculation instead of duplicating it.' },
+    { sec: 26, actor: 'loop-designer', target: 'T8', parent: 'p.chunk-b.T8.sonnet', summary: 'Checking the email at 375px: the order table needs to stack.' },
+    { sec: 14, actor: 'loop-worker', target: 'T7', parent: 'p.chunk-b.T7.opus', summary: 'Writing the idempotency test first so the retry path is pinned down.' },
+    { sec: 4, actor: 'loop-designer', target: 'T8', parent: 'p.chunk-b.T8.sonnet', summary: 'Capturing desktop and narrow screenshots for the verifier.' },
+  ].map((t) => ({ ts: agoIso(t.sec), run_id: run.id, project: run.project, type: 'thought', actor: t.actor, target: t.target, trace_id: run.id, span_id: 'e' + t.sec, parent_id: t.parent, phase: 'instant', task_id: t.target, summary: t.summary }));
+  const all = spanEvents(run, rows).concat(thoughts).sort((a, b) => a.ts.localeCompare(b.ts));
+  appendFileSync(join(RUNS_ROOT, run.id, 'events.jsonl'), all.map((e) => JSON.stringify(e)).join('\n') + '\n');
+}
+
+/* ---- run 5: globex-site, SLEEPING on a usage limit ---- */
+{
+  const run = RUNS[4];
+  const dir = join(RUNS_ROOT, run.id);
+  mkdirSync(dir, { recursive: true });
+  const resets = new Date(NOW + 47 * 60 * 1000);
+  writeText(join(dir, 'goal.md'), [
+    '# Goal: Fix the hero layout at 390px',
+    '',
+    'The hero CTA overflows at narrow widths.',
+    '',
+    '## Policy',
+    'profile: dev',
+    'allow_deploy: false',
+    'merge_policy: none',
+    'telemetry: narrated',
+    'initiator: human',
+    '',
+  ].join('\n'));
+  writeJson(join(dir, 'project.json'), { project_path: run.path, git_root: run.path, stack: ['astro', 'css'], profile: 'dev' });
+  writeJson(join(dir, 'tasks.json'), makeTasks(run, [
+    { role: 'designer', model: 'sonnet', description: 'Stack the hero CTA below the headline under 420px', commands: [], gates: ['design-review'], expect: 'no horizontal scroll at 390px' },
+    { role: 'worker', model: 'haiku', description: 'Add a visual regression snapshot for the hero', commands: ['npm test'], gates: [], expect: 'snapshot test passes' },
+  ], [], 0));
+  const limit = { resets_at: resets.toISOString(), wake_at: new Date(resets.getTime() + 60000).toISOString(), type: 'five_hour', source: 'stream', matched: "You've hit your limit", recorded_at: agoIso(600) };
+  writeJson(join(dir, 'rate_limit.json'), limit);
+  writeJson(join(dir, 'progress.json'), {
+    run_id: run.id, status: 'sleeping', iteration: 2, iterations_spent: 2, tokens_spent: 1460000, tasks_done: 0,
+    stuck_counter: 0, iters_since_cleanup: 2, telemetry: 'narrated', initiator: 'human',
+    budget: { max_iterations: 30, max_tokens: 3000000, wall_deadline: iso(NOW + 20 * 3600 * 1000) },
+    rate_limit: limit,
+    last_action: 'usage limit hit mid-chunk; T1 deferred, resumes after the reset',
+  });
+  writeJsonl(join(dir, 'events.jsonl'), spanEvents(run, [
+    { sec: 1500, type: 'wake', actor: 'controller', target: 'run', span: 'w2', phase: 'start', summary: 'wake 2' },
+    { sec: 1490, type: 'chunk.run', actor: 'controller', target: 'chunk-a', span: 'c-chunk-a-2', parent: 'w2', phase: 'start', chunk: 'chunk-a', summary: 'chunk chunk-a' },
+    { sec: 1480, type: 'producer.run', actor: 'loop-designer', target: 'T1', span: 'p.chunk-a.T1.sonnet', parent: 'c-chunk-a-2', phase: 'start', task: 'T1', chunk: 'chunk-a', summary: 'T1: stack the hero CTA' },
+    { sec: 610, type: 'producer.run', actor: 'loop-designer', target: 'T1', span: 'p.chunk-a.T1.sonnet', parent: 'c-chunk-a-2', phase: 'end', status: 'rate_limited', dur: 870, task: 'T1', chunk: 'chunk-a' },
+    { sec: 605, type: 'chunk.run', actor: 'controller', target: 'chunk-a', span: 'c-chunk-a-2', parent: 'w2', phase: 'end', status: 'rate_limited', dur: 885, chunk: 'chunk-a' },
+    { sec: 600, type: 'wake', actor: 'controller', target: 'run', span: 'w2', phase: 'end', status: 'rate_limited', dur: 900 },
+  ]).concat([{ ts: agoIso(600), run_id: run.id, project: run.project, type: 'run.sleeping', actor: 'controller', target: 'run', trace_id: run.id, span_id: 'e600', parent_id: null, phase: 'instant', summary: 'usage limit; sleeping until ' + limit.wake_at }]));
+}
+
+/* ---- run 6: tagus-orders, a second LIVE run, so the office floor has two busy rooms ---- */
+// A research team at work: the researcher and the data scientist are mid-task, and the
+// verifier has just failed the first forecast (an angry face in the office).
+{
+  const run = RUNS[5];
+  const dir = join(RUNS_ROOT, run.id);
+  mkdirSync(dir, { recursive: true });
+  writeText(join(dir, 'goal.md'), ['# Goal: Forecast weekend bread orders', '', 'Predict Saturday and Sunday orders per shop so the ovens start at the right time.', '', '## Policy', 'profile: research', 'allow_deploy: false', 'merge_policy: none', 'telemetry: narrated', 'initiator: human', ''].join('\n'));
+  writeJson(join(dir, 'project.json'), { project_path: run.path, git_root: run.path, stack: ['python', 'pandas'], profile: 'research' });
+  writeJson(join(dir, 'tasks.json'), makeTasks(run, [
+    { role: 'researcher', model: 'sonnet', description: 'Survey weekend demand signals (weather, holidays, events)', commands: [], gates: ['loop-skeptic-research'], expect: 'a ranked list of signals with sources' },
+    { role: 'data-scientist', model: 'sonnet', description: 'Fit a baseline forecast per shop', commands: ['pytest -q'], gates: [], expect: 'MAPE under 15% on the last 8 weekends' },
+  ], [
+    { role: 'data-scientist', model: 'opus', description: 'Add weather features to the forecast', commands: ['pytest -q'], gates: [], expect: 'MAPE improves on rainy weekends' },
+  ], 0));
+  writeJson(join(dir, 'progress.json'), {
+    run_id: run.id, status: 'running', iteration: 3, iterations_spent: 3, tokens_spent: 640000, tasks_done: 1,
+    stuck_counter: 0, iters_since_cleanup: 3, telemetry: 'narrated', initiator: 'human',
+    budget: { max_iterations: 20, max_tokens: 2500000, wall_deadline: iso(NOW + 10 * 3600 * 1000) },
+    current_chunk: 'chunk-a', last_action: 'verifier failed the baseline; the data scientist is refitting',
+  });
+  const rows = [
+    { sec: 900, type: 'wake', actor: 'controller', target: 'run', span: 'w3', phase: 'start', summary: 'wake 3' },
+    { sec: 895, type: 'chunk.run', actor: 'controller', target: 'chunk-a', span: 'c-chunk-a-3', parent: 'w3', phase: 'start', chunk: 'chunk-a', summary: 'chunk chunk-a' },
+    { sec: 880, type: 'producer.run', actor: 'loop-data-scientist', target: 'T2', span: 'p.chunk-a.T2.sonnet', parent: 'c-chunk-a-3', phase: 'start', task: 'T2', chunk: 'chunk-a', summary: 'T2: fit a baseline forecast per shop' },
+    { sec: 420, type: 'producer.run', actor: 'loop-data-scientist', target: 'T2', span: 'p.chunk-a.T2.sonnet', parent: 'c-chunk-a-3', phase: 'end', dur: 460, task: 'T2', chunk: 'chunk-a' },
+    { sec: 410, type: 'verify.run', actor: 'loop-verifier-dev', target: 'T2', span: 'v.chunk-a.T2.sonnet', parent: 'c-chunk-a-3', phase: 'start', task: 'T2', chunk: 'chunk-a', summary: 'T2 verify' },
+    { sec: 140, type: 'verify.run', actor: 'loop-verifier-dev', target: 'T2', span: 'v.chunk-a.T2.sonnet', parent: 'c-chunk-a-3', phase: 'end', status: 'fail', dur: 270, task: 'T2', chunk: 'chunk-a' },
+    { sec: 130, type: 'producer.run', actor: 'loop-data-scientist', target: 'T2', span: 'p.chunk-a.T2.sonnet.r1', parent: 'c-chunk-a-3', phase: 'start', task: 'T2', chunk: 'chunk-a', summary: 'T2: refit with holiday flags (retry 1)' },
+    { sec: 95, type: 'producer.run', actor: 'loop-researcher', target: 'T1', span: 'p.chunk-a.T1.sonnet', parent: 'c-chunk-a-3', phase: 'start', task: 'T1', chunk: 'chunk-a', summary: 'T1: survey weekend demand signals' },
+  ];
+  const thoughts = [
+    { sec: 60, actor: 'loop-researcher', target: 'T1', parent: 'p.chunk-a.T1.sonnet', summary: 'Lisbon holiday calendar explains three of the four misses.' },
+    { sec: 20, actor: 'loop-data-scientist', target: 'T2', parent: 'p.chunk-a.T2.sonnet.r1', summary: 'Adding a holiday flag; the Easter weekend was 40% above trend.' },
+  ].map((t) => ({ ts: agoIso(t.sec), run_id: run.id, project: run.project, type: 'thought', actor: t.actor, target: t.target, trace_id: run.id, span_id: 'e' + t.sec, parent_id: t.parent, phase: 'instant', task_id: t.target, summary: t.summary }));
+  writeJsonl(join(dir, 'events.jsonl'), runEvents(run, [
+    { sec: 3600, type: 'run.init', actor: 'controller', target: null, iteration: 0, summary: 'run initialized for tagus-orders weekend forecast' },
+    { sec: 3500, type: 'plan.created', actor: 'loop-planner', target: null, iteration: 1, summary: 'planned 3 tasks: signals, baseline, weather features' },
+  ]).concat(spanEvents(run, rows), thoughts).sort((a, b) => a.ts.localeCompare(b.ts)));
+}
+
+/* ---- a month of finished runs, so the COSTS view has history ---- */
+// Not listed in index.json: they only exist for cost accounting, and the live views stay on
+// the five runs above. Deterministic, so screenshots are stable.
+function historyRuns() {
+  const owners = [['acme', 'store', 'acme-store'], ['acme', 'widgets', 'widgetworks-ui'], ['globex', 'site', 'globex-site']];
+  const models = [['sonnet', 'haiku', 'sonnet'], ['opus', 'sonnet'], ['haiku', 'haiku', 'sonnet'], ['sonnet', 'sonnet', 'opus', 'haiku']];
+  let seed = 7;
+  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  for (let i = 0; i < 26; i++) {
+    const [cust, proj, project] = owners[i % 3 === 2 && i % 2 ? 2 : i % 3];
+    const id = `run-h${String(i).padStart(2, '0')}${cust.slice(0, 2)}`;
+    const dir = join(RUNS_ROOT, id);
+    mkdirSync(dir, { recursive: true });
+    const daysAgo = 1 + Math.floor((i / 26) * 29 + rnd() * 2);
+    const span = 1 + Math.floor(rnd() * 2);
+    const tokens = Math.round((300000 + rnd() * 2200000) / 1000) * 1000;
+    writeJson(join(dir, 'progress.json'), { run_id: id, status: rnd() > 0.15 ? 'done' : 'stuck', iteration: 6, iterations_spent: 6, tokens_spent: tokens, tasks_done: 4 });
+    writeJson(join(dir, 'tasks.json'), { tasks: models[i % models.length].map((m, k) => ({ id: `T${k + 1}`, model: m, role: 'worker', status: 'done' })) });
+    writeJson(join(dir, 'card.json'), { customer: cust, project: proj, card: { id: `C-${100 + i}`, title: 'history' } });
+    const rows = [];
+    for (let d = 0; d < span; d++) {
+      for (let e = 0; e < 6; e++) rows.push({ ts: iso(NOW - (daysAgo - d) * 86400000 + e * 600000), run_id: id, project, type: e ? 'producer.dispatched' : 'run.init', actor: 'controller', summary: 'history' });
+    }
+    writeJsonl(join(dir, 'events.jsonl'), rows);
+  }
+}
+
+/* ---- a background image, encoded with node:zlib so the demo stays dependency-free ---- */
+function demoBackgroundPng(w, h) {
+  const crcTable = Array.from({ length: 256 }, (_, n) => {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    return c >>> 0;
+  });
+  const crc = (buf) => {
+    let c = 0xffffffff;
+    for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8);
+    return (c ^ 0xffffffff) >>> 0;
+  };
+  const chunk = (type, data) => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length);
+    const td = Buffer.concat([Buffer.from(type), data]);
+    const c = Buffer.alloc(4);
+    c.writeUInt32BE(crc(td));
+    return Buffer.concat([len, td, c]);
+  };
+  // A soft dusk gradient with low rolling hills: enough shape to prove images render.
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) {
+    raw[y * (w * 3 + 1)] = 0;
+    for (let x = 0; x < w; x++) {
+      const t = y / h;
+      const hill = h * (0.72 + 0.06 * Math.sin(x / 70) + 0.03 * Math.sin(x / 23));
+      const ground = y > hill;
+      const r = ground ? 18 + 10 * t : 40 + 120 * t;
+      const g = ground ? 40 + 20 * t : 36 + 50 * t;
+      const b = ground ? 46 : 92 + 40 * (1 - t);
+      const o = y * (w * 3 + 1) + 1 + x * 3;
+      raw[o] = r; raw[o + 1] = g; raw[o + 2] = b;
+    }
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', ihdr), chunk('IDAT', deflateSync(raw)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+/* ---- workspace: two customers, boards wired to the demo runs ---- */
+{
+  process.env.ALBERT_WORKSPACE_ROOT = WORKSPACE_ROOT;
+  const W = await import(new URL('../harness/runtime/_workspace.mjs', import.meta.url).href);
+  W.addCustomer('acme', { name: 'Acme Retail', timezone: 'Europe/Lisbon', allowedHours: '07:00-23:00', days: '1-5', weekTokens: 20000000, conventions: 'Branch off develop. Conventional commits.' });
+  W.addProject('acme', 'store', { path: 'acme-store', name: 'acme-store', baseBranch: 'develop' });
+  W.setRoles('acme', 'store', { allowed_roles: ['worker', 'designer', 'devops', 'data-scientist', 'documenter'], model_cap: 'opus', extra_gates: ['security-reviewer'], telemetry: 'narrated', wip: { in_progress: 2 } });
+  W.addProject('acme', 'widgets', { path: 'widgetworks-ui', name: 'widgetworks-ui', baseBranch: 'develop' });
+  W.addCustomer('globex', { name: 'Globex', timezone: 'America/New_York', weekTokens: 8000000 });
+  W.addProject('globex', 'site', { path: 'globex-site', name: 'globex-site' });
+  W.setRoles('globex', 'site', { allowed_roles: ['worker', 'designer'], model_cap: 'sonnet', telemetry: 'narrated' });
+
+  const live = (cust, proj, input, column, runId, extra = {}) => {
+    const c = W.addCard(cust, proj, { ...input, column: 'ready' });
+    W.moveCard(cust, proj, c.id, column, { by: 'dispatcher', note: runId ? 'run ' + runId : undefined, ask: extra.ask, patch: { active_run_id: column === 'done' ? null : runId, run_ids: runId ? [runId] : [], sleeping_until: extra.sleeping_until || null, last_run_status: extra.status || null } });
+  };
+  live('acme', 'store', { title: 'Checkout flow for acme-store', goal: 'Build a working checkout API.', role: 'worker', model: 'sonnet', priority: 1, labels: 'api' }, 'in_progress', 'run-7f3ac2', { status: 'running' });
+  W.addCard('acme', 'store', { title: 'Add pagination to the orders API', goal: 'Paginate GET /orders with cursor and limit.', role: 'worker', model: 'sonnet', priority: 2, column: 'ready', labels: 'api' });
+  W.addCard('acme', 'store', { title: 'Empty state for the order history page', goal: 'Friendly empty state with a catalogue link.', role: 'designer', priority: 3, column: 'backlog', labels: 'ui' });
+  W.addCard('acme', 'store', { title: 'Rotate the staging database password', goal: 'Rotate and update the secret store.', role: 'devops', priority: 4, column: 'blocked', note: 'Needs a human: allow_deploy is off for this project' });
+  W.addSchedule('acme', 'store', { cron: '30 7 * * 1-5', title: 'Weekday regression sweep', goal: 'Pull develop, run the full suite, file regressions as backlog cards.', role: 'worker', model: 'haiku', recurring: true, ends_when_met: false });
+  W.addTrigger('acme', 'store', { kind: 'github', repository: 'acme/store', title: 'Review incoming PR', goal: 'Review the new pull request and leave findings as a card note.', role: 'worker', model: 'sonnet' });
+  // The pull request watcher's view of the store's checkout run (_prs.mjs): one open PR whose
+  // build failed, so the board shows the badge and Home the CI email.
+  const storeCard = W.readBoard('acme', 'store').cards.find((c) => c.active_run_id === 'run-7f3ac2');
+  if (storeCard && W.setCardPullRequests) {
+    W.setCardPullRequests('acme', 'store', storeCard.id, [
+      { number: 41, repository: 'acme/store', url: 'https://github.com/acme/store/pull/41', title: 'Order schema and migration', branch: 'harness/run-7f3ac2-chunk-a', base: 'develop', run_id: 'run-7f3ac2', state: 'merged', checks: 'success', merged_at: agoIso(200) },
+      { number: 42, repository: 'acme/store', url: 'https://github.com/acme/store/pull/42', title: 'Checkout API endpoint', branch: 'harness/run-7f3ac2-chunk-b', base: 'develop', run_id: 'run-7f3ac2', state: 'open', checks: 'failure', failed_checks: ['build', 'e2e'], head_sha: 'a1b2c3d' },
+    ]);
+  }
+  live('acme', 'widgets', { title: 'Refactor the widget grid', goal: 'OnPush, trackBy, virtualized viewport.', role: 'worker', model: 'sonnet', priority: 2, labels: 'perf' }, 'needs_you', 'run-4b19de', { status: 'checkpoint', ask: 'Chunk A is up as a PR against develop. Review it, then resume the run for chunk B.' });
+  live('acme', 'widgets', { title: 'Fix collision tunneling (pixel-forge port)', goal: 'Swept collision detection.', role: 'worker', priority: 3 }, 'done', 'run-9de034', { status: 'done' });
+  // A third customer, planned by the product team in chat: one room busy, one waiting to start.
+  W.addCustomer('tagus', { name: 'Tagus Bakery', timezone: 'Europe/Lisbon', weekTokens: 6000000 });
+  W.addProject('tagus', 'orders', { path: 'tagus-orders', name: 'tagus-orders' });
+  W.setRoles('tagus', 'orders', { allowed_roles: ['researcher', 'data-scientist', 'worker'], model_cap: 'opus', telemetry: 'narrated' });
+  W.addProject('tagus', 'menu', { path: 'tagus-menu', name: 'tagus-menu' });
+  W.setRoles('tagus', 'menu', { allowed_roles: ['worker', 'designer'], model_cap: 'sonnet' });
+  live('tagus', 'orders', { title: 'Forecast weekend bread orders', goal: 'Predict weekend orders per shop.', role: 'data-scientist', model: 'sonnet', priority: 1, labels: 'forecast' }, 'in_progress', 'run-6e20b7', { status: 'running' });
+  const survey = W.addCard('tagus', 'orders', { title: 'Survey weekend demand signals', goal: 'Weather, holidays, local events.', role: 'researcher', priority: 1, column: 'ready', labels: 'research' }, { by: 'project-manager' });
+  W.moveCard('tagus', 'orders', survey.id, 'in_progress', { by: 'dispatcher', note: 'run run-6e20b7', patch: { active_run_id: 'run-6e20b7', run_ids: ['run-6e20b7'], last_run_status: 'running' } });
+  W.addCard('tagus', 'orders', { title: 'Oven start-time report', goal: 'Daily PDF for each shop manager.', role: 'worker', priority: 3, column: 'backlog' }, { by: 'product-owner' });
+  W.addCard('tagus', 'menu', { title: 'Seasonal menu page', goal: 'Autumn pastries with photos and allergens.', role: 'designer', priority: 2, column: 'ready', labels: 'ui' }, { by: 'product-owner' });
+  W.addCard('tagus', 'menu', { title: 'Allergen filter', goal: 'Filter the menu by allergen.', role: 'worker', priority: 2, column: 'ready', depends_on: [] }, { by: 'project-manager' });
+  live('tagus', 'menu', { title: 'Opening hours banner', goal: 'Show holiday hours.', role: 'worker', priority: 3 }, 'done', null, { status: 'done' });
+  W.setCustomerBackground('tagus', { preset: 'blueprint' });
+  W.setProjectBackground('tagus', 'menu', { preset: 'dots', tint: '#f5b300' });
+  live('globex', 'site', { title: 'Fix the hero layout at 390px', goal: 'The hero CTA overflows at narrow widths.', role: 'designer', priority: 1, labels: 'ui,mobile' }, 'in_progress', 'run-5a61f0', { status: 'sleeping', sleeping_until: new Date(NOW + 48 * 60 * 1000).toISOString() });
+  live('globex', 'site', { title: 'Publish the launch blog post', goal: 'Write and publish the post.', role: 'worker', priority: 3 }, 'done', 'run-2c88a1', { status: 'done' });
+  W.addCard('globex', 'site', { title: 'Lighthouse pass on the pricing page', goal: 'Accessibility 100, performance 90+.', role: 'designer', priority: 2, column: 'ready', labels: 'a11y' });
+
+  // Floors: acme's office is inherited by store and overridden by widgets (an image);
+  // globex's night is overridden by site's garden. A couple of agents are customized.
+  W.setCustomerBackground('acme', { preset: 'office', tint: '#f5b300' });
+  mkdirSync(W.backgroundsDir(), { recursive: true });
+  writeFileSync(join(W.backgroundsDir(), 'widgetworks.png'), demoBackgroundPng(800, 450));
+  W.setProjectBackground('acme', 'widgets', { preset: 'plain', image: 'widgetworks.png' });
+  W.setCustomerBackground('globex', { preset: 'night' });
+  W.setProjectBackground('globex', 'site', { preset: 'garden', tint: '#2ed67a' });
+  W.setLook('loop-worker', { color: 'coral', accessory: 'headset' });
+  W.setLook('code-reviewer', { accessory: 'crown' });
+  // Spend controls for the COSTS view: a weekly dollar budget on Acme, a token budget on the
+  // Globex site project, and Acme's widgets project paused.
+  W.setSpendControls('acme', null, { week_cost_budget: 40 });
+  W.setSpendControls('globex', 'site', { week_token_budget: 9000000, week_cost_budget: 12 });
+  W.setSpendControls('acme', 'widgets', { paused: true, paused_reason: 'waiting on the design review' });
+  // Integrations for the board chip and the imported-card badges: the shop pulls labeled
+  // GitHub issues, the Globex site pulls tagged ClickUp tasks. The cards are written the way
+  // _integrations.mjs writes them, so the demo needs no network.
+  // Standing direction: Acme wants every change through a pull request to develop, merged
+  // by a person; the store project adds its own goals and a rule checked on every task.
+  if (W.setGoals) {
+    W.setGoals('acme', null, {
+      goals: [{ text: 'Every storefront page passes WCAG AA' }],
+      rules: [{ text: 'Conventional commits' }, { text: 'No new runtime dependencies without a note in the pull request' }],
+      delivery: { base_branch: 'develop', merge: 'human', require_pr: true, protected_branches: ['main'] },
+    });
+    W.setGoals('acme', 'store', {
+      goals: [{ text: 'One-page checkout live', target: 'by 31 March' }, { text: 'Checkout p95 under 300 ms', target: '300 ms' }],
+      rules: [{ text: 'Every API change ships with a contract test', check: true }],
+      delivery: {},
+    });
+  }
+  // Project memory: what the team learned. Kept entries go into every run's goal.md; the
+  // curator's proposals from finished cards wait for the owner on HOME and in CONFIG.
+  if (W.addMemory) {
+    W.addMemory('acme', null, { kind: 'convention', text: 'Commit messages follow Conventional Commits in English; scope is the package name.' }, { by: 'user' });
+    W.addMemory('acme', null, { kind: 'glossary', text: '"Basket" is the customer-facing word for cart; code uses Cart, copy says basket.' }, { by: 'user' });
+    W.addMemory('acme', 'store', { kind: 'command', text: 'Run tests with `TZ=UTC npm test`; date tests fail in other time zones.', pinned: true, evidence: 'T3 verify failed twice before TZ was set' }, { by: 'user' });
+    W.addMemory('acme', 'store', { kind: 'architecture', text: 'The cart API lives in services/cart; the storefront only calls it through src/api/cart.ts.' }, { by: 'curator', run: 'run-2c88a1', card: 'C-0' });
+    W.setMemorySettings('acme', 'store', { auto_accept: ['architecture'] });
+    W.addMemory('acme', 'store', { kind: 'pitfall', text: 'Stripe test webhooks need the CLI forwarder running; without it checkout e2e times out instead of failing.', evidence: 'e2e gate timed out on T6, passed after forwarding' }, { by: 'curator', run: 'run-7f3ac2', card: 'C-1' });
+    W.addMemory('acme', 'store', { kind: 'decision', text: 'Prices are integers in cents end to end; never floats, to avoid rounding in totals.', evidence: 'code-reviewer FAIL on T4, fixed in T5' }, { by: 'curator', run: 'run-7f3ac2', card: 'C-1' });
+    W.addMemory('acme', 'store', { kind: 'convention', text: 'API handlers validate input with zod schemas in src/schemas; reviewers reject ad hoc checks.' }, { by: 'user' });
+    const old = W.addMemory('acme', 'store', { kind: 'command', text: 'Seed data with npm run seed:dev before e2e.' }, { by: 'user' });
+    W.updateMemory('acme', 'store', old.id, { status: 'retired' });
+    W.addMemory('globex', 'site', { kind: 'convention', text: 'Pages are Astro components; client JavaScript only through islands.' }, { by: 'user' });
+    W.addMemory('globex', 'site', { kind: 'pitfall', text: 'The CMS preview token expires hourly; builds that fetch drafts must use the build token.' }, { by: 'curator', run: 'run-9de034', card: 'C-2' });
+    for (let i = 0; i < 4; i++) W.markMemoryUsed('acme', 'store', [{ scope: 'project', id: 'M-1' }, { scope: 'customer', id: 'M-1' }]);
+    W.markMemoryUsed('acme', 'store', [{ scope: 'project', id: 'M-5' }, { scope: 'customer', id: 'M-2' }]);
+  }
+  W.setIntegration('acme', 'store', 'github', { enabled: true, repository: 'acme/store', labels: ['albert'], close_on_done: true });
+  W.recordSync('acme', 'store', 'github', { ok: true, imported: 2, written: 1 });
+  W.addCard('acme', 'store', {
+    id: 'GH-142', title: '#142 Coupon codes ignore the minimum basket', column: 'backlog', priority: 2, initiator: 'event',
+    goal: 'Resolve GitHub issue #142 in acme/store: Coupon codes ignore the minimum basket',
+    labels: ['github', 'bug'], note: 'imported from https://github.com/acme/store/issues/142',
+    external: { source: 'github', ref: 'acme/store#142', url: 'https://github.com/acme/store/issues/142', number: 142 },
+  }, { by: 'dispatcher' });
+  W.addCard('acme', 'store', {
+    id: 'GH-147', title: '#147 Show stock levels on the product page', column: 'backlog', priority: 3, initiator: 'event',
+    goal: 'Resolve GitHub issue #147 in acme/store: Show stock levels on the product page',
+    labels: ['github', 'feature'], note: 'imported from https://github.com/acme/store/issues/147',
+    external: { source: 'github', ref: 'acme/store#147', url: 'https://github.com/acme/store/issues/147', number: 147 },
+  }, { by: 'dispatcher' });
+  // The documenter: acme/store publishes to a ClickUp Doc. A done documentation card with the
+  // pages it published, and a new request waiting in BACKLOG.
+  W.setIntegration('acme', 'store', 'wiki', { enabled: true, provider: 'clickup', workspace_id: '9012345', doc_id: '8cnq4-1180', assets_task_id: '86c1z9' });
+  {
+    const doc = W.addCard('acme', 'store', {
+      title: 'Guides for the new checkout', role: 'documenter', model: 'sonnet', priority: 2, column: 'ready', labels: ['docs', 'walkthrough', 'feature', 'faq'],
+      goal: 'Document the new checkout for the support team.\n\nWiki pages to write or update: walkthrough, feature, faq. Audience: business users. Published to the project\'s wiki when this card is done.',
+    });
+    W.updateBoard('acme', 'store', (b) => {
+      const c = b.cards.find((x) => x.id === doc.id);
+      c.column = 'done';
+      c.run_ids = ['run-d0c5a1'];
+      c.history = [...(c.history || []), { ts: agoIso(5400), by: 'dispatcher', from: 'ready', to: 'in_progress' }, { ts: agoIso(1800), by: 'dispatcher', from: 'in_progress', to: 'done' }];
+      return b;
+    });
+    const pages = [
+      ['checkout-walkthrough', 'walkthrough', 'Checking out as a guest', 5400],
+      ['saved-carts', 'feature', 'Saved carts', 5000],
+      ['checkout-faq', 'faq', 'Checkout: questions from customers', 4800],
+      ['order-to-dispatch', 'process', 'From order to dispatch', 86400 * 6],
+      ['release-notes-2026-49', 'release-notes', 'What changed in week 49', 86400 * 4],
+    ];
+    for (const [slug, kind, title, ago] of pages) {
+      const id = `${slug.length}${slug.charCodeAt(0)}x${slug.charCodeAt(1)}`;
+      W.recordWikiPage('acme', 'store', slug, { kind, title, page_id: id, url: `https://app.clickup.com/9012345/v/dc/8cnq4-1180/${id}`, published_at: agoIso(ago < 6000 ? 1700 : ago), run: 'run-d0c5a1', card: doc.id }, `# ${title}\n`);
+    }
+    W.addCardNote('acme', 'store', doc.id, 'Published to the wiki:\nNew: Checking out as a guest https://app.clickup.com/9012345/v/dc/8cnq4-1180/2099x104\nNew: Saved carts https://app.clickup.com/9012345/v/dc/8cnq4-1180/11115x97\nUpdated: Checkout: questions from customers https://app.clickup.com/9012345/v/dc/8cnq4-1180/1299x104', { by: 'dispatcher' });
+    W.recordPublish('acme', 'store', { ok: true, card: doc.id, run: 'run-d0c5a1', pages: 3 });
+    W.addCard('acme', 'store', {
+      title: 'Release notes for week 50', role: 'documenter', model: 'haiku', priority: 3, column: 'backlog', labels: ['docs', 'release-notes'],
+      goal: 'Release notes for the support team from the cards done this week.\n\nWiki pages to write or update: release-notes. Audience: business users. Published to the project\'s wiki when this card is done.',
+    });
+  }
+  W.setIntegration('globex', 'site', 'clickup', { enabled: true, list_id: '901234567', tags: ['albert'], done_status: 'complete' });
+  W.recordSync('globex', 'site', 'clickup', { ok: true, imported: 1, written: 0 });
+  W.addCard('globex', 'site', {
+    id: 'CU-86c1x2', title: 'Refresh the careers page copy', column: 'backlog', priority: 3, initiator: 'event',
+    goal: 'Complete ClickUp task 86c1x2: Refresh the careers page copy',
+    labels: ['clickup', 'content'], note: 'imported from ClickUp https://app.clickup.com/t/86c1x2',
+    external: { source: 'clickup', ref: '86c1x2', url: 'https://app.clickup.com/t/86c1x2', task_id: '86c1x2' },
+  }, { by: 'dispatcher' });
+  historyRuns();
+
+  // Home: email on, instructions in both directions and a notification history. The feed is
+  // written the way _notify.mjs writes it, from the events the boards above produce, and every
+  // event is marked seen so a runner started on this store does not send them again.
+  process.env.ALBERT_STORE_ROOT = RUNS_ROOT;
+  const N = await import(new URL('../harness/runtime/_notify.mjs', import.meta.url).href);
+  const I = await import(new URL('../harness/runtime/_instruct.mjs', import.meta.url).href);
+  N.setSettings({ email: { enabled: true, to: ['you@example.com'], timezone: 'Europe/Lisbon', digest_hour: 8 }, inbound: { enabled: true } });
+  I.submitInstruction({ text: 'Add a size guide to every product page\nPull sizes from the catalogue API; one table per category.', action: 'backlog', target: { customer: 'acme', project: 'store' } }, { by: 'console' });
+  I.submitInstruction({
+    source: 'email', from: 'you@example.com', subject: '[albert globex/site] Cookie banner copy', message_id: '<demo-1@example.com>',
+    text: 'Cookie banner copy\n\nLegal sent new wording; replace the banner text and keep the two buttons.', action: 'backlog', target: { customer: 'globex', project: 'site' },
+  }, { apply: false });
+  // A message to the Product Owner with "ask me questions first": its reply, as the runner's
+  // product desk records it, is a todo for you in NEEDS YOU with its questions and orientation.
+  const P = await import(new URL('../harness/runtime/_product.mjs', import.meta.url).href);
+  // A FIX reply to the CI email on #42, already carried out by the runner
+  if (I.queueCommand) {
+    const sc = W.readBoard('acme', 'store').cards.find((c) => c.active_run_id === 'run-7f3ac2');
+    if (sc) {
+      const fx = I.queueCommand({ from: 'you@example.com', subject: 'Re: Checks failed on #42', text: 'Make the failing checks on #42 pass (build, e2e).', command: 'fix', target: { customer: 'acme', project: 'store', card: sc.id, pr: 42 } });
+      I.patchInstruction(fx.id, (x) => Object.assign(x, { status: 'applied', result: 'sent to run run-7f3ac2 (applied)' }));
+    }
+  }
+  const ask = I.submitInstruction({ text: 'Let shoppers save a cart for later and come back to it', action: 'po', mode: 'questions', target: { customer: 'acme', project: 'store' } }, { by: 'console' });
+  const out = P.parsePoOutput(JSON.stringify({
+    reply: 'Saved carts touch accounts, stock and email, so I would rather ask than guess. Three questions in your todo; my suggestions are filled in.',
+    cards: [],
+    questions: {
+      title: 'Questions about saved carts',
+      orientation: 'I would start with signed-in shoppers only, keep a saved cart for 30 days and re-check prices and stock when it is restored. Reminder emails can come later as their own card.',
+      items: [
+        { q: 'Who can save a cart?', why: 'Guests need a cookie-based store and a merge on sign-in.', options: ['signed-in shoppers only', 'guests too'], suggested: 'signed-in shoppers only' },
+        { q: 'How long should a saved cart be kept?', why: 'Sets the clean-up job and what we promise in the UI.', options: ['7 days', '30 days', 'forever'], suggested: '30 days' },
+        { q: 'Should we email a reminder about a saved cart?', why: 'Needs consent and a template from marketing.', options: ['not now', 'after 3 days'], suggested: 'not now' },
+      ],
+    },
+  }), 'questions');
+  const applied = P.applyPoOutput(ask, out);
+  I.patchPo(ask.id, { status: 'done', reply: out.reply, cards: applied.added, todo: applied.todo?.card || null, done_at: new Date().toISOString() }, applied.summary);
+  const events = N.detect({ now: NOW });
+  const ago = { needs_you: 1500, card_done: 3 * 3600, sleeping: 3300, card_blocked: 5 * 3600, instruction: 600 };
+  const feed = events.map((ev, i) => ({
+    id: `N-demo${i}`, ts: agoIso(ago[ev.kind] || 7200), kind: ev.kind, key: ev.key, title: ev.title, text: ev.text, ref: ev.ref,
+    email: ['needs_you', 'card_done', 'instruction', 'card_blocked'].includes(ev.kind) ? 'sent' : 'off', attempts: 0, sent_at: agoIso((ago[ev.kind] || 7200) - 20),
+  }));
+  feed.push({ id: 'N-demo-digest', ts: agoIso(4 * 3600), kind: 'digest', key: 'digest:demo', title: `Amalia daily summary for ${iso(NOW).slice(0, 10)}`, text: '(digest)', ref: null, email: 'sent', attempts: 0 });
+  feed.sort((a, b) => a.ts.localeCompare(b.ts));
+  mkdirSync(join(WORKSPACE_ROOT, 'notifications'), { recursive: true });
+  writeJson(join(WORKSPACE_ROOT, 'notifications', 'outbox.json'), { items: feed });
+  writeJson(join(WORKSPACE_ROOT, 'notifications', 'seen.json'), { keys: Object.fromEntries([...events.map((e) => e.key), `digest:${iso(NOW).slice(0, 10)}`].map((k) => [k, iso(NOW)])) });
+
+  writeJson(join(RUNS_ROOT, '_dispatcher.json'), {
+    updated_at: iso(NOW), children: [
+      { run_id: 'run-7f3ac2', kind: 'wake', started_at: agoIso(120) },
+    ], runs: {}, github: {},
+    mail: { provider: 'gmail', smtp: true, imap: true, from: 'you@example.com', inbox: 'you+albert@example.com', poll_seconds: 120, last_poll_at: agoIso(60), last_sent_at: agoIso(600), last_error: null },
+  });
+}
+
 /* ---------------- transcripts (Claude Code sessions) ---------------- */
 
 const slugForCwd = (cwd) => cwd.replace(/[:\\]/g, '-');
@@ -602,3 +1023,4 @@ writeSession('C:\\demo\\acme-store', [
 console.log('demo data written to ' + OUT);
 console.log('  runs:     ' + RUNS.length + ' (active ' + ACTIVE_RUN_ID + ')');
 console.log('  sessions: 5 transcripts under projects/');
+console.log('  workspace: 3 customers, 5 projects with boards under workspace/');

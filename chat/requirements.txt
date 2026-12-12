@@ -1,2 +1,6 @@
 chainlit>=2.11
 claude-agent-sdk>=0.2
+# chainlit imports literalai, which imports traceloop-sdk, which still imports LogExporter
+# from opentelemetry.sdk._logs.export; opentelemetry-sdk 1.38 renamed it, so without this
+# cap a fresh install fails at `import chainlit`.
+opentelemetry-sdk<1.38

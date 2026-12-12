@@ -14,8 +14,10 @@ export const meta = {
 // Workflow scripts have NO filesystem or shell access, so every disk/git action is done by an
 // agent. This body is pure orchestration plus the dependency-DAG scheduling (plain JS, allowed).
 
-const STORE = '{{CLAUDE_DIR}}\\agent-runs';
-const EMIT = '{{CLAUDE_DIR}}\\agent-runs\\_emit.mjs';
+// Forward slashes work on Windows too (Node, git and PowerShell all accept them), and they are
+// the only separator Linux accepts, so one installed script serves both hosts and the runner.
+const STORE = '{{CLAUDE_DIR}}/agent-runs';
+const EMIT = '{{CLAUDE_DIR}}/agent-runs/_emit.mjs';
 // The Workflow tool may hand `args` through as a JSON string rather than a parsed
 // object, so accept either form instead of failing arg validation on the string.
 const ARGS = typeof args === 'string' ? JSON.parse(args) : args;
@@ -23,11 +25,16 @@ const RUN = ARGS && ARGS.run_id;
 const CHUNK = ARGS && ARGS.chunk;
 if (!RUN || !CHUNK) throw new Error('chunk-exec requires args {run_id, chunk}');
 
-const RUN_DIR = STORE + '\\' + RUN;
+const RUN_DIR = STORE + '/' + RUN;
+// The controller's span for this chunk, so every task span nests under it in the trace view.
+const PARENT_SPAN = (ARGS && ARGS.parent_span) || null;
+
+// @pure-begin  (test/chunk-exec.test.mjs evaluates this block on its own: keep it free of
+// workflow globals such as agent, phase, log, args)
 const TIERS = ['haiku', 'sonnet', 'opus'];
 const ROLE_AGENT = {
   worker: 'loop-worker', 'data-scientist': 'loop-data-scientist', designer: 'loop-designer',
-  researcher: 'loop-researcher', devops: 'loop-devops',
+  researcher: 'loop-researcher', devops: 'loop-devops', documenter: 'loop-documenter',
 };
 // Common ways a planner writes a role that are not the canonical bare noun. Measured on the
 // real store: 35 of 74 tasks carried the AGENT name ("loop-worker") instead of the role
@@ -39,6 +46,8 @@ const ROLE_ALIAS = {
   'data-science': 'data-scientist', datascientist: 'data-scientist', ds: 'data-scientist',
   research: 'researcher', infra: 'devops', ops: 'devops', deploy: 'devops',
   dev: 'worker', engineer: 'worker', code: 'worker',
+  docs: 'documenter', documentation: 'documenter', writer: 'documenter', 'technical-writer': 'documenter',
+  'business-analyst': 'documenter', analyst: 'documenter', wiki: 'documenter',
 };
 
 // Resolve a task's role to a producer agent. Tolerant of case, whitespace, underscores and a
@@ -47,16 +56,6 @@ function normalizeRole(role) {
   const raw = String(role == null ? '' : role).trim().toLowerCase().replace(/_/g, '-');
   const bare = raw.replace(/^loop-/, '');
   return ROLE_ALIAS[bare] || bare;
-}
-const roleWarnings = [];
-function agentFor(t) {
-  const canonical = normalizeRole(t && t.role);
-  const mapped = ROLE_AGENT[canonical];
-  if (!mapped) {
-    roleWarnings.push({ task_id: (t && t.id) || '?', role: (t && t.role) || '(missing)', fell_back_to: 'loop-worker' });
-    return 'loop-worker';
-  }
-  return mapped;
 }
 function isDesign(t) {
   return normalizeRole(t && t.role) === 'designer' || (t && t.kind === 'design');
@@ -73,12 +72,103 @@ const GATE_ALIAS = {
   'code-review': 'code-reviewer', review: 'code-reviewer',
 };
 
-// A telemetry line an agent runs so the console graph lights this agent up while it works.
-// Summary is sanitized (no quotes/newlines) so it can never break the generated shell line.
+// Resolve each requested gate to a reviewer. A gate is one of two things and they must not
+// be confused: the NAME OF A REVIEWER ("code-reviewer"), or a project-specific ASSERTION
+// the diff must satisfy ("no-em-en-dashes", "prerender-intact"). Measured on the real store,
+// assertions are the majority: 23 of 42 requested gates. Both used to be silently dropped
+// unless they exactly matched an agent name, so a task could ask for a design review, or for
+// "seo-config-intact", and ship with neither checked. Now an assertion is handed to a
+// reviewer as an explicit criterion instead of being discarded or failing the task outright.
+function resolveGates(t, extraGates) {
+  const requested = [];
+  for (const g of (t.gates || []).concat(extraGates || [])) {
+    const s = String(g);
+    if (!requested.some((x) => x.trim().toLowerCase() === s.trim().toLowerCase())) requested.push(s);
+  }
+  const resolved = [];
+  for (const g of requested) {
+    const key = g.trim().toLowerCase();
+    const mapped = GATE_AGENTS.includes(key) ? key : GATE_ALIAS[key];
+    resolved.push(mapped ? { gate: g, agentType: mapped, criterion: null } : { gate: g, agentType: 'code-reviewer', criterion: g });
+  }
+  // A design task always gets a design review, even if the plan forgot to ask for one.
+  if (isDesign(t) && !resolved.some((r) => r.agentType === 'loop-designer')) {
+    resolved.push({ gate: 'design-review', agentType: 'loop-designer', criterion: null });
+  }
+  return resolved;
+}
+
+// The project's model_cap (roles.json, rendered into goal.md) bounds both the starting tier and
+// escalation: a haiku-capped project never escalates to opus, it fails at its cap instead.
+function tierLadder(model, cap) {
+  const top = TIERS.indexOf(cap) >= 0 ? TIERS.indexOf(cap) : TIERS.length - 1;
+  const start = Math.min(Math.max(0, TIERS.indexOf(model || 'sonnet')), top);
+  return start < top ? [TIERS[start], TIERS[start + 1]] : [TIERS[start]];
+}
+
+// Usage-limit wording from Claude Code and the API (same specific set as _limits.mjs; never a
+// bare "rate limit", so a task ABOUT rate limiting is not mistaken for being limited).
+const LIMIT_RE = /(usage limit reached|you've hit your (?:session |weekly |opus )?limit|hit your limit|limit will reset at|rate_limit_error|429 too many requests|out of extra usage|weekly limit reached)/i;
+function isLimitText(text) {
+  return LIMIT_RE.test(String(text || ''));
+}
+
+// Deterministic span ids: the agent that starts a span and the one that ends it never have to
+// pass an id between them, and a retry reuses the id instead of leaving a dangling start.
+function spanId(...parts) {
+  return parts.map((p) => String(p == null ? '' : p).replace(/[^A-Za-z0-9._-]+/g, '_')).join('.').slice(0, 120);
+}
+
+function topoOrder(list) {
+  const seen = new Set(), out = [], id2 = new Map(list.map((t) => [t.id, t]));
+  function visit(t, stack) {
+    if (!t || seen.has(t.id) || stack.has(t.id)) return; // stack guard drops back-edges on a cycle
+    stack.add(t.id);
+    for (const d of (t.depends_on || [])) if (id2.has(d)) visit(id2.get(d), stack);
+    stack.delete(t.id);
+    seen.add(t.id);
+    out.push(t.id);
+  }
+  for (const t of list) visit(t, new Set());
+  return out;
+}
+// @pure-end
+
+const roleWarnings = [];
+function agentFor(t) {
+  const canonical = normalizeRole(t && t.role);
+  const mapped = ROLE_AGENT[canonical];
+  if (!mapped) {
+    roleWarnings.push({ task_id: (t && t.id) || '?', role: (t && t.role) || '(missing)', fell_back_to: 'loop-worker' });
+    return 'loop-worker';
+  }
+  return mapped;
+}
+
+// Telemetry lines an agent runs so the console lights this agent up while it works. Summary is
+// sanitized (no quotes/newlines) so it can never break the generated shell line.
+const clean = (summary) => String(summary || '').replace(/["\r\n`$\\]/g, ' ').slice(0, 80);
 function emit(type, actor, target, summary, taskId) {
-  const s = String(summary || '').replace(/["\r\n]/g, ' ').slice(0, 80);
-  return `node "${EMIT}" ${RUN} ${type} ${actor} ${target} "${s}" --chunk ${CHUNK}` +
-    (taskId ? ` --task ${taskId}` : '');
+  return `node "${EMIT}" ${RUN} ${type} ${actor} ${target} "${clean(summary)}" --chunk ${CHUNK}` +
+    (taskId ? ` --task ${taskId}` : '') + (PARENT_SPAN ? ` --parent ${PARENT_SPAN}` : '');
+}
+// A span pair: the start line goes at the top of an agent's work, the end line at the bottom.
+function spanStart(id, type, actor, target, summary, taskId, parent) {
+  const par = parent || PARENT_SPAN;
+  return `node "${EMIT}" span start ${RUN} ${type} ${actor} ${target} "${clean(summary)}" --span ${id} --chunk ${CHUNK}` +
+    (taskId ? ` --task ${taskId}` : '') + (par ? ` --parent ${par}` : '');
+}
+function spanEnd(id, result) {
+  return `node "${EMIT}" span end ${RUN} ${id} --result ${result || '<ok|fail|blocked>'}`;
+}
+function telemetry(id, type, actor, target, summary, taskId, parent) {
+  return `Telemetry (fire-and-forget; if a line fails, note it once and carry on):
+  at the very start run: ${spanStart(id, type, actor, target, summary, taskId, parent)}
+  at the very end run:   ${spanEnd(id)}   (ok if you pass, fail if you do not, blocked if blocked)` +
+    (NARRATED ? `
+  narration is on: at each major step (about every few minutes of work) also run
+  ${`node "${EMIT}" ${RUN} thought ${actor} ${target || 'run'} "<one line: what you are doing now and why>" --task ${taskId || '-'} --parent ${id}`}
+  Never put secrets, credentials or file contents in a narration line.` : '');
 }
 
 const LOAD_SCHEMA = {
@@ -87,6 +177,8 @@ const LOAD_SCHEMA = {
     git_root: { type: 'string' }, project_path: { type: 'string' },
     chunk_branch: { type: 'string' }, base_branch: { type: 'string' },
     allow_deploy: { type: 'boolean' }, profile: { type: 'string' },
+    model_cap: { enum: TIERS }, allowed_roles: { type: 'array', items: { type: 'string' } },
+    extra_gates: { type: 'array', items: { type: 'string' } }, telemetry: { type: 'string' },
     tasks: {
       type: 'array', items: {
         type: 'object', required: ['id', 'role', 'model', 'description'],
@@ -102,11 +194,33 @@ const LOAD_SCHEMA = {
   },
 };
 
+// Once any agent reports a usage limit, nothing new starts: in-flight work finishes or fails on
+// its own, and every task not yet produced is DEFERRED (not failed), so the controller sleeps
+// until the reset and resumes this same chunk without charging those tasks an attempt.
+let LIMITED = null;
+async function call(prompt, opts) {
+  if (LIMITED) return null;
+  try {
+    const r = await agent(prompt, opts);
+    if (r && typeof r === 'object' && isLimitText(r.blocker || r.notes || '')) LIMITED = { by: opts.label, text: String(r.blocker || r.notes).slice(0, 300) };
+    return r;
+  } catch (e) {
+    const msg = String((e && e.message) || e);
+    if (isLimitText(msg)) {
+      LIMITED = { by: opts.label, text: msg.slice(0, 300) };
+      log(`usage limit hit in ${opts.label}; deferring the rest of chunk ${CHUNK}`);
+      return null;
+    }
+    throw e;
+  }
+}
+const deferred = (t, extra) => Object.assign({ task_id: t.id, passed: false, deferred: true, blocker: 'rate_limited', branch: taskBranch(t.id), merged: false }, extra || {});
+
 phase('Load')
-const plan = (await agent(
+const plan = (await call(
   `Read the /albert run store and return the chunk's tasks as structured JSON. Do NOT implement anything.
 Run dir: ${RUN_DIR}
-1. Read ${RUN_DIR}\\tasks.json (strip a leading BOM before JSON.parse), ${RUN_DIR}\\project.json, ${RUN_DIR}\\goal.md.
+1. Read ${RUN_DIR}/tasks.json (strip a leading BOM before JSON.parse), ${RUN_DIR}/project.json, ${RUN_DIR}/goal.md.
 2. Return only the tasks whose "chunk" === "${CHUNK}" and whose status is not already "done".
    For each: id; role (copy VERBATIM, do not normalize or "correct" it); model (default "sonnet" if
    absent); description (from "description" or "title");
@@ -116,9 +230,17 @@ Run dir: ${RUN_DIR}
    no commands, treat kind as "design").
 3. git_root and project_path from project.json. base_branch from tasks.json/goal.md. profile from goal.md/tasks.json.
    chunk_branch = "harness/${RUN}-${CHUNK}". allow_deploy from goal.md (default false).
+4. From goal.md's "## Roles" and "## Policy" sections, if present: model_cap (haiku|sonnet|opus),
+   allowed_roles (comma list), extra_gates (comma list), telemetry (summaries|narrated|verbose).
+   Omit any that are absent.
 Return the LOAD schema object exactly.`,
   { label: 'load', phase: 'Load', schema: LOAD_SCHEMA, effort: 'low' }
 )) || {};
+
+const MODEL_CAP = TIERS.includes(plan.model_cap) ? plan.model_cap : 'opus';
+const ALLOWED_ROLES = Array.isArray(plan.allowed_roles) && plan.allowed_roles.length ? plan.allowed_roles.map(normalizeRole) : null;
+const EXTRA_GATES = Array.isArray(plan.extra_gates) ? plan.extra_gates : [];
+const NARRATED = plan.telemetry === 'narrated' || plan.telemetry === 'verbose';
 
 const tasks = (plan.tasks || []).filter(Boolean);
 if (!tasks.length) { log(`chunk ${CHUNK}: nothing to do`); return { chunk: CHUNK, results: [] }; }
@@ -137,12 +259,12 @@ const WT_SCHEMA = {
       properties: { task_id: { type: 'string' }, path: { type: 'string' }, branch: { type: 'string' } } } },
   },
 };
-const wtPlan = (await agent(
+const wtPlan = (await call(
   `Create one git worktree per task, SERIALLY (never run two 'git worktree add' at once). Repo git root: ${GIT}.
 First ensure the chunk branch exists: from ${GIT}, if branch "${CHUNK_BRANCH}" is missing,
   git branch "${CHUNK_BRANCH}" "${BASE}"  (create the ref without checking it out).
 Then for each task id below, create a worktree on a NEW SIBLING branch off "${CHUNK_BRANCH}":
-  git -C "${GIT}" worktree add "<repo_parent>\\.hx-wt\\${RUN}-${CHUNK}-<id>" -b "${CHUNK_BRANCH}--<id>" "${CHUNK_BRANCH}"
+  git -C "${GIT}" worktree add "<repo_parent>/.hx-wt/${RUN}-${CHUNK}-<id>" -b "${CHUNK_BRANCH}--<id>" "${CHUNK_BRANCH}"
 where <repo_parent> is the folder CONTAINING the repo, so ".hx-wt" is a sibling of the repo and never nests inside it.
 If a branch "${CHUNK_BRANCH}--<id>" already exists from a prior run, delete it first (git branch -D) then re-add.
 Task ids: ${tasks.map((t) => t.id).join(', ')}.
@@ -160,7 +282,7 @@ const VERDICT = {
 };
 const GATE = { type: 'object', required: ['pass'], properties: { pass: { type: 'boolean' }, notes: { type: 'string' } } };
 
-function producePrompt(t, w, model) {
+function producePrompt(t, w, model, sid) {
   // Every role-dependent decision below uses the CANONICAL role, never the raw string.
   // Routing is deliberately tolerant (loop-devops, infra and ops all reach loop-devops), so a
   // safety check comparing the raw value would let "role":"loop-devops" reach the deploy
@@ -173,14 +295,16 @@ Implement it, then run its verify commands as your own check: ${(t.verify_comman
 Expect: ${t.expect || 'commands exit 0'}. Commit your work on branch ${w.branch} inside this worktree.
 ${role === 'devops' && !plan.allow_deploy ? 'DEPLOY GUARDRAIL: allow_deploy is false. Stage only, do NOT deploy/migrate/rotate. Return blocker "awaiting-deploy-approval".' : ''}
 ${isDesign(t) ? `DESIGN TASK. The evidence is VISUAL, not an exit code. Start the project's dev server, open the affected route, and capture a screenshot at a desktop width and a narrow width. Your work is not done until a screenshot SHOWS the change rendering correctly. Also run a Lighthouse accessibility pass and do not regress the score. Put the screenshot paths and the a11y score in "evidence".${(t.verify_commands || []).length ? '' : ' There are no verify commands for this task, so the screenshots ARE the verification.'}` : ''}
-Telemetry: at start run: ${emit('producer.dispatched', 'controller', agentFor(t), t.id + ': ' + t.description, t.id)}
+${telemetry(sid, 'producer.run', agentFor(t), t.id, t.id + ': ' + t.description, t.id)}
+If you stop because of a usage or rate limit, return blocker set to the exact limit message.
 Return {passed, commit, blocker, evidence}.`;
 }
-function verifyPrompt(t, w) {
+function verifyPrompt(t, w, sid) {
   return `Independently verify task ${t.id} from a CLEAN state inside worktree ${w.path} (cd there). Trust only your own evidence.
 Re-run: ${(t.verify_commands || []).join(' && ') || '(none)'}. Expect: ${t.expect || 'exit 0'}.
 ${isDesign(t) ? 'This is a DESIGN task, so exit codes are not sufficient and an empty command list is not a pass. Re-take the screenshot yourself at a desktop and a narrow width, confirm it shows what "Expect" describes, and re-run the Lighthouse accessibility check to confirm no regression. If you cannot render the page, that is a FAIL with blocker "could not render", never a pass by default.' : ''}
-Telemetry: at end run: ${emit('verify.result', 'loop-verifier-dev', 'controller', t.id + ' verify', t.id)}
+${telemetry(sid, 'verify.run', 'loop-verifier-dev', t.id, t.id + ' verify', t.id)}
+Also at the end run: ${emit('verify.result', 'loop-verifier-dev', 'controller', t.id + ' verify <PASS|FAIL>', t.id)}
 Return {passed, blocker, evidence}.`;
 }
 
@@ -188,78 +312,73 @@ Return {passed, blocker, evidence}.`;
 // file are not written blind. Only runs when there are passed in-chunk dep branches.
 async function mergeDepsIntoWorktree(t, w, depBranches) {
   if (!depBranches.length) return true;
-  const r = await agent(
+  const r = await call(
     `Inside git worktree ${w.path} (cd there), merge these dependency branches so this task builds on their work, one at a time: ${depBranches.join(', ')}. For each: git merge --no-edit <branch>; resolve any conflict keeping both intents, commit. Return {pass, notes}.`,
     { label: `deps:${t.id}`, phase: 'Execute', schema: GATE, agentType: 'loop-worker', effort: 'low' });
   return !!(r && r.pass);
 }
 
-// produce+verify with ONE escalation up the model tier ladder on a verify failure.
+// produce+verify with ONE escalation up the model tier ladder on a verify failure, never past
+// the project's model_cap.
 async function produceAndVerify(t, w) {
-  const start = Math.max(0, TIERS.indexOf(t.model || 'sonnet'));
-  for (let step = 0; step < 2; step++) {
-    const model = TIERS[Math.min(start + step, TIERS.length - 1)];
-    const prod = await agent(producePrompt(t, w, model),
+  const ladder = tierLadder(t.model, MODEL_CAP);
+  let last = ladder[0];
+  for (const model of ladder) {
+    last = model;
+    const sid = spanId('p', CHUNK, t.id, model);
+    const prod = await call(producePrompt(t, w, model, sid),
       { label: `produce:${t.id}@${model}`, phase: 'Execute', schema: VERDICT, agentType: agentFor(t), model });
+    if (LIMITED) return { deferred: true };
     if (prod && prod.blocker === 'awaiting-deploy-approval') return { passed: false, model_used: model, blocker: prod.blocker };
-    const ver = await agent(verifyPrompt(t, w),
+    const ver = await call(verifyPrompt(t, w, spanId('v', CHUNK, t.id, model)),
       { label: `verify:${t.id}`, phase: 'Execute', schema: VERDICT, agentType: 'loop-verifier-dev', effort: 'high' });
+    if (LIMITED) return { deferred: true };
     if (ver && ver.passed) return { passed: true, model_used: model, evidence: (ver.evidence || []).concat((prod && prod.evidence) || []), commit: prod && prod.commit };
-    if (start + step + 1 >= TIERS.length) return { passed: false, model_used: model, blocker: (ver && ver.blocker) || 'verify failed at top tier' };
+    if (model === ladder[ladder.length - 1]) {
+      return { passed: false, model_used: model, blocker: (ver && ver.blocker) || (model === MODEL_CAP && model !== 'opus' ? `verify failed at the project's model cap (${MODEL_CAP})` : 'verify failed at top tier') };
+    }
     // else: escalate one tier and retry once
   }
-  return { passed: false, model_used: TIERS[Math.min(start + 1, TIERS.length - 1)], blocker: 'verify failed' };
+  return { passed: false, model_used: last, blocker: 'verify failed' };
 }
 
-// Gates + QA (dev) or the skeptic (research). A dead (null) critic counts as a FAIL, never a pass.
+// Gates + QA (dev) or the skeptic (research). A dead (null) critic counts as a FAIL, never a pass,
+// EXCEPT when it died of a usage limit: then signoff returns null and the task is deferred.
 async function signoff(t, w) {
   if (IS_RESEARCH) {
-    const sk = await agent(
-      `Try to REFUTE task ${t.id}'s claimed result in worktree ${w.path}; reject-if-uncertain. Telemetry at end: ${emit('skeptic.result', 'loop-skeptic-research', 'controller', t.id + ' skeptic', t.id)}. Return {pass:true only if you CANNOT refute, notes}.`,
+    const sk = await call(
+      `Try to REFUTE task ${t.id}'s claimed result in worktree ${w.path}; reject-if-uncertain.
+${telemetry(spanId('k', CHUNK, t.id), 'skeptic.run', 'loop-skeptic-research', t.id, t.id + ' skeptic', t.id)}
+Also at the end run: ${emit('skeptic.result', 'loop-skeptic-research', 'controller', t.id + ' skeptic <PASS|FAIL>', t.id)}. Return {pass:true only if you CANNOT refute, notes}.`,
       { label: `skeptic:${t.id}`, phase: 'Execute', schema: GATE, agentType: 'loop-skeptic-research', effort: 'high' });
+    if (LIMITED) return null;
     return !!(sk && sk.pass);
   }
-  // Resolve each requested gate to a reviewer. A gate is one of two things and they must not
-  // be confused: the NAME OF A REVIEWER ("code-reviewer"), or a project-specific ASSERTION
-  // the diff must satisfy ("no-em-en-dashes", "prerender-intact"). Measured on the real store,
-  // assertions are the majority: 23 of 42 requested gates. Both used to be silently dropped
-  // unless they exactly matched an agent name, so a task could ask for a design review, or for
-  // "seo-config-intact", and ship with neither checked. Now an assertion is handed to a
-  // reviewer as an explicit criterion instead of being discarded or failing the task outright.
-  const requested = (t.gates || []).map(String);
-  const resolved = [];
-  const asCriteria = [];
-  for (const g of requested) {
-    const key = g.trim().toLowerCase();
-    const mapped = GATE_AGENTS.includes(key) ? key : GATE_ALIAS[key];
-    if (mapped) resolved.push({ gate: g, agentType: mapped, criterion: null });
-    else {
-      resolved.push({ gate: g, agentType: 'code-reviewer', criterion: g });
-      asCriteria.push(g);
-    }
-  }
-  // A design task always gets a design review, even if the plan forgot to ask for one.
-  if (isDesign(t) && !resolved.some((r) => r.agentType === 'loop-designer')) {
-    resolved.push({ gate: 'design-review', agentType: 'loop-designer', criterion: null });
-  }
+  const resolved = resolveGates(t, EXTRA_GATES);
+  const asCriteria = resolved.filter((r) => r.criterion).map((r) => r.gate);
   if (asCriteria.length) {
     log(`task ${t.id}: gate(s) ${asCriteria.join(', ')} are not reviewer names, checking them as explicit criteria via code-reviewer`);
   }
   const gateResults = await parallel(resolved.map((r) => () =>
-    agent(`Review task ${t.id}'s diff in worktree ${w.path} (cd there) for the "${r.gate}" gate.
+    call(`Review task ${t.id}'s diff in worktree ${w.path} (cd there) for the "${r.gate}" gate.
 ${r.criterion
   ? `"${r.criterion}" is a PROJECT-SPECIFIC CONSTRAINT, not a review speciality. Work out what it requires from the task, the repo's conventions and its CLAUDE.md, then check the diff against exactly that one constraint. Judge only this constraint; other reviewers cover the rest. If you genuinely cannot determine what it means, return pass:false with notes saying so rather than guessing.`
   : r.agentType === 'loop-designer'
     ? 'This is a VISUAL review: render the affected page, look at it at a desktop and a narrow width, and judge the RENDERED result, not just the diff. Confirm the project design system, spacing and color scheme were not altered beyond what the task asked for, and that the accessibility score did not regress.'
     : `Review as ${r.agentType}.`}
-Telemetry at end: ${emit('gate.result', r.agentType, 'controller', t.id + ' ' + r.gate, t.id)}. Return {pass, notes}.`,
+${telemetry(spanId('g', CHUNK, t.id, r.gate), 'gate.run', r.agentType, t.id, t.id + ' ' + r.gate, t.id)}
+Also at the end run: ${emit('gate.result', r.agentType, 'controller', t.id + ' ' + r.gate + ' <PASS|FAIL>', t.id)}. Return {pass, notes}.`,
       { label: `gate:${t.id}:${r.gate}`, phase: 'Execute', schema: GATE, agentType: r.agentType, effort: 'high' })));
   // Every requested gate is now represented in `resolved`, so a dead critic still counts as a
   // fail (gateResults holds a null) and nothing passes by being unrecognized.
   const gatesPass = gateResults.length === resolved.length && gateResults.every((r) => r && r.pass);
-  const qa = await agent(
-    `QA task ${t.id} in worktree ${w.path}: exercise real user journeys and edge cases beyond its narrow verify. Telemetry at end: ${emit('qa.result', 'loop-qa', 'controller', t.id + ' qa', t.id)}. Return {pass, notes}.`,
+  if (LIMITED) return null;
+  const qa = await call(
+    `QA task ${t.id} in worktree ${w.path}: exercise real user journeys and edge cases beyond its narrow verify.
+${telemetry(spanId('q', CHUNK, t.id), 'qa.run', 'loop-qa', t.id, t.id + ' qa', t.id)}
+Also at the end run: ${emit('qa.result', 'loop-qa', 'controller', t.id + ' qa <PASS|FAIL>', t.id)}. Return {pass, notes}.`,
     { label: `qa:${t.id}`, phase: 'Execute', schema: GATE, agentType: 'loop-qa', effort: 'high' });
+  if (LIMITED) return null;
   return gatesPass && !!(qa && qa.pass);
 }
 
@@ -272,16 +391,22 @@ function runTask(t) {
   if (state.get(t.id) === 'visiting') return Promise.resolve({ task_id: t.id, passed: false, blocker: 'dependency cycle', branch: taskBranch(t.id), merged: false });
   state.set(t.id, 'visiting');
   const p = (async () => {
+    if (ALLOWED_ROLES && !ALLOWED_ROLES.includes(normalizeRole(t.role))) {
+      return { task_id: t.id, passed: false, blocker: `role "${t.role}" is not allowed in this project (allowed: ${ALLOWED_ROLES.join(', ')})`, branch: taskBranch(t.id), merged: false };
+    }
     const deps = (t.depends_on || []).filter((d) => byId.has(d)).map((d) => byId.get(d));
     const depResults = await Promise.all(deps.map(runTask));
+    if (LIMITED || depResults.some((r) => r && r.deferred)) return deferred(t);
     if (depResults.some((r) => !r || !r.passed)) return { task_id: t.id, passed: false, blocker: 'in-chunk dependency failed', branch: taskBranch(t.id), merged: false };
     const w = wt.get(t.id);
     if (!w || String(w.path).startsWith('ERROR')) return { task_id: t.id, passed: false, blocker: 'no worktree', branch: taskBranch(t.id), merged: false };
     const okDeps = await mergeDepsIntoWorktree(t, w, depResults.map((r) => r.branch).filter(Boolean));
     if (!okDeps) return { task_id: t.id, passed: false, blocker: 'could not merge deps into worktree', branch: w.branch, merged: false };
     const pv = await produceAndVerify(t, w);
+    if (pv.deferred) return deferred(t, { branch: w.branch });
     if (!pv.passed) return { task_id: t.id, passed: false, model_used: pv.model_used, blocker: pv.blocker, branch: w.branch, merged: false, evidence: pv.evidence };
     const signed = await signoff(t, w);
+    if (signed === null && LIMITED) return deferred(t, { branch: w.branch, produced: true, model_used: pv.model_used });
     return { task_id: t.id, passed: signed, model_used: pv.model_used, blocker: signed ? null : 'gates/QA withheld sign-off', branch: w.branch, merged: false, evidence: pv.evidence };
   })();
   running.set(t.id, p);
@@ -300,22 +425,30 @@ let merged = { merged: [], conflicts: [] };
 if (toMerge.length) {
   const MERGE_SCHEMA = { type: 'object', required: ['merged'], properties: {
     merged: { type: 'array', items: { type: 'string' } }, conflicts: { type: 'array', items: { type: 'string' } } } };
-  merged = (await agent(
+  merged = (await call(
     `Merge these task branches into "${CHUNK_BRANCH}" in ${GIT}, ONE AT A TIME in this exact order (never in parallel): ${toMerge.join(', ')}.
 For each: git -C "${GIT}" checkout "${CHUNK_BRANCH}"; git -C "${GIT}" merge --no-ff --no-edit <branch>. On a conflict, resolve it against the updated chunk branch (keep both tasks' intent), commit, continue. Telemetry per merge: ${emit('merge', 'controller', CHUNK_BRANCH, 'merged a task branch', '')}.
 Return {merged:[branch...], conflicts:[branch that needed manual help...]}.`,
     { label: 'merge', phase: 'Merge', schema: MERGE_SCHEMA, agentType: 'loop-worker', effort: 'high' })) || { merged: [], conflicts: [] };
 }
 const mergedSet = new Set(merged.merged || []);
-for (const r of results) r.merged = !!(r.branch && mergedSet.has(r.branch));
+for (const r of results) {
+  r.merged = !!(r.branch && mergedSet.has(r.branch));
+  // A task that passed but could not merge because the limit hit first is deferred too: the
+  // controller re-runs it after the reset rather than recording a pass that never landed.
+  if (LIMITED && r.passed && !r.merged) Object.assign(r, { passed: false, deferred: true, blocker: 'rate_limited (passed, merge deferred)' });
+}
 
 phase('Cleanup')
 // Always runs (even if nothing merged), so leftover worktrees and task branches never break a retry.
-await agent(
-  `Clean up this chunk's scratch git state in ${GIT}. 1) Remove every worktree whose path contains ".hx-wt\\${RUN}-${CHUNK}-": from 'git -C "${GIT}" worktree list', for each match run git -C "${GIT}" worktree remove --force <path>; then git -C "${GIT}" worktree prune. 2) Delete every task branch matching "${CHUNK_BRANCH}--*": git -C "${GIT}" branch -D <branch> (they are either merged into ${CHUNK_BRANCH} already or are discarded failed attempts). Do NOT delete "${CHUNK_BRANCH}" itself. Return a one-line summary.`,
+// Cleanup is skipped under a usage limit (it would fail too), and the controller re-runs this
+// chunk after the reset, whose worktree step deletes stale branches before re-adding them.
+if (!LIMITED) await call(
+  `Clean up this chunk's scratch git state in ${GIT}. 1) Remove every worktree whose path contains ".hx-wt/${RUN}-${CHUNK}-": from 'git -C "${GIT}" worktree list', for each match run git -C "${GIT}" worktree remove --force <path>; then git -C "${GIT}" worktree prune. 2) Delete every task branch matching "${CHUNK_BRANCH}--*": git -C "${GIT}" branch -D <branch> (they are either merged into ${CHUNK_BRANCH} already or are discarded failed attempts). Do NOT delete "${CHUNK_BRANCH}" itself. Return a one-line summary.`,
   { label: 'cleanup', phase: 'Cleanup', effort: 'low' });
 
-log(`chunk ${CHUNK}: ${results.filter((r) => r.passed).length}/${results.length} passed, ${(merged.merged || []).length} merged`);
+const deferredCount = results.filter((r) => r.deferred).length;
+log(`chunk ${CHUNK}: ${results.filter((r) => r.passed).length}/${results.length} passed, ${(merged.merged || []).length} merged` + (deferredCount ? `, ${deferredCount} deferred by a usage limit` : ''));
 // A misrouted role is a planning bug that silently costs you a specialist, so say it out loud
 // and hand it back to the controller rather than letting it hide in a green chunk.
 if (roleWarnings.length) {
@@ -323,19 +456,4 @@ if (roleWarnings.length) {
     log(`task ${w.task_id}: unroutable role "${w.role}", fell back to ${w.fell_back_to}. Fix the role in tasks.json (bare noun: worker|designer|data-scientist|researcher|devops).`);
   }
 }
-return { chunk: CHUNK, results, role_warnings: roleWarnings };
-
-// --- helpers ---
-function topoOrder(list) {
-  const seen = new Set(), out = [], id2 = new Map(list.map((t) => [t.id, t]));
-  function visit(t, stack) {
-    if (!t || seen.has(t.id) || stack.has(t.id)) return; // stack guard drops back-edges on a cycle
-    stack.add(t.id);
-    for (const d of (t.depends_on || [])) if (id2.has(d)) visit(id2.get(d), stack);
-    stack.delete(t.id);
-    seen.add(t.id);
-    out.push(t.id);
-  }
-  for (const t of list) visit(t, new Set());
-  return out;
-}
+return { chunk: CHUNK, results, role_warnings: roleWarnings, rate_limited: !!LIMITED, limit_text: LIMITED ? LIMITED.text : null };

@@ -6,6 +6,14 @@ Env overrides (all optional, mainly for tests against demo data):
                        matching install.ps1's ProjectsDir default)
   ALBERT_INBOX_MJS     path to _inbox.mjs (default: the installed copy in the store dir,
                        falling back to the repo copy)
+  ALBERT_WORKSPACE_ROOT  customers, projects and boards (default: ~/.claude/albert-workspace)
+  ALBERT_AGENTS_DIR      the roster, for the product team's persona prompts (default: harness/agents)
+  ALBERT_DISPATCH_MODE   how start_albert_run starts work:
+                         "cards"  - put a READY card on the project's board; the dispatcher
+                                    (the Docker runner or `node _dispatch.mjs run`) launches it
+                         "window" - open a visible Claude Code window (Windows) or a detached
+                                    tmux session (Linux, macOS), the 1.x behaviour
+                       Default: "cards" when a workspace exists, else "window".
 """
 
 import json
@@ -25,7 +33,29 @@ if not INBOX_MJS.exists():
     if _repo_copy.exists():
         INBOX_MJS = _repo_copy
 
+WORKSPACE_ROOT = Path(
+    os.environ.get("ALBERT_WORKSPACE_ROOT") or CLAUDE_DIR / "albert-workspace"
+)
+
+
+def _runtime_module(name):
+    """Installed copy in the store dir first, then the repo copy (same rule as _inbox.mjs)."""
+    installed = STORE_ROOT / name
+    return installed if installed.exists() else REPO_ROOT / "harness" / "runtime" / name
+
+
+WORKSPACE_MJS = _runtime_module("_workspace.mjs")
+DISPATCH_MJS = _runtime_module("_dispatch.mjs")
+DISPATCH_MODE = os.environ.get("ALBERT_DISPATCH_MODE") or (
+    "cards" if (WORKSPACE_ROOT / "workspace.json").exists() else "window"
+)
+
+# The product team's personas live with the rest of the roster, so the chat and the console's
+# fleet agree on who they are. Docker copies harness/agents next to chat/.
+AGENTS_DIR = Path(os.environ.get("ALBERT_AGENTS_DIR") or REPO_ROOT / "harness" / "agents")
+
 LAUNCH_PS1 = CHAT_DIR / "launch_run.ps1"
+LAUNCH_SH = CHAT_DIR / "launch_run.sh"
 SYSTEM_PROMPT_PATH = CHAT_DIR / "system_prompt.md"
 
 # A message sent to a run in one of these states would sit in the inbox forever:

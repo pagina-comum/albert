@@ -1,6 +1,6 @@
 'use strict';
 
-/* ALBERT CONSOLE frontend. Vanilla JS, no dependencies.
+/* Console frontend (AMALIA CONSOLE by default; the name is a setting, see BRAND). Vanilla JS, no dependencies.
    All dynamic text flows through esc() + textContent; no innerHTML with data. */
 
 /* PRIVACY CONTRACT (Claude Code sessions).
@@ -36,13 +36,30 @@ function el(tag, cls, text) {
 // The harness emits the orchestrator as "controller"; older data says "chief". Resolve all
 // spellings to one id so lookups, filters and heartbeats agree.
 const ALBERT_ID = 'albert';
+// The visible name, from /brand.js (ALBERT_BRAND_NAME on the server). The internal id stays
+// 'albert': it keys events, looks and run files written under that name.
+const BRAND = Object.assign({ name: 'Amalia', acronym: 'A.M.A.L.I.A.', expansion: '' }, window.AlbertBrand || {});
+(function applyBrand() {
+  const upper = String(BRAND.name).toUpperCase();
+  document.title = upper + ' CONSOLE';
+  const word = document.getElementById('brandWord');
+  if (word) word.textContent = upper;
+  const wm = document.querySelector('.wordmark');
+  if (wm) wm.setAttribute('aria-label', BRAND.name + ' Console');
+  for (const n of document.querySelectorAll('[data-brand]')) {
+    n.textContent = (n.dataset.brand === 'acronym' ? BRAND.acronym : upper) + (n.dataset.brandSuffix || '');
+  }
+  for (const n of document.querySelectorAll('#chatDock, #chatFrame')) {
+    n.setAttribute(n.id === 'chatDock' ? 'aria-label' : 'title', BRAND.name + ' Chat');
+  }
+})();
 const ALBERT_ALIASES = new Set(['albert', 'chief', 'controller', 'orchestrator']);
 function canonAgent(name) {
   const n = String(name || '').toLowerCase().trim();
   return ALBERT_ALIASES.has(n) ? ALBERT_ID : String(name || '');
 }
 function displayAgent(name) {
-  return canonAgent(name) === ALBERT_ID ? 'A.L.B.E.R.T.' : String(name || '').replace(/^loop-/, '').toUpperCase();
+  return canonAgent(name) === ALBERT_ID ? BRAND.acronym : String(name || '').replace(/^loop-/, '').toUpperCase();
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -140,6 +157,7 @@ const state = {
   lastSeen: new Map(),  // agent name -> ms of last appearance in a HARNESS feed
   view: 'graph',
   commsRunId: null,
+  commsRunPinned: false,
   commsFilter: 'all',
   commsAgent: null,
   sessionsSel: null,    // selected HARNESS run id (runs and sessions are different nouns)
@@ -172,6 +190,13 @@ function normEvent(raw, runId) {
     task_id: esc(raw.task_id || ''),
     iteration: raw.iteration,
     summary: esc(raw.summary || ''),
+    // 2.0 span fields: a start without its end means that actor is working right now, exactly,
+    // instead of being inferred from a time window.
+    span_id: esc(raw.span_id || ''),
+    parent_id: esc(raw.parent_id || ''),
+    phase: esc(raw.phase || ''),
+    span_status: esc(raw.span_status || ''),
+    duration_ms: Number.isFinite(Number(raw.duration_ms)) ? Number(raw.duration_ms) : null,
     ledger: false,
   };
 }
@@ -200,6 +225,21 @@ function ledgerToEvents(rows, runId) {
   }));
 }
 
+// Span types are "<what>.run"; the badge has room for about eight characters.
+const SPAN_LABELS = { producer: 'BUILD', planner: 'PLAN', verify: 'VERIFY', gate: 'GATE', qa: 'QA', cleanup: 'CLEAN', scribe: 'SCRIBE', agent: 'AGENT', wake: 'WAKE', chunk: 'CHUNK', skeptic: 'SKEPTIC' };
+function spanLabel(type) {
+  const k = String(type).replace(/\.run$/, '');
+  return SPAN_LABELS[k] || k.toUpperCase().slice(0, 7);
+}
+
+// "ok in 3m 12s" for a span end that carries no summary of its own.
+function spanEndText(ev) {
+  const d = ev.duration_ms;
+  let dur = '';
+  if (d != null) dur = d < 60000 ? ` in ${Math.max(1, Math.round(d / 1000))}s` : ` in ${Math.floor(d / 60000)}m ${Math.round((d % 60000) / 1000)}s`;
+  return (ev.span_status || 'ended') + dur;
+}
+
 function badgeFor(ev) {
   if (ev.isSession) return ['SESSION', 'b-session'];
   if (ev.ledger) return ['LEDGER', 'b-ledger'];
@@ -221,7 +261,20 @@ function badgeFor(ev) {
   if (t === 'checkpoint') return ['CKPT', 'b-gold'];
   if (t === 'notify') return ['NOTIFY', 'b-dim'];
   if (t === 'test.ping') return ['PING', 'b-dim'];
-  return [t.toUpperCase().slice(0, 10), 'b-dim'];
+  if (t === 'thought') return ['THINK', 'b-think'];
+  if (t === 'run.sleeping') return ['SLEEP', 'b-sleep'];
+  if (t === 'run.resumed') return ['RESUME', 'b-verify'];
+  if (t === 'run.queued') return ['QUEUED', 'b-dim'];
+  if (t === 'run.started') return ['START', 'b-dispatch'];
+  if (t === 'run.done' || t === 'run.completed') return ['RUN DONE', 'b-verify'];
+  if (t === 'task.escalated') return ['ESCALATE', 'b-gold'];
+  if (t === 'chat.msg') return ['YOU', 'b-session'];
+  if (t === 'chat.reply') return ['REPLY', 'b-session'];
+  if (ev.phase === 'start') return [spanLabel(t) + ' >', 'b-dispatch'];
+  if (ev.phase === 'end') return [spanLabel(t) + ' <', ev.span_status === 'ok' ? 'b-verify' : ev.span_status === 'rate_limited' ? 'b-sleep' : 'b-error'];
+  // Unknown types keep their last segment only: the badge is a fixed 74px slot, and
+  // the full type is still in the row's title for anyone who needs it.
+  return [t.split('.').pop().toUpperCase().slice(0, 8), 'b-dim'];
 }
 
 function filterCat(ev) {
@@ -230,7 +283,8 @@ function filterCat(ev) {
   // previous membership and never gain session rows.
   if (ev.isSession) return 'sessions';
   if (ev.ledger) return /pass|done|fail/.test(t) ? 'verify' : 'system';
-  if (t.endsWith('.dispatched') || t === 'task.picked' || t === 'plan.created') return 'dispatch';
+  if (t.endsWith('.dispatched') || t === 'task.picked' || t === 'plan.created' || ev.phase === 'start') return 'dispatch';
+  if (ev.phase === 'end') return ev.span_status === 'ok' ? 'verify' : 'gate';
   if (t === 'verify.result' || t === 'task.done' || t === 'task.failed') return 'verify';
   if (t === 'gate.result') return 'gate';
   if (t === 'qa.result' || t === 'skeptic.result') return 'qa';
@@ -260,6 +314,13 @@ function setFeed(runId, detail) {
   } else {
     feed = ledgerToEvents(detail.ledger, runId).reverse(); // synthesize so COMMS is never empty
   }
+  // Newest first by timestamp, not file order: the async tracing hook can append a line a
+  // moment after a later one. Stable, and undated rows keep their place at the bottom.
+  feed = feed.map((ev, i) => [ev, i]).sort((a, b) => {
+    const am = a[0].ms, bm = b[0].ms;
+    if (am == null || bm == null) return (am == null) - (bm == null) || a[1] - b[1];
+    return bm - am || a[1] - b[1];
+  }).map((x) => x[0]);
   state.feeds.set(runId, feed.slice(0, FEED_CAP));
   for (const ev of feed) { touchAgent(ev.actor, ev.ms); touchAgent(ev.target, ev.ms); }
 }
@@ -547,6 +608,10 @@ function computeRunWorking(runId) {
   const runActive = (st === 'running' || st === 'checkpoint') && newest && (now - newest.ms < ALBERT_ACTIVE_MS);
   if (!runActive) return working;
 
+  // Spans first: an actor inside a started-but-not-ended span is working, however long the
+  // work takes. Only pre-2.0 dispatches fall back to the time-window guess below.
+  for (const name of openSpanActors(feed, now)) working.add(name);
+
   const laterActors = new Set();
   const decided = new Set();
   for (const ev of feed) { // newest first: laterActors = actors of strictly newer events
@@ -563,6 +628,22 @@ function computeRunWorking(runId) {
   }
   working.add(ALBERT_ID);
   return working;
+}
+
+// Open spans in a newest-first feed. A start is open until an end with its span id appears;
+// SPAN_MAX_MS still bounds it, so a span whose end line was lost cannot glow for days.
+const SPAN_MAX_MS = 6 * 60 * 60 * 1000;
+function openSpanActors(feed, now) {
+  const ended = new Set();
+  const open = new Set();
+  for (const ev of feed) {
+    if (!ev.span_id) continue;
+    if (ev.phase === 'end') ended.add(ev.span_id);
+    else if (ev.phase === 'start' && !ended.has(ev.span_id) && ev.actor && ev.ms != null && now - ev.ms < SPAN_MAX_MS) {
+      if (ev.type !== 'wake' && ev.type !== 'chunk.run') open.add(ev.actor);
+    }
+  }
+  return open;
 }
 
 // Session working set: the SAME dispatched-without-recent-return rule, read from the
@@ -879,7 +960,7 @@ function graphAgentNodes(index) {
 function applyRoster(list) {
   const agents = Array.isArray(list) ? list.slice() : [];
   if (!agents.some((a) => a && a.name === ALBERT_ID)) {
-    agents.unshift({ name: ALBERT_ID, class: 'orchestrator', role: 'Agentic Loop Broker for Execution, Reasoning & Tasking', model: 'session', tools: [] });
+    agents.unshift({ name: ALBERT_ID, class: 'orchestrator', role: BRAND.expansion || 'Orchestrator', model: 'session', tools: [] });
   }
   state.roster = agents.filter((a) => a && a.name);
   state.byName = new Map(state.roster.map((a) => [a.name, a]));
@@ -889,7 +970,8 @@ function applyRuns(payload) {
   if (!payload) return;
   state.activeRunId = payload.active_run_id || null;
   state.runs = Array.isArray(payload.runs) ? payload.runs : [];
-  if (!state.commsRunId || !state.runs.some((r) => r.id === state.commsRunId)) {
+  // Follow the active run (a new one started) unless you picked a run in the selector.
+  if (!state.commsRunPinned || !state.commsRunId || !state.runs.some((r) => r.id === state.commsRunId)) {
     state.commsRunId = state.activeRunId || (state.runs[0] && state.runs[0].id) || null;
   }
   if (!state.sessionsSel || !state.runs.some((r) => r.id === state.sessionsSel)) {
@@ -912,6 +994,10 @@ function pillFor(status) {
   const s = String(status || '').toLowerCase();
   if (s === 'running') return ['RUNNING', 'p-run'];
   if (s === 'checkpoint') return ['CHECKPOINT', 'p-gold'];
+  if (s === 'sleeping') return ['SLEEPING', 'p-sleep'];
+  if (s === 'queued') return ['QUEUED', 'p-dim'];
+  if (s === 'awaiting_deploy_approval' || s === 'needs_you') return ['NEEDS YOU', 'p-gold'];
+  if (s === 'stuck' || s === 'budget_exhausted') return [s.replace('_', ' ').toUpperCase(), 'p-err'];
   if (s === 'done' || s === 'complete' || s === 'completed' || s === 'merged') return [s.toUpperCase(), 'p-ok'];
   if (s === 'failed' || s === 'error' || s === 'stopped' || s === 'aborted') return [s.toUpperCase(), 'p-err'];
   if (!s) return ['UNKNOWN', 'p-dim'];
@@ -1148,29 +1234,79 @@ function renderTopbar() {
 
 /* ---------------- FLEET ---------------- */
 
+// How an agent looks right now (looks.js animates each mood): working while it holds an open
+// span or dispatch; angry for a few minutes after its work failed or was blocked; happy for a
+// moment after it passed; asleep while its run waits out a usage limit or after half an hour
+// with nothing to do; idle otherwise.
+const MOOD_ANGRY_MS = 4 * 60 * 1000;
+const MOOD_HAPPY_MS = 90 * 1000;
+const MOOD_SLEEP_MS = 30 * 60 * 1000;
+function agentMood(name, isWorking) {
+  const now = Date.now();
+  const run = state.runs.find((r) => r.id === state.activeRunId);
+  if (run && run.status === 'sleeping') return 'sleeping';
+  if (isWorking) return 'working';
+  const feed = state.feeds.get(state.activeRunId) || [];
+  for (const ev of feed) { // newest first
+    if (canonAgent(ev.actor) !== name || ev.ms == null) continue;
+    const verdict = ev.phase === 'end' || /\.result$/.test(ev.type) || ev.type === 'task.failed' || ev.type === 'task.done';
+    if (!verdict) continue;
+    const text = `${ev.span_status || ''} ${(ev.data && ev.data.verdict) || ''} ${ev.type}`;
+    const bad = /\b(fail|failed|blocked|error)\b/i.test(text) && !/rate_limited/.test(text);
+    if (bad && now - ev.ms < MOOD_ANGRY_MS) return 'angry';
+    if (!bad && now - ev.ms < MOOD_HAPPY_MS) return 'happy';
+    break;
+  }
+  const seen = state.lastSeen.get(name);
+  if (!seen || now - seen > MOOD_SLEEP_MS) return 'sleeping';
+  return 'idle';
+}
+const MOOD_PILL = { working: ['WORKING', 'sp-work'], sleeping: ['ASLEEP', 'sp-idle'], angry: ['FAILED', 'sp-err'], happy: ['PASSED', 'sp-ok'], waiting: ['WAITING', 'sp-work'], idle: ['IDLE', 'sp-idle'] };
+
 function agentCard(agent, isWorking) {
   const card = addCorners(el('article', 'agent-card panel' + (isWorking ? ' working' : '')));
   card.dataset.agent = agent.name;
+  card.dataset.cls = agent.class || '';
 
-  const emblem = svg('svg', { class: 'emblem', viewBox: '0 0 64 64', 'aria-hidden': 'true' });
-  emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 28, class: 'emb-ring', fill: 'none' }));
-  emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 22, class: 'emb-dash rot-slow', fill: 'none', 'stroke-dasharray': '3 5' }));
-  const gg = classGlyph(agent.class);
-  gg.setAttribute('transform', 'translate(32 32)');
-  emblem.appendChild(gg);
-  card.appendChild(emblem);
+  // Agents wear their look (looks.js) once it has loaded; the orchestrator is the queen.
+  const looks = window.AlbertLooks;
+  const mood = agentMood(agent.name, isWorking);
+  card.dataset.mood = mood;
+  if (looks && looks.ready) {
+    const wrap = el('div', 'emblem emblem-avatar');
+    wrap.appendChild(looks.avatar(agent.name, { size: 64, cls: agent.class, mood, key: 'fleet:' + agent.name }));
+    card.appendChild(wrap);
+  } else {
+    const emblem = svg('svg', { class: 'emblem', viewBox: '0 0 64 64', 'aria-hidden': 'true' });
+    emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 28, class: 'emb-ring', fill: 'none' }));
+    emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 22, class: 'emb-dash rot-slow', fill: 'none', 'stroke-dasharray': '3 5' }));
+    const gg = classGlyph(agent.class);
+    gg.setAttribute('transform', 'translate(32 32)');
+    emblem.appendChild(gg);
+    card.appendChild(emblem);
+  }
 
   const body = el('div', 'agent-body');
-  body.appendChild(el('h3', 'agent-name', canonAgent(agent.name) === ALBERT_ID ? 'A.L.B.E.R.T.' : agent.name.toUpperCase()));
+  body.appendChild(el('h3', 'agent-name', canonAgent(agent.name) === ALBERT_ID ? BRAND.acronym : agent.name.toUpperCase()));
   body.appendChild(el('p', 'agent-role', agent.role || ''));
 
   const meta = el('div', 'agent-meta');
-  meta.appendChild(el('span', 'status-pill ' + (isWorking ? 'sp-work' : 'sp-idle'), isWorking ? 'WORKING' : 'IDLE'));
+  const [pillText, pillCls] = MOOD_PILL[mood] || MOOD_PILL.idle;
+  meta.appendChild(el('span', 'status-pill ' + pillCls, pillText));
   const hb = el('span', 'hb num', fmtRel(state.lastSeen.get(agent.name)));
   hb.dataset.hb = agent.name;
   meta.appendChild(el('span', 'hb-label', 'HB'));
   meta.appendChild(hb);
   meta.appendChild(modelBadge(agent.model));
+  // One click to everything on record about this agent (OPS > AUDIT).
+  const audit = el('button', 'agent-audit-btn', 'AUDIT');
+  audit.type = 'button';
+  audit.title = 'Audit this agent: prompt, skills, projects, requests in and out';
+  audit.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (window.AlbertViews && window.AlbertViews.audit) window.AlbertViews.audit.open(canonAgent(agent.name));
+  });
+  meta.appendChild(audit);
   body.appendChild(meta);
   card.appendChild(body);
   return card;
@@ -1203,14 +1339,27 @@ function ambientAgents() {
 function ambientCard(a) {
   const card = addCorners(el('article', 'agent-card amb-card panel'));
   card.dataset.ambient = a.agentType;
+  // Session agents act out their state too: busy in the last minute, asleep after half an
+  // hour, idle between. Their runs carry no verdicts, so there is no happy or angry here.
+  const seen = state.sessionSeen.get(a.agentType);
+  const age = seen == null ? Infinity : Date.now() - seen;
+  const mood = age < 60 * 1000 ? 'working' : age > MOOD_SLEEP_MS ? 'sleeping' : 'idle';
+  card.dataset.mood = mood;
 
-  const emblem = svg('svg', { class: 'emblem', viewBox: '0 0 64 64', 'aria-hidden': 'true' });
-  emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 28, class: 'emb-ring', fill: 'none' }));
-  emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 22, class: 'emb-dash rot-slow', fill: 'none', 'stroke-dasharray': '3 5' }));
-  const gg = ambientGlyph();
-  gg.setAttribute('transform', 'translate(32 32) scale(1.15)');
-  emblem.appendChild(gg);
-  card.appendChild(emblem);
+  const looks = window.AlbertLooks;
+  if (looks && looks.ready) {
+    const wrap = el('div', 'emblem emblem-avatar');
+    wrap.appendChild(looks.avatar(a.agentType, { size: 64, cls: 'guest', mood, key: 'fleet:' + a.agentType }));
+    card.appendChild(wrap);
+  } else {
+    const emblem = svg('svg', { class: 'emblem', viewBox: '0 0 64 64', 'aria-hidden': 'true' });
+    emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 28, class: 'emb-ring', fill: 'none' }));
+    emblem.appendChild(svg('circle', { cx: 32, cy: 32, r: 22, class: 'emb-dash rot-slow', fill: 'none', 'stroke-dasharray': '3 5' }));
+    const gg = ambientGlyph();
+    gg.setAttribute('transform', 'translate(32 32) scale(1.15)');
+    emblem.appendChild(gg);
+    card.appendChild(emblem);
+  }
 
   const body = el('div', 'agent-body');
   body.appendChild(el('h3', 'agent-name', a.agentType.toUpperCase()));
@@ -1273,11 +1422,20 @@ function patchFleet() {
     const name = card.dataset.agent;
     const isW = working.has(name);
     card.classList.toggle('working', isW);
+    const mood = agentMood(name, isW);
     const pill = $('.status-pill', card);
     if (pill) {
-      pill.textContent = isW ? 'WORKING' : 'IDLE';
-      pill.className = 'status-pill ' + (isW ? 'sp-work' : 'sp-idle');
+      const [pillText, pillCls] = MOOD_PILL[mood] || MOOD_PILL.idle;
+      pill.textContent = pillText;
+      pill.className = 'status-pill ' + pillCls;
     }
+    // Swap the avatar only when the mood changes, so its animation does not restart each patch.
+    const wrap = $('.emblem-avatar', card);
+    if (wrap && card.dataset.mood !== mood && window.AlbertLooks && window.AlbertLooks.ready) {
+      wrap.textContent = '';
+      wrap.appendChild(window.AlbertLooks.avatar(name, { size: 64, cls: card.dataset.cls || undefined, mood, key: 'fleet:' + name }));
+    }
+    card.dataset.mood = mood;
     const hb = $('[data-hb]', card);
     if (hb) hb.textContent = fmtRel(state.lastSeen.get(name));
   }
@@ -1326,6 +1484,7 @@ function renderCommsChips() {
     }
     sel.addEventListener('change', () => {
       state.commsRunId = sel.value;
+      state.commsRunPinned = sel.value !== state.activeRunId;
       ensureDetail(sel.value).then(renderComms).catch(renderComms);
     });
     selWrap.appendChild(sel);
@@ -1339,7 +1498,7 @@ function feedRow(ev) {
   row.appendChild(el('span', 'badge ' + bcls, blabel));
 
   const route = el('span', 'route');
-  route.appendChild(el('span', 'actor', ev.actor ? (canonAgent(ev.actor) === ALBERT_ID ? 'A.L.B.E.R.T.' : ev.actor) : '-'));
+  route.appendChild(el('span', 'actor', ev.actor ? (canonAgent(ev.actor) === ALBERT_ID ? BRAND.acronym : ev.actor) : '-'));
   route.appendChild(el('span', 'arrow', ' -> '));
   let tcls = 'target';
   if (ev.isSession) {
@@ -1348,15 +1507,16 @@ function feedRow(ev) {
   } else if (state.byName.has(ev.target)) {
     tcls += ' is-agent';
   }
-  route.appendChild(el('span', tcls, ev.target ? (canonAgent(ev.target) === ALBERT_ID ? 'A.L.B.E.R.T.' : ev.target) : '-'));
+  route.appendChild(el('span', tcls, ev.target ? (canonAgent(ev.target) === ALBERT_ID ? BRAND.acronym : ev.target) : '-'));
   row.appendChild(route);
 
   if (ev.iteration != null && Number.isFinite(Number(ev.iteration))) {
     row.appendChild(el('span', 'iter-tag num', 'i' + ev.iteration));
   }
 
-  const sum = el('span', 'summary', ev.summary);
-  sum.title = ev.summary;
+  const text = ev.summary || (ev.phase === 'end' ? spanEndText(ev) : '');
+  const sum = el('span', 'summary', text);
+  sum.title = text;
   row.appendChild(sum);
 
   const rel = el('span', 'rel num', fmtRel(ev.ms));
@@ -2029,7 +2189,7 @@ function buildLink(linksG, node, x, y, L) {
 // rings, and a triangular reactor heart.
 function buildCore(root, L) {
   const core = svg('g', { class: 'core', transform: 'translate(' + L.coreX + ' ' + L.coreY + ')', tabindex: '0', role: 'button' });
-  core.setAttribute('aria-label', 'A.L.B.E.R.T. orchestrator, open comms feed');
+  core.setAttribute('aria-label', BRAND.acronym + ' orchestrator, open comms feed');
   // The boundary circle rides inside the rotating group so its bounding box is
   // symmetric and fill-box rotation stays centered on the core.
   const orbit = svg('g', { class: 'core-orbit rot-slow' });
@@ -2044,10 +2204,19 @@ function buildCore(root, L) {
   core.appendChild(svg('circle', { r: (L.coreR * 0.40).toFixed(1), class: 'core-ring cr3', fill: 'none' }));
   const heart = svg('g', { class: 'core-heart-g', filter: 'url(#glow)' });
   heart.appendChild(svg('circle', { r: (L.coreR * 0.26).toFixed(1), class: 'core-heart' }));
-  heart.appendChild(svg('path', { d: 'M0 13 L-11.5 -7.5 L11.5 -7.5 Z', class: 'core-tri' }));
+  const queen = window.AlbertLooks && window.AlbertLooks.ready ? window.AlbertLooks.avatar(ALBERT_ID, { size: Math.round(L.coreR * 1.2) }) : null;
+  if (!queen) heart.appendChild(svg('path', { d: 'M0 13 L-11.5 -7.5 L11.5 -7.5 Z', class: 'core-tri' }));
   core.appendChild(heart);
+  if (queen) {
+    // The queen of the monsters sits at the heart of the core, outside the glow filter.
+    const q = L.coreR * 1.2;
+    queen.setAttribute('x', (-q / 2).toFixed(1));
+    queen.setAttribute('y', (-q * 0.6).toFixed(1));
+    queen.classList.add('core-queen');
+    core.appendChild(queen);
+  }
   const l1 = svg('text', { y: L.coreR + 36, class: 'core-label', 'text-anchor': 'middle' });
-  l1.textContent = 'A.L.B.E.R.T.';
+  l1.textContent = BRAND.acronym;
   const l2 = svg('text', { y: L.coreR + 54, class: 'core-sublabel', 'text-anchor': 'middle' });
   l2.textContent = 'ORCHESTRATOR';
   core.appendChild(l1);
@@ -2376,7 +2545,7 @@ const TIP_WORK_ROWS = 3;     // recent work items listed per agent
 function showTooltip(agent, e) {
   const tip = $('#tooltip');
   tip.textContent = '';
-  tip.appendChild(el('div', 'tip-name', canonAgent(agent.name) === ALBERT_ID ? 'A.L.B.E.R.T.' : agent.name.toUpperCase()));
+  tip.appendChild(el('div', 'tip-name', canonAgent(agent.name) === ALBERT_ID ? BRAND.acronym : agent.name.toUpperCase()));
   tip.appendChild(el('div', 'tip-role', agent.role || ''));
   const meta = el('div', 'tip-meta');
   meta.appendChild(modelBadge(agent.model));
@@ -3083,8 +3252,9 @@ function renderSessionDetail() {
         const [glyphText, glyphCls] = taskGlyphFor(t);
         row.appendChild(el('span', 't-glyph ' + glyphCls, glyphText));
         row.appendChild(el('span', 't-id num', t.id || ''));
-        const tt = el('span', 't-title', t.title || '');
-        tt.title = t.acceptance || t.title || '';
+        // The planner writes `description`; older stores and hand-written plans use `title`.
+        const tt = el('span', 't-title', t.title || t.description || '');
+        tt.title = t.acceptance || t.title || t.description || '';
         row.appendChild(tt);
         row.appendChild(el('span', 't-role', (t.role || '').toUpperCase()));
         if (t.attempts != null) row.appendChild(el('span', 't-attempts num', 'x' + t.attempts));
@@ -3376,7 +3546,17 @@ function wireModal() {
 
 /* ---------------- views / nav ---------------- */
 
-const VIEWS = ['fleet', 'comms', 'graph', 'sessions'];
+// board, trace and world are rendered by board.js, trace.js and world.js through
+// window.AlbertViews, so this file only routes to them.
+const VIEWS = ['home', 'fleet', 'comms', 'graph', 'sessions', 'board', 'trace', 'world', 'looks', 'costs', 'config', 'audit'];
+// The run-level views live under one OPS button with a fly-out menu, and every setting under
+// one CONFIG button, to keep the rail short.
+const OPS_VIEWS = ['trace', 'comms', 'sessions', 'graph', 'audit'];
+const CFG_VIEWS = ['config', 'looks'];
+const FLYOUTS = [
+  { group: '#opsGroup', btn: '#opsBtn', menu: '#opsMenu', sub: '#opsSub', views: OPS_VIEWS },
+  { group: '#cfgGroup', btn: '#cfgBtn', menu: '#cfgMenu', sub: '#cfgSub', views: CFG_VIEWS },
+];
 const VIEW_KEY = 'hc.view';
 
 // Remember the last tab so a refresh does not always dump the user back on Graph.
@@ -3386,16 +3566,34 @@ function restoreView() {
     const v = localStorage.getItem(VIEW_KEY);
     if (v && VIEWS.includes(v)) return v;
   } catch (e) { /* storage unavailable */ }
-  return 'graph';
+  // First visit: the overview, which links into every other view.
+  return 'home';
 }
 
-function setView(v) {
+function setView(v, section) {
   state.view = v;
   try { localStorage.setItem(VIEW_KEY, v); } catch (e) { /* storage unavailable */ }
   for (const sec of $$('.view')) sec.classList.toggle('active', sec.id === 'view-' + v);
+  const cfgSection = v === 'config' ? (section || (window.AlbertViews && window.AlbertViews.config && window.AlbertViews.config.section) || 'customers') : null;
   for (const btn of $$('.rail-btn')) {
     if (!btn.dataset.view) continue; // #chatBtn's active state tracks the dock, not the view
-    btn.classList.toggle('active', btn.dataset.view === v);
+    const on = btn.dataset.view === v && (!btn.dataset.section || btn.dataset.section === cfgSection);
+    btn.classList.toggle('active', on);
+    if (btn.classList.contains('rail-item')) btn.setAttribute('aria-current', on ? 'page' : 'false');
+  }
+  for (const f of FLYOUTS) {
+    const b = $(f.btn);
+    if (!b) continue;
+    const inside = f.views.includes(v);
+    b.classList.toggle('active', inside);
+    const sub = $(f.sub);
+    // the rail is narrow: long section names are shortened under the button
+    if (sub) sub.textContent = inside ? ({ integrations: 'INTEGR.' }[cfgSection] || (cfgSection || v)).toUpperCase() : '';
+    closeFlyout(f, false);
+  }
+  if (v === 'config') {
+    if (window.AlbertViews && window.AlbertViews.config) window.AlbertViews.config.show(cfgSection);
+    return;
   }
   if (v === 'fleet') renderFleet();
   else if (v === 'comms') {
@@ -3412,6 +3610,7 @@ function setView(v) {
       ensureSessionDetail(state.sessionSel).then(renderSessions).catch(() => {});
     }
   } else if (v === 'graph') updateGraph();
+  else if (window.AlbertViews && window.AlbertViews[v]) window.AlbertViews[v].show();
 }
 
 /* ---------------- chat dock (fly-up Albert Chat) ---------------- */
@@ -3469,8 +3668,77 @@ function wireChat() {
 function wireNav() {
   for (const btn of $$('.rail-btn')) {
     if (!btn.dataset.view) continue; // #chatBtn toggles the dock, not a view
-    btn.addEventListener('click', () => setView(btn.dataset.view));
+    btn.addEventListener('click', () => setView(btn.dataset.view, btn.dataset.section));
   }
+  for (const f of FLYOUTS) wireFlyout(f);
+}
+
+/* ---------------- rail fly-outs (OPS and CONFIG) ---------------- */
+
+// A disclosure menu: the button toggles it, arrow keys move between items, Escape closes and
+// returns focus, and a click anywhere else closes it.
+function flyoutItems(f) {
+  return $$(f.menu + ' .rail-item');
+}
+
+function openFlyout(f) {
+  const menu = $(f.menu);
+  const btn = $(f.btn);
+  if (!menu || !btn) return;
+  for (const other of FLYOUTS) if (other !== f) closeFlyout(other, false);
+  menu.hidden = false;
+  btn.setAttribute('aria-expanded', 'true');
+  const items = flyoutItems(f);
+  const cur = items.find((b) => b.classList.contains('active')) || items[0];
+  if (cur) cur.focus();
+}
+
+function closeFlyout(f, refocus) {
+  const menu = $(f.menu);
+  const btn = $(f.btn);
+  if (!menu || !btn || menu.hidden) return;
+  menu.hidden = true;
+  btn.setAttribute('aria-expanded', 'false');
+  if (refocus) btn.focus();
+}
+
+function wireFlyout(f) {
+  const btn = $(f.btn);
+  const menu = $(f.menu);
+  if (!btn || !menu) return;
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (menu.hidden) openFlyout(f);
+    else closeFlyout(f, true);
+  });
+  btn.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowRight') {
+      e.preventDefault();
+      openFlyout(f);
+    }
+  });
+  menu.addEventListener('keydown', (e) => {
+    const items = flyoutItems(f);
+    const i = items.indexOf(document.activeElement);
+    if (e.key === 'Escape' || e.key === 'ArrowLeft') {
+      e.preventDefault();
+      closeFlyout(f, true);
+    } else if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      items[(i + 1) % items.length].focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      items[(i - 1 + items.length) % items.length].focus();
+    } else if (e.key === 'Home' || e.key === 'End') {
+      e.preventDefault();
+      items[e.key === 'Home' ? 0 : items.length - 1].focus();
+    } else if (e.key === 'Tab') {
+      closeFlyout(f, false);
+    }
+  });
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest(f.group)) closeFlyout(f, false);
+  });
 }
 
 function renderAll() {
@@ -3536,6 +3804,14 @@ function applyStateUpdate(msg) {
 
 let streamRetryMs = 2000;
 
+// Extension bus: the 2.0 view scripts listen for albert:<name> DOM events instead of opening a
+// second EventSource, so the console keeps exactly one stream per tab.
+function emitExt(name, detail) {
+  try {
+    document.dispatchEvent(new CustomEvent('albert:' + name, { detail }));
+  } catch (e) { /* an extension error must never break the core console */ }
+}
+
 function openStream() {
   const es = new EventSource('/events');
   es.onopen = () => { state.connected = true; streamRetryMs = 2000; renderTopbar(); };
@@ -3569,11 +3845,22 @@ function openStream() {
     buildGraph();
     renderAll();
     hydrateShown();
+    emitExt('init', { dispatcher: snap.dispatcher || null });
   });
   es.addEventListener('harness', (e) => {
     const ev = safeParse(e.data);
-    if (ev) ingestLive(ev);
+    if (ev) {
+      ingestLive(ev);
+      emitExt('harness', ev);
+    }
   });
+  // 2.0 streams consumed by board.js, trace.js and world.js.
+  for (const name of ['board', 'workspace', 'dispatcher', 'looks', 'home', 'memory']) {
+    es.addEventListener(name, (e) => {
+      const msg = safeParse(e.data);
+      if (msg) emitExt(name, msg);
+    });
+  }
   es.addEventListener('state', (e) => {
     const msg = safeParse(e.data);
     if (msg) applyStateUpdate(msg);
@@ -3624,5 +3911,33 @@ async function boot() {
   fetchUsage();
   setInterval(fetchUsage, USAGE_POLL_MS);
 }
+
+// What the extension views may use. Read-only helpers and state; nothing here writes.
+window.Albert = { state, el, fetchJSON, makePill, fmtRel, setView, esc };
+
+// Looks load after the first render; redraw the views that show avatars when they arrive or
+// change (an edit in the LOOKS tab, another tab's edit over SSE, a theme switch).
+// The graph is built before looks arrive: put the queen in its core once they do.
+function refreshCoreQueen() {
+  const core = document.querySelector('#view-graph .core') || document.querySelector('.core');
+  const bound = core && core.querySelector('.core-bound');
+  if (!core || !bound || !window.AlbertLooks || !window.AlbertLooks.ready) return;
+  const q = Number(bound.getAttribute('r')) * 1.2;
+  const queen = window.AlbertLooks.avatar(ALBERT_ID, { size: Math.round(q) });
+  queen.setAttribute('x', (-q / 2).toFixed(1));
+  queen.setAttribute('y', (-q * 0.6).toFixed(1));
+  queen.classList.add('core-queen');
+  const tri = core.querySelector('.core-tri');
+  if (tri) tri.remove();
+  const old = core.querySelector('.core-queen');
+  if (old) old.replaceWith(queen);
+  else core.appendChild(queen);
+}
+
+window.addEventListener('albert:looks-changed', () => {
+  refreshCoreQueen();
+  if (state.view === 'fleet') renderFleet();
+  else if (state.view === 'board' && window.AlbertViews && window.AlbertViews.board) window.AlbertViews.board.show();
+});
 
 boot();

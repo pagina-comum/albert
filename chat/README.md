@@ -12,9 +12,44 @@ A Chainlit chat UI for the Albert harness. It gives you a conversation with two 
   `chat.reply` lands back in this chat and in the console Comms feed. Expect minutes, not
   seconds.
 
-It can also **start new runs**: the concierge launches `/loop /albert "<goal>"` in a separate
-console window for a project you name. That window is the live orchestrator session and
-survives closing the chat.
+## The product team
+
+Pick a chat profile in the header, or start a message with an @mention:
+
+| Profile | @mention | Who answers | What it may change |
+|---|---|---|---|
+| Concierge (default) | `@albert` | the concierge | inbox messages, single cards, schedules, resumes, tracker syncs |
+| Product team | `@team` | the Product Owner, then the Project Manager with the PO's reply | both of theirs |
+| Product owner | `@po` | `loop-product-owner` | adds BACKLOG cards (`add_backlog`), pulls GitHub or ClickUp issues (`sync_tracker`) |
+| Project manager | `@pm` | `loop-project-manager` | assigns, orders and releases cards (`update_card`, `move_card`), creates customers and projects |
+
+Each voice is its own headless Claude Code session, and its MCP server carries only its own
+tools (`TOOLSETS` in `albert_tools.py`). So the Product Owner cannot release work or assign
+it, whatever it is told, and only the Project Manager can create projects. Projects must be
+existing folders under `ALBERT_PROJECTS_DIR`. The two personas take their instructions
+from their roster files in `harness/agents/`, so the console and the chat agree on who they
+are. See `docs/workspace.md` for the whole flow.
+
+It can also **start new work**, in one of two modes (`ALBERT_DISPATCH_MODE`):
+
+- **cards** (the default once a workspace exists, and always in Docker): "start a run on shop
+  to add a health endpoint" becomes a READY card on that project's board, and the dispatcher
+  launches it. The concierge can also add cards, move them among backlog, ready and blocked,
+  add, pause and resume recurring schedules, and resume a run paused at a checkpoint. It
+  answers "what is waiting on me" from the board's NEEDS YOU column.
+- **window** (the 1.x behaviour): the concierge launches `/loop /albert "<goal>"` in a separate
+  console window on Windows, or a detached tmux session on Linux and macOS
+  (`tmux attach -t albert-<n>`). That session is the live orchestrator and survives closing
+  the chat.
+
+## In Docker
+
+```bash
+docker compose --profile chat up -d chat     # http://127.0.0.1:4401
+```
+
+It uses the same Claude login as the runner (see `docs/docker.md`), runs in cards mode, and
+shares the store and workspace volumes.
 
 ## Prerequisites
 
@@ -65,6 +100,19 @@ claude-agent-sdk 0.2.126.
   directory of this repo, same as the installer's default).
 - `ALBERT_INBOX_MJS` - path to `_inbox.mjs` (default: the installed copy in the store;
   falls back to the repo copy).
+- `ALBERT_WORKSPACE_ROOT` - customers, projects and boards (default `~/.claude/albert-workspace`).
+  The concierge may read it as well as the store; nothing else.
+- `ALBERT_DISPATCH_MODE` - `cards` or `window`, as above.
+- `ALBERT_CHAT_PUBLIC_PORT` - the port the browser uses, when it differs from the listen port
+  (the Origin guard checks it).
+
+## Tests
+
+```bash
+python -m unittest chat/test_albert_tools.py -v    # from the repo root, with the chat venv
+```
+
+They drive the board tools against the real runtime modules in a throwaway workspace.
 
 ## Caveats
 
@@ -74,7 +122,8 @@ claude-agent-sdk 0.2.126.
   the harness tool patterns pre-approved in your Claude Code settings (see the `/albert`
   skill prerequisites); otherwise the new window sits at its first permission prompt until
   you answer it there.
-- **One active run at a time.** `start_albert_run` refuses while the registry shows a
-  running run; steer or stop it first.
+- **One active run at a time in window mode.** `start_albert_run` refuses while the registry
+  shows a running run; steer or stop it first. In cards mode the dispatcher's limits apply
+  instead (per-project WIP and `ALBERT_MAX_PARALLEL`).
 - Messages sent to a run that reaches a terminal state before its next wake are never
   drained; the concierge refuses sends to already-terminal runs for the same reason.

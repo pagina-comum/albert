@@ -1,0 +1,14 @@
+{
+  "name": "albert",
+  "private": true,
+  "description": "Albert: an autonomous multi-agent harness for Claude Code. Zero runtime dependencies; this file only holds scripts.",
+  "type": "module",
+  "engines": { "node": ">=20" },
+  "scripts": {
+    "test": "node --test test/*.test.mjs",
+    "check": "node tools/check.mjs",
+    "console": "node console/server.mjs",
+    "dispatch": "node harness/runtime/_dispatch.mjs run",
+    "demo": "node tools/make-demo-data.mjs"
+  }
+}
