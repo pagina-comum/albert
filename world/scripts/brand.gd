@@ -34,67 +34,73 @@ static func title(suffix: String) -> String:
 	return name.to_upper() + " OFFICE" + ("" if suffix == "" else "  :  " + suffix)
 
 
-## The mark: a cobalt-on-cream azulejo tile with an andorinha (swallow) in flight, the same
-## drawing as docs/brand/amalia-mark.svg (a 24-unit box). Built once, then scaled per call.
-const TILE_CREAM := Color("#f6f1e6")
-const TILE_BLUE := Color("#1f4fc9")
+## The mark: a white swallow in flight under a small crown, on a rounded tile that runs from
+## cobalt to violet, the same drawing as docs/brand/amalia-mark.svg (a 24-unit box). The
+## console's topbar uses the line version (amalia-mark-line.svg) to sit with its icons.
+const TILE_FROM := Color("#1f6fff")
+const TILE_TO := Color("#7a3cff")
+const CROWN := Color("#ffd23f")
+const TILE_BLUE := TILE_FROM # kept for callers that tint the edge
 static var _swallow: PackedVector2Array = PackedVector2Array()
 
 
-static func _quad(out: PackedVector2Array, a: Vector2, c: Vector2, b: Vector2) -> void:
-	for i in range(1, 7):
-		var t := i / 6.0
-		out.append(a.lerp(c, t).lerp(c.lerp(b, t), t))
+static func _cubic(out: PackedVector2Array, a: Vector2, b: Vector2, c: Vector2, d: Vector2) -> void:
+	for i in range(1, 9):
+		var t := i / 8.0
+		var u := 1.0 - t
+		out.append(a * u * u * u + b * 3.0 * u * u * t + c * 3.0 * u * t * t + d * t * t * t)
 
 
+## The swallow's outline in the 24-unit box, closed (first point not repeated).
 static func swallow() -> PackedVector2Array:
 	if not _swallow.is_empty():
 		return _swallow
 	var p := PackedVector2Array()
-	p.append(Vector2(12, 3.4))
-	_quad(p, Vector2(12, 3.4), Vector2(13.3, 3.6), Vector2(13.25, 5.3))
-	p.append(Vector2(13.4, 7.3))
-	_quad(p, Vector2(13.4, 7.3), Vector2(17.8, 6.6), Vector2(21.4, 11.9))
-	_quad(p, Vector2(21.4, 11.9), Vector2(17.1, 9.5), Vector2(13.5, 10.3))
-	p.append(Vector2(13.1, 13.2))
-	p.append(Vector2(16.6, 21))
-	_quad(p, Vector2(16.6, 21), Vector2(14.3, 17.5), Vector2(12, 15.5))
-	_quad(p, Vector2(12, 15.5), Vector2(9.7, 17.5), Vector2(7.4, 21))
-	p.append(Vector2(10.9, 13.2))
-	p.append(Vector2(10.5, 10.3))
-	_quad(p, Vector2(10.5, 10.3), Vector2(6.9, 9.5), Vector2(2.6, 11.9))
-	_quad(p, Vector2(2.6, 11.9), Vector2(6.2, 6.6), Vector2(10.6, 7.3))
-	p.append(Vector2(10.75, 5.3))
-	_quad(p, Vector2(10.75, 5.3), Vector2(10.7, 3.6), Vector2(12, 3.4))
-	p.remove_at(p.size() - 1) # the last point repeats the first
-	# In flight: tilted 32 degrees and a touch smaller, as in the SVG.
-	var out := PackedVector2Array()
-	for v in p:
-		out.append(((v - Vector2(12, 12)) * 0.88).rotated(deg_to_rad(32.0)) + Vector2(0, 0.4))
-	_swallow = out
-	return out
+	p.append(Vector2(12, 12.6))
+	_cubic(p, Vector2(12, 12.6), Vector2(10.3, 10.7), Vector2(8, 9.9), Vector2(5, 10.4))
+	_cubic(p, Vector2(5, 10.4), Vector2(7.1, 11.2), Vector2(9.4, 12.6), Vector2(10.9, 14.4))
+	p.append(Vector2(10, 18.6))
+	p.append(Vector2(12, 16.4))
+	p.append(Vector2(14, 18.6))
+	p.append(Vector2(13.1, 14.4))
+	_cubic(p, Vector2(13.1, 14.4), Vector2(14.6, 12.6), Vector2(16.9, 11.2), Vector2(19, 10.4))
+	_cubic(p, Vector2(19, 10.4), Vector2(16, 9.9), Vector2(13.7, 10.7), Vector2(12, 12.6))
+	p.remove_at(p.size() - 1)
+	_swallow = p
+	return p
 
 
-## Draw the tile centred on c, side s pixels. edge tints the border (gold while the core works).
+const CROWN_PTS := [Vector2(10.1, 8.4), Vector2(9.9, 5.6), Vector2(11.1, 6.7), Vector2(12, 5),
+	Vector2(12.9, 6.7), Vector2(14.1, 5.6), Vector2(13.9, 8.4)]
+
+
+## Draw the tile centred on c, side s pixels. A non-default edge draws a ring in that color
+## around the tile (gold while the core works).
 static func draw_mark(ci: CanvasItem, c: Vector2, s: float, edge: Color = TILE_BLUE, alpha: float = 1.0) -> void:
 	var k := s / 24.0
-	var half := s / 2.0 - k * 1.4
-	var box := Rect2(c - Vector2(half, half), Vector2(half, half) * 2.0)
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = Color(TILE_CREAM, alpha)
-	sb.border_color = Color(edge, alpha)
-	sb.set_border_width_all(maxi(1, int(round(k * 1.1))))
-	sb.set_corner_radius_all(int(round(k * 3.4)))
-	sb.anti_aliasing = true
-	ci.draw_style_box(sb, box)
-	var blue := Color(TILE_BLUE, alpha)
-	var inset := k * 2.4
-	for corner in [Vector2(-1, -1), Vector2(1, -1), Vector2(1, 1), Vector2(-1, 1)]:
-		var cc: Vector2 = c + Vector2(corner.x * (half - k * 0.0), corner.y * (half - k * 0.0))
-		var start := atan2(-corner.y, -corner.x) - PI / 4.0
-		ci.draw_arc(cc, k * 3.8, start, start + PI / 2.0, 10, blue, maxf(1.0, k * 0.7), true)
-		ci.draw_circle(c + Vector2(corner.x * (half - inset), corner.y * (half - inset)), k * 0.6, blue)
+	var o := c - Vector2(12, 12) * k
+	# the rounded tile, its corners sampled, each point shaded along the diagonal
 	var pts := PackedVector2Array()
+	var cols := PackedColorArray()
+	var rad := 6.5
+	var corners := [[Vector2(23 - rad, 1 + rad), -PI / 2.0], [Vector2(23 - rad, 23 - rad), 0.0],
+		[Vector2(1 + rad, 23 - rad), PI / 2.0], [Vector2(1 + rad, 1 + rad), PI]]
+	for cn in corners:
+		for i in 7:
+			var a: float = float(cn[1]) + (PI / 2.0) * float(i) / 6.0
+			var q: Vector2 = (cn[0] as Vector2) + Vector2(cos(a), sin(a)) * rad
+			pts.append(o + q * k)
+			cols.append(Color(TILE_FROM.lerp(TILE_TO, clampf((q.x + q.y) / 48.0, 0.0, 1.0)), alpha))
+	ci.draw_polygon(pts, cols)
+	if edge != TILE_BLUE:
+		var ring := pts.duplicate()
+		ring.append(pts[0])
+		ci.draw_polyline(ring, Color(edge, alpha), maxf(1.5, k * 1.2), true)
+	var sw := PackedVector2Array()
 	for v in swallow():
-		pts.append(c + v * k)
-	ci.draw_colored_polygon(pts, blue)
+		sw.append(o + v * k)
+	ci.draw_colored_polygon(sw, Color(1, 1, 1, alpha))
+	var cr := PackedVector2Array()
+	for v in CROWN_PTS:
+		cr.append(o + (v as Vector2) * k)
+	ci.draw_colored_polygon(cr, Color(CROWN, alpha))

@@ -1268,11 +1268,11 @@ function agentCard(agent, isWorking) {
   card.dataset.agent = agent.name;
   card.dataset.cls = agent.class || '';
 
-  // Agents wear their look (looks.js) once it has loaded; A.L.B.E.R.T. keeps the core glyph.
+  // Agents wear their look (looks.js) once it has loaded; the orchestrator is the queen.
   const looks = window.AlbertLooks;
   const mood = agentMood(agent.name, isWorking);
   card.dataset.mood = mood;
-  if (looks && looks.ready && canonAgent(agent.name) !== ALBERT_ID) {
+  if (looks && looks.ready) {
     const wrap = el('div', 'emblem emblem-avatar');
     wrap.appendChild(looks.avatar(agent.name, { size: 64, cls: agent.class, mood, key: 'fleet:' + agent.name }));
     card.appendChild(wrap);
@@ -2195,8 +2195,17 @@ function buildCore(root, L) {
   core.appendChild(svg('circle', { r: (L.coreR * 0.40).toFixed(1), class: 'core-ring cr3', fill: 'none' }));
   const heart = svg('g', { class: 'core-heart-g', filter: 'url(#glow)' });
   heart.appendChild(svg('circle', { r: (L.coreR * 0.26).toFixed(1), class: 'core-heart' }));
-  heart.appendChild(svg('path', { d: 'M0 13 L-11.5 -7.5 L11.5 -7.5 Z', class: 'core-tri' }));
+  const queen = window.AlbertLooks && window.AlbertLooks.ready ? window.AlbertLooks.avatar(ALBERT_ID, { size: Math.round(L.coreR * 1.2) }) : null;
+  if (!queen) heart.appendChild(svg('path', { d: 'M0 13 L-11.5 -7.5 L11.5 -7.5 Z', class: 'core-tri' }));
   core.appendChild(heart);
+  if (queen) {
+    // The queen of the monsters sits at the heart of the core, outside the glow filter.
+    const q = L.coreR * 1.2;
+    queen.setAttribute('x', (-q / 2).toFixed(1));
+    queen.setAttribute('y', (-q * 0.6).toFixed(1));
+    queen.classList.add('core-queen');
+    core.appendChild(queen);
+  }
   const l1 = svg('text', { y: L.coreR + 36, class: 'core-label', 'text-anchor': 'middle' });
   l1.textContent = BRAND.acronym;
   const l2 = svg('text', { y: L.coreR + 54, class: 'core-sublabel', 'text-anchor': 'middle' });
@@ -3899,7 +3908,25 @@ window.Albert = { state, el, fetchJSON, makePill, fmtRel, setView, esc };
 
 // Looks load after the first render; redraw the views that show avatars when they arrive or
 // change (an edit in the LOOKS tab, another tab's edit over SSE, a theme switch).
+// The graph is built before looks arrive: put the queen in its core once they do.
+function refreshCoreQueen() {
+  const core = document.querySelector('#view-graph .core') || document.querySelector('.core');
+  const bound = core && core.querySelector('.core-bound');
+  if (!core || !bound || !window.AlbertLooks || !window.AlbertLooks.ready) return;
+  const q = Number(bound.getAttribute('r')) * 1.2;
+  const queen = window.AlbertLooks.avatar(ALBERT_ID, { size: Math.round(q) });
+  queen.setAttribute('x', (-q / 2).toFixed(1));
+  queen.setAttribute('y', (-q * 0.6).toFixed(1));
+  queen.classList.add('core-queen');
+  const tri = core.querySelector('.core-tri');
+  if (tri) tri.remove();
+  const old = core.querySelector('.core-queen');
+  if (old) old.replaceWith(queen);
+  else core.appendChild(queen);
+}
+
 window.addEventListener('albert:looks-changed', () => {
+  refreshCoreQueen();
   if (state.view === 'fleet') renderFleet();
   else if (state.view === 'board' && window.AlbertViews && window.AlbertViews.board) window.AlbertViews.board.show();
 });

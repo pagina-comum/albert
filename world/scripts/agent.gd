@@ -100,6 +100,9 @@ func setup(name_: String, class_: String, model_: String, color_: Color, home_: 
 	_t = randf() * 10.0
 	_idle_since = _t
 	_seed = float(absi(hash(name_)) % 997) / 97.0
+	if name_ == "albert":
+		# the orchestrator is the queen of all the monsters, also when no console sends looks
+		set_look({"body": "queen", "eyes": "big", "accessory": "none", "color": "violet", "style": "soft"})
 
 
 func _process(delta: float) -> void:
@@ -914,6 +917,50 @@ func _draw_body(c: Vector2, col: Color, busy: bool) -> Dictionary:
 			for sp2 in [Vector2(-12, -6), Vector2(3, -12), Vector2(14, -3), Vector2(-3, -1)]:
 				draw_circle(c + sp2, 3.2 if sp2.y < -5 else 2.4, Color(1, 1, 1, 0.85))
 			return {"head": c + Vector2(0, 13), "r": 11.0, "neck": c.y + 24, "no_antenna": true}
+		"queen":
+			# The queen of all the monsters: a crimson cape with an ermine hem behind a plump
+			# body, an ermine collar, curled horns under a jewelled crown, a scepter at her side.
+			# Same drawing as the console's (looks.js), with o as the ground under her.
+			var o := c + Vector2(0, 30)
+			var ermine := Color("#fbf7ee")
+			var spot := Color("#1b1b22")
+			var cp := PackedVector2Array([o + Vector2(-13, -32)])
+			for i in 9:
+				cp.append(o + Vector2(-27.0 + 54.0 * float(i) / 8.0, -3.0 + sin(PI * float(i) / 8.0) * 2.5 + sin(_t * 2.0 + float(i)) * 0.6))
+			cp.append(o + Vector2(13, -32))
+			_shape(cp, Color("#b3123f"))
+			_box(Rect2(o + Vector2(-27, -6), Vector2(54, 6)), ermine, 3)
+			for x in [-20.0, -9.0, 2.0, 13.0, 22.0]:
+				draw_colored_polygon(_ellipse(o + Vector2(x, -3), 1.0, 1.8, 8), spot)
+			_shape(_ellipse(o + Vector2(0, -16), 17, 16, 28), col)
+			_shape(_ellipse(o + Vector2(0, -12), 9, 8, 20), col.lightened(0.3))
+			_shape(_ellipse(o + Vector2(0, -26), 15, 5, 24), ermine)
+			for x in [-8.0, 0.0, 8.0]:
+				draw_colored_polygon(_ellipse(o + Vector2(x, -26), 0.9, 1.6, 8), spot)
+			for sx in [-1.0, 1.0]:
+				_shape(PackedVector2Array([o + Vector2(sx * 10, -45), o + Vector2(sx * 19, -53), o + Vector2(sx * 18, -46), o + Vector2(sx * 13, -42)]), horn)
+			_ball(o + Vector2(0, -36), 15, col)
+			# the scepter's orb glows while she hands out work
+			draw_line(o + Vector2(21, -5), o + Vector2(24, -38), Color("#c99a1c"), 2.6)
+			if busy:
+				draw_circle(o + Vector2(24.3, -41), 7.0 + sin(_t * 6.0) * 1.5, Color(WorldPalette.gold(), 0.3))
+			_ball(o + Vector2(24.3, -41), 3.6, Color("#f2c230"))
+			draw_circle(o + Vector2(24.3, -41), 1.3, Color("#e5484d"))
+			_ball(o + Vector2(21, -17), 3.4, col)
+			var cy := -48.0
+			_shape(PackedVector2Array([o + Vector2(-11, cy + 2), o + Vector2(-12.5, cy - 10), o + Vector2(-6.5, cy - 4), o + Vector2(0, cy - 14),
+				o + Vector2(6.5, cy - 4), o + Vector2(12.5, cy - 10), o + Vector2(11, cy + 2)]), Color("#f2c230"))
+			_box(Rect2(o + Vector2(-11.5, cy - 1), Vector2(23, 4)), Color("#d9a514"), 1.5)
+			for pp in [Vector2(-12.5, cy - 10), Vector2(0, cy - 14), Vector2(12.5, cy - 10)]:
+				draw_circle(o + pp, 1.7, Color("#fff8e7"))
+			draw_circle(o + Vector2(0, cy + 1), 1.7, Color("#e5484d"))
+			draw_circle(o + Vector2(-6, cy + 1), 1.2, Color("#3b82f6"))
+			draw_circle(o + Vector2(6, cy + 1), 1.2, Color("#22c55e"))
+			# now and then a glint runs across the crown
+			var gl := fmod(_t * 0.5 + _seed, 4.0)
+			if gl < 1.0:
+				_star(o + Vector2(-12.0 + gl * 24.0, cy - 6), 2.5 + sin(gl * PI) * 2.5, Color(1, 1, 1, sin(gl * PI) * 0.9))
+			return {"head": o + Vector2(0, -36), "r": 15.0, "neck": o.y - 22, "no_antenna": true}
 		_:
 			_box(Rect2(c + Vector2(-13, 6), Vector2(26, 26)), col, 7)
 			_ball(c, 13, col)
@@ -1206,9 +1253,49 @@ func _draw_core(font: Font, busy: bool) -> void:
 	draw_circle(Vector2.ZERO, r + 18, Color(ac, 0.05))
 	draw_arc(Vector2.ZERO, r + 10, _t * 0.6, _t * 0.6 + PI * 1.4, 48, Color(ac, 0.5), 1.5)
 	draw_arc(Vector2.ZERO, r, 0, TAU, 64, Color(ac, 0.9), 2.0)
-	# The brand mark sits in the core; its border turns gold while the core is dispatching.
-	draw_circle(Vector2.ZERO, r * 0.62, Color(WorldPalette.gold(), 0.28 if busy else 0.08))
-	WorldBrand.draw_mark(self, Vector2.ZERO, r * 1.1, WorldPalette.gold() if busy else WorldBrand.TILE_BLUE)
+	draw_circle(Vector2.ZERO, r * 0.92, Color(WorldPalette.gold(), 0.16 if busy else 0.05))
+	# The queen of all the monsters holds court in the core, in her current mood.
+	_soft = look_style != "flat"
+	var mood := current_mood()
+	var bob := sin(_t * 1.6) * 1.5
+	var shake := 0.0
+	var tilt := 0.0
+	match mood:
+		"happy":
+			bob = -absf(sin(_t * 7.0)) * 7.0
+		"angry":
+			if fmod(_t, 1.4) < 0.55:
+				shake = sin(_t * 60.0) * 2.0
+		"sleeping":
+			bob = 2.0 + sin(_t * 1.3) * 1.2
+			tilt = -0.07
+		"waiting":
+			tilt = sin(_t * 2.6) * 0.05
+	var popped := _t - _pop_t
+	var pop := 1.0 + (0.12 * sin(popped / 0.38 * PI) * (1.0 - popped / 0.38) if popped < 0.38 else 0.0)
+	var k := 1.25 * pop
+	var origin := Vector2(shake, 40.0 + bob)
+	var body_col := WorldPalette.ink(color)
+	if mood == "angry":
+		body_col = body_col.lerp(Color(1.0, 0.25, 0.2), 0.18 + 0.1 * sin(_t * 8.0))
+	draw_set_transform(origin, tilt, Vector2(k, k))
+	var f := _draw_body(Vector2(0, -30), body_col, busy)
+	var h: Vector2 = f["head"]
+	var hr: float = f["r"]
+	var blink := 1.0 if fmod(_t, 4.3) > 0.12 else 0.2
+	if (mood == "sleeping" or mood == "happy") and look_eyes != "visor":
+		_draw_mood_eyes(h, hr, mood)
+	else:
+		_draw_eyes(h, hr, blink, body_col)
+	if mood == "angry":
+		_draw_brows(h, hr)
+	_draw_face(h, hr, mood)
+	_draw_accessory(h, hr, float(f["neck"]), body_col)
+	draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+	var hw := origin + h * k
+	_draw_mood_fx(font, mood, hw, hr * k, Vector2(0, 200), false)
+	if popped < 1.6:
+		_draw_emote(mood, hw + Vector2(hr * k * 0.9, -hr * k - 22), popped)
 	draw_string(font, Vector2(-80, r + 34), display_name, HORIZONTAL_ALIGNMENT_CENTER, 160, 15, ac)
 	_draw_bubble(font, Vector2(0, -r + 10))
 

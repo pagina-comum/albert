@@ -95,6 +95,8 @@ func _ready() -> void:
 		_gallery()
 	elif OS.get_cmdline_user_args().has("--showcase"):
 		_showcase()
+	elif OS.get_cmdline_user_args().has("--court"):
+		_court()
 	elif OS.get_cmdline_user_args().has("--moods") or _url_param("moods") != "":
 		_moods_mode = true # before the await: live events must not spawn agents meanwhile
 		await _load_looks()
@@ -366,7 +368,7 @@ func _layout_bubbles(delta: float) -> void:
 # ---------------------------------------------------------------- gallery
 
 const GALLERY_BODIES := ["classic", "round", "boxy", "slim", "drone", "cat", "owl", "ghost"]
-const GALLERY_MONSTERS := ["blob", "furball", "horned", "slime", "octo", "yeti", "dino", "mushroom"]
+const GALLERY_MONSTERS := ["blob", "furball", "horned", "slime", "octo", "yeti", "dino", "mushroom", "queen"]
 const GALLERY_EYES := ["dots", "visor", "wide", "sleepy", "happy", "mono", "big", "cyclops", "googly"]
 const GALLERY_WEARS := ["none", "headset", "cap", "glasses", "beret", "hardhat", "bowtie", "crown"]
 const GALLERY_WEARS2 := ["monocle", "scarf", "horns", "bow", "flower", "partyhat", "goggles"]
@@ -495,6 +497,40 @@ func _showcase() -> void:
 			"busy":
 				a.begin_span("showcase-span-%d" % i, "writing tests", "")
 	_gallery_rows = [["SHOWCASE", []]]
+
+
+## --court: the queen of all the monsters (the orchestrator's look) with her crew around her.
+func _court() -> void:
+	_moods_mode = true # fixed scene: live runs would walk into it
+	var queen: AgentBot = AgentBotScript.new()
+	queen.setup("court-queen", "guest", "", CLASS_COLORS["guest"], Vector2(800, 620))
+	queen.display_name = WorldBrand.name.to_lower()
+	queen.show_desk = false
+	queen.awake = true
+	queen.scale = Vector2(4.2, 4.2)
+	queen.pinned_mood = "happy"
+	queen.set_look({"body": "queen", "eyes": "big", "accessory": "none", "color": "violet", "style": "soft"})
+	add_child(queen)
+	agents[queen.agent_name] = queen
+	# her crew around her, each in a mood of its own
+	var crew := [["furball", "cap", "amber", "happy"], ["horned", "headset", "rose", "working"], ["octo", "goggles", "sky", "idle"],
+		["dino", "partyhat", "green", "happy"], ["slime", "glasses", "lime", "working"], ["blob", "beret", "cyan", "idle"],
+		["yeti", "hardhat", "coral", "sleeping"], ["mushroom", "none", "coral", "waiting"]]
+	var spots := [Vector2(170, 360), Vector2(420, 300), Vector2(200, 700), Vector2(450, 760),
+		Vector2(1430, 360), Vector2(1180, 300), Vector2(1400, 700), Vector2(1150, 760)]
+	for i in crew.size():
+		var c: Array = crew[i]
+		var a: AgentBot = AgentBotScript.new()
+		a.setup("court-%d" % i, "guest", "", CLASS_COLORS["guest"], spots[i])
+		a.display_name = String(c[0])
+		a.show_desk = false
+		a.awake = true
+		a.scale = Vector2(2.2, 2.2)
+		a.pinned_mood = String(c[3])
+		a.set_look({"body": c[0], "eyes": "big", "accessory": c[1], "color": c[2], "style": "soft"})
+		add_child(a)
+		agents[a.agent_name] = a
+	_gallery_rows = [["COURT", []]]
 
 
 var _gallery_rows: Array = []
@@ -1081,6 +1117,9 @@ func _draw() -> void:
 	var font := ThemeDB.fallback_font
 	if not _gallery_rows.is_empty() and String(_gallery_rows[0][0]) == "SHOWCASE":
 		draw_string(font, Vector2(60, 56), WorldBrand.title("THE MONSTER CREW"), HORIZONTAL_ALIGNMENT_LEFT, -1, 22, WorldPalette.accent())
+		return
+	if not _gallery_rows.is_empty() and String(_gallery_rows[0][0]) == "COURT":
+		draw_string(font, Vector2(60, 56), WorldBrand.title("THE QUEEN OF ALL THE MONSTERS"), HORIZONTAL_ALIGNMENT_LEFT, -1, 22, WorldPalette.accent())
 		return
 	if not _gallery_rows.is_empty() and String(_gallery_rows[0][0]) == "MOODS":
 		draw_string(font, Vector2(60, 56), WorldBrand.title("MOODS"), HORIZONTAL_ALIGNMENT_LEFT, -1, 22, WorldPalette.accent())

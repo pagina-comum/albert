@@ -5,7 +5,8 @@
 //
 // A look is five choices, each from the catalog:
 //   body       the silhouette: robots (classic, round, boxy, slim, drone), animals (cat, owl),
-//              ghost, and monsters (blob, furball, horned, slime, octo, yeti, dino, mushroom)
+//              ghost, monsters (blob, furball, horned, slime, octo, yeti, dino, mushroom) and
+//              queen, the queen of all the monsters, which Amalia herself wears
 //   eyes       dots, visor, wide, sleepy, happy, mono, big, cyclops, googly
 //   accessory  none, headset, cap, glasses, beret, hardhat, bowtie, crown, monocle, scarf,
 //              horns, bow, flower, partyhat, goggles
@@ -19,9 +20,9 @@
 
 export const BODIES = [
   "classic", "round", "boxy", "slim", "drone", "cat", "owl", "ghost",
-  "blob", "furball", "horned", "slime", "octo", "yeti", "dino", "mushroom",
+  "blob", "furball", "horned", "slime", "octo", "yeti", "dino", "mushroom", "queen",
 ];
-export const MONSTERS = ["blob", "furball", "horned", "slime", "octo", "yeti", "dino", "mushroom"];
+export const MONSTERS = ["blob", "furball", "horned", "slime", "octo", "yeti", "dino", "mushroom", "queen"];
 export const EYES = ["dots", "visor", "wide", "sleepy", "happy", "mono", "big", "cyclops", "googly"];
 export const ACCESSORIES = [
   "none", "headset", "cap", "glasses", "beret", "hardhat", "bowtie", "crown", "monocle", "scarf",
@@ -63,8 +64,11 @@ export const CATALOG = Object.freeze({
 // glance before anyone customizes anything.
 // The office is a mixed crew: a few robots, a few animals, and a cast of friendly monsters.
 export const DEFAULT_LOOKS = Object.freeze({
+  // The orchestrator rules the office: the queen of all the monsters, in a crimson ermine
+  // cape, with her own jewelled crown and scepter. "albert" stays the agent id.
+  albert: { body: "queen", eyes: "big", accessory: "none", color: "violet", style: "soft" },
   "loop-planner": { body: "slim", eyes: "visor", accessory: "glasses", color: "class", style: "soft" },
-  "loop-product-owner": { body: "round", eyes: "big", accessory: "crown", color: "rose", style: "soft" },
+  "loop-product-owner": { body: "round", eyes: "big", accessory: "bow", color: "rose", style: "soft" },
   "loop-project-manager": { body: "classic", eyes: "big", accessory: "headset", color: "sky", style: "soft" },
   "loop-worker": { body: "furball", eyes: "big", accessory: "cap", color: "class", style: "soft" },
   "loop-designer": { body: "blob", eyes: "cyclops", accessory: "beret", color: "class", style: "soft" },

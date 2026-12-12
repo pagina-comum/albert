@@ -1,6 +1,6 @@
 # Amalia (formerly Albert)
 
-<p align="center"><img src="docs/brand/amalia-mark.svg" width="96" alt="The Amalia mark: a blue and cream azulejo tile with a swallow in flight"></p>
+<p align="center"><img src="docs/brand/amalia-mark.svg" width="96" alt="The Amalia mark: a white swallow in flight under a gold crown, on a blue to violet tile"></p>
 
 <p align="center">
   <a href="https://claude.com/claude-code"><img src="https://img.shields.io/badge/built%20for-Claude%20Code-D97757?logo=claude&logoColor=white" alt="Built for Claude Code"></a>
@@ -125,6 +125,23 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
   Without email set up the same notifications show in the console.
 
 ![HOME: needs you, working now, customers and projects, instructions, attention and notifications](previews/home-dark.png)
+
+### New in 2.10
+
+- **A new Amalia mark.** A swallow in flight under a small gold crown. In the console's top
+  bar it is a line icon drawn with the same stroke as the rail icons, in the theme's accent;
+  the favicon, the Godot app icon and the office title use the filled tile, a white swallow
+  on a rounded square that runs from blue to violet. See `docs/brand/README.md`.
+- **Amalia is the queen of all the monsters.** The orchestrator now has a look of her own,
+  the new `queen` body: a plump violet monster in a crimson cape with an ermine hem and
+  collar, curled horns, a jewelled crown that glints, and a scepter whose orb glows while
+  she hands out work. She holds court in the office's core, on her Fleet card and at the
+  heart of the Graph, and acts out every mood like the rest of the crew. Restyle her in
+  CONFIG > Looks like any agent; `queen` is also in the body list for anyone else.
+
+![Amalia, the queen of all the monsters, with her crew](previews/queen-dark.png)
+
+![The new mark: the filled tile and the line icon](previews/brand-mark.png)
 
 ### New in 2.9
 

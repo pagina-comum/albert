@@ -301,6 +301,29 @@
         for (const [x, y] of [[-12, -36], [3, -42], [14, -33], [-3, -31]]) g.append(flatCircle(x, y, y < -35 ? 3.2 : 2.4, 'rgba(255,255,255,0.85)'));
         return { h: [0, -17], r: 11, neck: -6, noAntenna: true };
       }
+      case 'queen': {
+        // The queen of all the monsters: a crimson cape with an ermine hem behind a plump body,
+        // an ermine collar, curled horns under a jewelled crown, and a scepter at her side.
+        const cape = '#b3123f', ermine = '#fbf7ee', spot = '#1b1b22';
+        const capePts = [[-13, -32]];
+        for (let i = 0; i <= 8; i++) capePts.push([-27 + (54 * i) / 8, -3 + Math.sin((Math.PI * i) / 8) * 2.5]);
+        capePts.push([13, -32]);
+        g.append(poly(capePts, cape), rect(-27, -6, 54, 6, ermine, 3));
+        for (const x of [-20, -9, 2, 13, 22]) g.append(ellipse(x, -3, 1, 1.8, spot));
+        g.append(ellipse(0, -16, 17, 16, col), ellipse(0, -12, 9, 8, tint(col, 0.3)), ellipse(0, -26, 15, 5, ermine));
+        for (const x of [-8, 0, 8]) g.append(ellipse(x, -26, 0.9, 1.6, spot));
+        for (const sx of [-1, 1]) g.append(poly([[sx * 10, -45], [sx * 19, -53], [sx * 18, -46], [sx * 13, -42]], HORN));
+        g.append(circle(0, -36, 15, col));
+        // the scepter: a gold rod with an orb, held in a small hand
+        g.append(line(21, -5, 24, -38, '#c99a1c', 2.6), circle(24.3, -41, 3.6, '#f2c230'), flatCircle(24.3, -41, 1.3, '#e5484d'), circle(21, -17, 3.4, col));
+        // the crown: five points, a band, pearls on the tips and three jewels
+        const cy = -48;
+        g.append(poly([[-11, cy + 2], [-12.5, cy - 10], [-6.5, cy - 4], [0, cy - 14], [6.5, cy - 4], [12.5, cy - 10], [11, cy + 2]], '#f2c230'),
+          rect(-11.5, cy - 1, 23, 4, '#d9a514', 1.5));
+        for (const [x, y] of [[-12.5, cy - 10], [0, cy - 14], [12.5, cy - 10]]) g.append(flatCircle(x, y, 1.7, '#fff8e7'));
+        g.append(flatCircle(0, cy + 1, 1.7, '#e5484d'), flatCircle(-6, cy + 1, 1.2, '#3b82f6'), flatCircle(6, cy + 1, 1.2, '#22c55e'));
+        return { h: [0, -36], r: 15, neck: -22, noAntenna: true };
+      }
       default:
         g.append(rect(-13, -24, 26, 26, col, 7), circle(c[0], c[1], 13, col));
         return { h: [0, -30], r: 13, neck: -18 };
@@ -763,7 +786,7 @@
   }
 
   function order(name) {
-    return ['planner', 'producer', 'critic', 'maintainer', 'guest'].indexOf(classOf(name));
+    return ['orchestrator', 'planner', 'producer', 'critic', 'maintainer', 'guest'].indexOf(classOf(name));
   }
 
   function lookCard(name) {
@@ -773,7 +796,8 @@
     stage.append(avatar(name, { size: 92 }));
     card.append(stage);
     const title = el('div', 'look-name');
-    title.append(el('span', '', name.replace(/^loop-/, '')), el('span', 'board-chip', classOf(name)));
+    const shown = name === 'albert' ? ((window.AlbertBrand && window.AlbertBrand.name) || 'Amalia') : name.replace(/^loop-/, '');
+    title.append(el('span', '', shown), el('span', 'board-chip', name === 'albert' ? 'queen' : classOf(name)));
     card.append(title);
     const look = L.looks[name];
     const lists = { body: L.catalog.bodies, eyes: L.catalog.eyes, accessory: L.catalog.accessories, color: L.catalog.colors, style: L.catalog.styles || ['soft', 'flat'] };

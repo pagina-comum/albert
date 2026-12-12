@@ -64,3 +64,10 @@ test("workspace stores looks and floors; the project's floor wins", async () => 
     sb.restore();
   }
 });
+
+test("Amalia, the orchestrator, is the queen of all the monsters and the only one crowned", () => {
+  assert.ok(L.BODIES.includes("queen") && L.MONSTERS.includes("queen"), "queen is a body anyone may pick");
+  assert.equal(L.defaultLook("albert").body, "queen");
+  const crowned = Object.entries(L.DEFAULT_LOOKS).filter(([, v]) => v.accessory === "crown" || v.body === "queen").map(([k]) => k);
+  assert.deepEqual(crowned, ["albert"], "no other agent wears a crown by default");
+});

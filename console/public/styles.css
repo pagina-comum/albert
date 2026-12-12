@@ -1686,4 +1686,5 @@ button {
 }
 
 /* The brand mark is a painted tile: it keeps its own colors and stays still. */
-.wordmark .mark.logo { width: 24px; height: 24px; animation: none; color: inherit; }
+.wordmark .mark.logo { width: 24px; height: 24px; animation: none; color: var(--cyan-hi); }
+.wordmark .mark.logo .mark-crown { stroke: var(--gold); }

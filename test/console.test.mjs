@@ -202,7 +202,7 @@ test("the product team is on the roster as planners", async () => {
   const names = (roster.body.agents || roster.body).map((x) => x.name);
   assert.ok(names.includes("loop-product-owner") && names.includes("loop-project-manager"));
   const looks = await get("/api/looks");
-  assert.equal(looks.body.looks["loop-product-owner"].accessory, "crown");
+  assert.equal(looks.body.looks["loop-product-owner"].accessory, "bow");
 });
 
 test("board changes made outside the console still stream after new projects appear", async () => {

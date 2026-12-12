@@ -89,7 +89,10 @@ color, a palette name or `#rrggbb`). Each agent ships with its own default, so t
 readable at a glance.
 
 - **Bodies.** Classic: classic, round, boxy, slim, drone, cat, owl, ghost. Monsters: blob,
-  furball, horned, slime, octo, yeti, dino, mushroom.
+  furball, horned, slime, octo, yeti, dino, mushroom, and queen: the queen of all the
+  monsters, in a crimson ermine cape with a jewelled crown and a scepter. Amalia, the
+  orchestrator, wears it by default and holds court in the core of every team room; the
+  scepter's orb glows while she hands out work.
 - **Eyes.** dots, visor, wide, sleepy, happy, mono, big, cyclops, googly.
 - **Wears.** headset, cap, glasses, beret, hardhat, bowtie, crown, monocle, scarf, horns,
   bow, flower, partyhat, goggles, or none.
@@ -159,6 +162,15 @@ xvfb-run godot --path world --rendering-driver opengl3 -- --showcase --theme=dar
 ```
 
 ![Eight monsters in the soft style](../previews/world-monsters-dark.png)
+
+The queen with her crew:
+
+```
+xvfb-run godot --path world --rendering-driver opengl3 -- --court --theme=dark \
+  --screenshot=/tmp/court.png --after=2
+```
+
+![Amalia, the queen of all the monsters, with her crew](../previews/queen-dark.png)
 
 ![The office on three floors (office, a project image, garden), dark and light](../previews/world-floors.png)
 
