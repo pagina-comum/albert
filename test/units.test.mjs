@@ -35,9 +35,12 @@ test("detectFromStreamEvent covers the stream-json shapes", () => {
 
 test("wakeAt adds jitter after the reset and falls back when unknown", () => {
   const now = Date.parse("2026-12-11T15:00:00Z");
-  const w = Date.parse(L.wakeAt("2026-12-11T19:00:00Z", { now }));
-  assert.ok(w > Date.parse("2026-12-11T19:00:00Z") && w <= Date.parse("2026-12-11T19:01:31Z"));
-  const f = Date.parse(L.wakeAt(null, { now }));
+  // getTime, not Date.parse(date): going through a string drops the milliseconds
+  for (let i = 0; i < 200; i++) {
+    const w = L.wakeAt("2026-12-11T19:00:00Z", { now }).getTime();
+    assert.ok(w >= Date.parse("2026-12-11T19:00:01Z") && w <= Date.parse("2026-12-11T19:01:30Z"), String(w));
+  }
+  const f = L.wakeAt(null, { now }).getTime();
   assert.ok(f >= now + 30 * 60000);
 });
 

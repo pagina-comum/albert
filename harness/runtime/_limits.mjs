@@ -233,7 +233,9 @@ export function detectFromStreamEvent(obj, eventTime = new Date()) {
 /** When to wake: the parsed reset plus jitter, else a fixed fallback. */
 export function wakeAt(resetsAtIso, { now = Date.now(), fallbackMinutes = 30, jitterSeconds = 90 } = {}) {
   const at = resetsAtIso ? Date.parse(resetsAtIso) : NaN;
-  const jitter = Math.floor(Math.random() * jitterSeconds * 1000);
+  // at least one second, so the wake is always strictly after the reset, even when the time
+  // is stored or compared at whole-second precision
+  const jitter = 1000 + Math.floor(Math.random() * Math.max(0, jitterSeconds - 1) * 1000);
   if (Number.isFinite(at) && at > now) return new Date(at + jitter);
   return new Date(now + fallbackMinutes * 60000 + jitter);
 }
