@@ -254,3 +254,28 @@ test("office: every project is a room with its team and their moods", async () =
   assert.equal(body.totals.teams, rooms.length);
   assert.equal(body.totals.running_rooms, 2);
 });
+
+test("office team detail: the board in lanes, the roles and a team feed you can write to", async () => {
+  const { status, body } = await get("/api/office/tagus/orders");
+  assert.equal(status, 200);
+  assert.equal(body.room.id, "orders");
+  assert.deepEqual(Object.keys(body.lanes), ["backlog", "ready", "in_progress", "needs_you", "blocked", "done"]);
+  assert.ok(body.lanes.in_progress.length >= 2, "both live cards are in DOING");
+  assert.ok(body.lanes.backlog.some((c) => c.by === "product-owner"), "the product owner's card shows who added it");
+  assert.ok(Array.isArray(body.roles) && body.roles.length > 0);
+  assert.ok(body.feed.some((f) => f.kind === "board" && f.who === "dispatcher"), "board moves are in the feed");
+  assert.ok(body.feed.some((f) => f.kind === "agent" && f.who === "loop-data-scientist"), "agents' thoughts are in the feed");
+  assert.ok(body.feed.some((f) => f.verdict === "FAIL" && f.who === "loop-verifier-dev"), "a failed verdict is in the feed");
+  // A message from the office lands on the backlog and in the feed as yours.
+  const r = await fetch(base + "/api/instructions", {
+    method: "POST",
+    headers: { "content-type": "application/json", "X-Albert-Board": "1" },
+    body: JSON.stringify({ text: "Add a weekend surcharge column", customer: "tagus", project: "orders", action: "backlog" }),
+  });
+  assert.equal(r.status, 200);
+  const after = (await get("/api/office/tagus/orders")).body;
+  assert.ok(after.feed.some((f) => f.kind === "you" && /weekend surcharge/.test(f.text)));
+  assert.ok(after.lanes.backlog.some((c) => /weekend surcharge/i.test(c.title)));
+  assert.equal((await get("/api/office/tagus/nope")).status, 404);
+  assert.equal((await get("/api/office/..%2Fx/orders")).status, 400);
+});

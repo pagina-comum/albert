@@ -95,7 +95,7 @@ func _draw() -> void:
 		draw_rect(Rect2(30, 94, w, 5), Color(CYAN, 0.12))
 		var k := clampf(spent / cap, 0.0, 1.0)
 		draw_rect(Rect2(30, 94, w * k, 5), GOLD if k < 0.85 else RED)
-	var hint := "ESC: all teams   CLICK: inspect and restyle agent   T: theme" if team != "" else "TAB: next run   CLICK: inspect and restyle agent   T: theme"
+	var hint := "ESC: all teams   ENTER: chat   CLICK: a card or an agent   T: theme" if team != "" else "TAB: next run   CLICK: inspect and restyle agent   T: theme"
 	draw_string(font, Vector2(30, 112), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 9, DIM)
 	var run: Dictionary = world.call("_focused_run")
 	if run.get("customer_id") != null and run.get("project_id") != null:
@@ -129,8 +129,10 @@ func _draw() -> void:
 	if d.get("rate_limit") is Dictionary and not d["rate_limit"].get("expired", false):
 		draw_string(font, Vector2(bx + 260, 36), "USAGE LIMIT", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, VIOLET)
 
-	# bottom-left: ticker
-	var ticker: Array = world.get("ticker")
+	# bottom-left: ticker (a team's room has its chat instead)
+	var desk: Node = world.get("desk")
+	var in_team := desk != null and (desk as Node2D).visible
+	var ticker: Array = [] if in_team else world.get("ticker")
 	var ty := vp.y - 22.0 - ticker.size() * 16.0
 	if ticker.size() > 0:
 		_panel(Rect2(16, ty - 20, 560, ticker.size() * 16.0 + 30))
@@ -141,7 +143,7 @@ func _draw() -> void:
 	if selected != null and is_instance_valid(selected):
 		var a: Node2D = selected
 		var custom := String(a.get("agent_name")) != "albert"
-		var r := Rect2(vp.x - 446, vp.y - (230 if custom else 150), 430, 214 if custom else 134)
+		var r := _sel_rect(vp, custom)
 		_panel(r)
 		if custom:
 			_draw_customiser(font, a, Rect2(r.position + Vector2(0, 134), Vector2(r.size.x, 80)))
@@ -246,7 +248,17 @@ func handle_click(pos: Vector2) -> bool:
 			return true
 	# clicks inside the panel never deselect the agent
 	var vp := get_viewport_rect().size
-	return Rect2(vp.x - 446, vp.y - 230, 430, 214).has_point(pos)
+	return _sel_rect(vp, true).has_point(pos)
+
+
+## The selected agent's panel: bottom right, or bottom middle in a team's room where the
+## team chat holds the corner.
+func _sel_rect(vp: Vector2, custom: bool) -> Rect2:
+	var desk: Node = world.get("desk")
+	var x := vp.x - 446
+	if desk != null and (desk as Node2D).visible:
+		x = 600.0
+	return Rect2(x, vp.y - (230 if custom else 150), 430, 214 if custom else 134)
 
 
 func _apply_button(bot: Node2D, part: String, step: int) -> void:

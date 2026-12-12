@@ -126,6 +126,19 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 
 ![HOME: needs you, working now, customers and projects, instructions, attention and notifications](previews/home-dark.png)
 
+### New in 2.7
+
+- **Work with a team from its room.** The office's team view now has the project's board on
+  the wall (every lane, click a card to start, park, block, re-role or answer it) and a team
+  chat: write to the whole team, `@` one agent, answer a card that needs you or steer a
+  running one, and watch the message fly to them.
+- **A real lounge.** Agents with nothing to do take a break: coffee at the bar, foosball,
+  a nap on the sofa under the lamp, and a dash back to the desk when work arrives.
+- **Always Amalia.** The office now asks the console for the name, so a desktop run or an
+  old link never falls back to another one.
+
+![A team's room: the board, the lounge and the team chat](previews/office-team-dark.png)
+
 ### New in 2.6
 
 - **Amalia, with a mark of its own.** Amalia is now the default name everywhere people read it

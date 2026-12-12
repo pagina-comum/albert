@@ -80,8 +80,8 @@ func _draw() -> void:
 						draw_rect(Rect2(x, y, 80, 80), a)
 			# a wall band and a rug under the core: reads as a room, not a chart
 			draw_rect(Rect2(0, 0, vp.x, 26), _line_col(0.10))
-			draw_circle(Vector2(800, 440), 150, _line_col(0.05))
-			draw_arc(Vector2(800, 440), 150, 0, TAU, 96, _line_col(0.12), 2.0)
+			draw_circle(Vector2(1010, 455), 120, _line_col(0.05))
+			draw_arc(Vector2(1010, 455), 120, 0, TAU, 96, _line_col(0.12), 2.0)
 		"blueprint":
 			draw_rect(full, _base(Color(0.03, 0.09, 0.2), Color(0.87, 0.92, 0.98)))
 			var fine := Color(1, 1, 1, 0.05) if not L else Color(0.1, 0.3, 0.6, 0.08)

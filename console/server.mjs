@@ -1192,6 +1192,18 @@ const server = http.createServer(async (req, res) => {
         return sendJson(res, 500, { error: e.message });
       }
     }
+    // One room up close: the board in lanes, the roles a card may ask for, and the team feed.
+    const teamMatch = pathname.match(/^\/api\/office\/([^/]+)\/([^/]+)$/);
+    if (teamMatch) {
+      if (!O || !O.teamDetail) return sendJson(res, 503, { error: 'office module unavailable' });
+      if (isUnsafeSegment(teamMatch[1]) || isUnsafeSegment(teamMatch[2])) return sendJson(res, 400, { error: 'invalid path' });
+      try {
+        const d = O.teamDetail(decodeURIComponent(teamMatch[1]), decodeURIComponent(teamMatch[2]), { dispatcher: await buildDispatcher() });
+        return d ? sendJson(res, 200, { ...d, writable: BOARD_WRITES }) : sendJson(res, 404, { error: 'no such project' });
+      } catch (e) {
+        return sendJson(res, 500, { error: e.message });
+      }
+    }
     if (pathname === '/api/home') {
       if (!H) return sendJson(res, 503, { error: 'home module unavailable' });
       try {

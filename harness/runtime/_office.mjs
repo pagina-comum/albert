@@ -8,10 +8,16 @@
 // cards ask for, and the product team when it planned cards. A project with none of those
 // shows its allowed roles, so a new room is not empty.
 //
-// CLI:  node _office.mjs            JSON office
+// teamDetail() is one room up close: the whole board in lanes, the roles a card may ask for,
+// and a team feed (your messages, the product team's board moves, the agents' thoughts and
+// verdicts) for the office's team chat. The console serves it at /api/office/<c>/<p>.
+//
+// CLI:  node _office.mjs                      JSON office
+//       node _office.mjs <customer> <project> JSON team detail
 
 import { pathToFileURL } from "node:url";
 import { buildHome } from "./_home.mjs";
+import { listInstructions } from "./_instruct.mjs";
 import { traceForRun } from "./_trace.mjs";
 import * as W from "./_workspace.mjs";
 
@@ -172,6 +178,124 @@ export function buildOffice({ now = Date.now(), dispatcher = null } = {}) {
   return { generated_at: home.generated_at, totals, customers, loose_runs: loose.map((r) => ({ run_id: r.run_id, project: r.project, status: r.status, actors: r.actors, doing: r.doing })), dispatcher: { alive: !!home.dispatcher?.alive, limited } };
 }
 
+// ---------------------------------------------------------------- one team up close
+
+// The board's lanes as the office draws them, top to bottom. Review counts as doing: from the
+// room it is the team still at work on it.
+export const LANES = ["backlog", "ready", "in_progress", "needs_you", "blocked", "done"];
+const FEED_MAX = 60;
+const FEED_WINDOW_MS = 7 * 24 * 3600 * 1000;
+const iso = (t) => new Date(typeof t === "number" ? t : Date.parse(t) || 0).toISOString();
+const who = (by) => (["console", "human", "email", "user"].includes(by) ? "you" : String(by || "someone"));
+
+function slimCard(c) {
+  const h = c.history || [];
+  const last = h[h.length - 1] || {};
+  return {
+    id: c.id,
+    title: String(c.title || "").slice(0, 120),
+    goal: c.goal ? String(c.goal).slice(0, 400) : null,
+    role: c.role || null,
+    priority: c.priority ?? null,
+    column: c.column,
+    ask: c.ask ? String(c.ask).slice(0, 300) : null,
+    depends_on: c.depends_on || [],
+    initiator: c.initiator || null,
+    run_id: c.active_run_id || null,
+    updated: last.ts || null,
+    by: last.by ? who(last.by) : null,
+    history: h.slice(-3).map((x) => ({ ts: x.ts, by: who(x.by), from: x.from ?? null, to: x.to, note: x.note ? String(x.note).slice(0, 200) : null })),
+  };
+}
+
+function lanesOf(board) {
+  const lanes = Object.fromEntries(LANES.map((k) => [k, []]));
+  for (const c of board.cards || []) {
+    const k = c.column === "review" ? "in_progress" : c.column;
+    if (lanes[k]) lanes[k].push(c);
+  }
+  // Highest priority first (1 is highest), then oldest; done shows the newest first.
+  const prio = (c) => (c.priority == null ? 9 : Number(c.priority));
+  for (const k of LANES) {
+    lanes[k].sort((a, b) => prio(a) - prio(b));
+    if (k === "done") lanes[k].sort((a, b) => String((b.history || []).at(-1)?.ts || "").localeCompare(String((a.history || []).at(-1)?.ts || "")));
+    lanes[k] = lanes[k].map(slimCard);
+  }
+  return lanes;
+}
+
+function moveText(card, h) {
+  const t = `${card.id} "${String(card.title || "").slice(0, 60)}"`;
+  if (!h.from) return `added ${t} to ${h.to}${h.note ? `: ${h.note}` : ""}`;
+  if (h.from === h.to) return `${card.id}: ${h.note || "updated"}`;
+  return `moved ${t} ${h.from} > ${h.to}${h.note ? `: ${h.note}` : ""}`;
+}
+
+/** Your messages, board moves and the agents' own lines for one project, oldest first. */
+function feedFor(cust, proj, board, runs, now) {
+  const items = [];
+  const since = now - FEED_WINDOW_MS;
+  let instructions = [];
+  try {
+    instructions = listInstructions({ limit: 300 });
+  } catch {
+    // no instructions log yet
+  }
+  // A card you asked for is in the feed once, as your message, not again as "you added".
+  const yours = new Set();
+  for (const i of instructions) {
+    if (i.target?.customer !== cust || i.target?.project !== proj) continue;
+    for (const m of String(i.result || "").matchAll(/\b([A-Z]+-\d+)\b/g)) yours.add(m[1]);
+    items.push({ ts: i.ts, kind: "you", who: "you", text: i.text.slice(0, 400), action: i.action, card: i.target?.card || null, status: i.status, result: i.result || null });
+  }
+  for (const c of board.cards || []) {
+    for (const h of c.history || []) {
+      if (!h.from && who(h.by) === "you" && yours.has(c.id)) continue;
+      items.push({ ts: h.ts, kind: "board", who: who(h.by), text: moveText(c, h), card: c.id });
+    }
+  }
+  for (const r of runs) {
+    let tr = null;
+    try {
+      tr = traceForRun(r.run_id);
+    } catch {
+      continue;
+    }
+    for (const m of tr.marks || []) {
+      if (m.type === "thought" || m.type === "chat.reply") items.push({ ts: iso(m.ts), kind: "agent", who: HARNESS.has(m.actor) ? "orchestrator" : m.actor, text: String(m.summary).slice(0, 300), run_id: r.run_id });
+    }
+    for (const x of tr.spans || []) {
+      if (x.open || !x.end || HARNESS.has(x.actor || "") || !["ok", "fail", "failed", "error"].includes(x.status)) continue;
+      if (!/^(verify|gate|review|producer)\./.test(x.name || "")) continue;
+      const verdict = x.status === "ok" ? "PASS" : "FAIL";
+      items.push({ ts: iso(x.end), kind: "agent", who: x.actor, text: `${verdict}: ${String(x.summary || x.name).slice(0, 200)}`, verdict, run_id: r.run_id });
+    }
+  }
+  return items
+    .filter((x) => x.ts && Date.parse(x.ts) >= since)
+    .sort((a, b) => String(a.ts).localeCompare(String(b.ts)))
+    .slice(-FEED_MAX);
+}
+
+/** One room up close, or null when there is no such project. */
+export function teamDetail(customer, project, { now = Date.now(), dispatcher = null } = {}) {
+  const office = buildOffice({ now, dispatcher });
+  const cust = office.customers.find((c) => c.id === customer);
+  const room = cust?.projects.find((p) => p.id === project);
+  if (!room) return null;
+  const board = W.readBoard(customer, project);
+  const roles = W.readRoles(customer, project);
+  return {
+    generated_at: office.generated_at,
+    customer: { id: cust.id, name: cust.name },
+    room,
+    lanes: lanesOf(board),
+    roles: roles.allowed_roles || [],
+    feed: feedFor(customer, project, board, room.runs, now),
+  };
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
-  process.stdout.write(JSON.stringify(buildOffice(), null, 2) + "\n");
+  const [c, p] = process.argv.slice(2);
+  process.stdout.write(JSON.stringify(c && p ? teamDetail(c, p) : buildOffice(), null, 2) + "\n");
 }

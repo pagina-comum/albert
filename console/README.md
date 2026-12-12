@@ -174,6 +174,9 @@ counts Bash calls by tool name, not what they ran).
   Same guard as the board writes.
 - `GET /api/home` - the HOME overview (`harness/runtime/_home.mjs`)
 - `GET /api/office` - the OFFICE view: every project as a room with its team and each member's mood (`harness/runtime/_office.mjs`)
+- `GET /api/office/:customer/:project` - one room up close: the board in lanes, the roles a
+  card may ask for, the team feed (your messages, board moves, thoughts, verdicts) and
+  `writable`
 - `GET /api/instructions`, `POST /api/instructions` (`{"text", "customer"?, "project"?,
   "action": "backlog"|"ready"|"answer"|"steer", "card"?}`),
   `POST /api/instructions/:id/accept` (optional `customer`, `project`, `action`, `card`) and

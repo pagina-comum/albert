@@ -28,11 +28,31 @@ hours, sleeping when the room is paused, over budget or limited. Hover an agent 
 doing; the legend top right counts every mood across the office.
 
 **One team.** Click a room (or start with `--customer=acme --project=store`, or
-`?customer=&project=` in a browser). The office shows only that team, with a wall of windows
-(sky by day in the light theme, stars and a moon in the dark), plants, the project's wall board
-of real cards, a lounge, and only the zones that have someone in them. Members who are not at
-work keep their office mood (happy, angry, waiting, asleep). `‹ ALL TEAMS`, ESC or Backspace
-goes back. `--run=<id>` or `?run=` opens the room of that run.
+`?customer=&project=` in a browser). The office shows only that team, desks packed side by
+side, with a wall of windows (sky by day in the light theme, stars and a moon in the dark),
+ceiling lights, plants and only the zones that have someone in them. `‹ ALL TEAMS`, ESC or
+Backspace goes back. `--run=<id>` or `?run=` opens the room of that run.
+
+- **The board on the wall** (left) is the project's real board, one lane per column: BACKLOG,
+  READY, DOING, YOU, BLOCKED, DONE. Cards show their id, priority, title and role; a lane
+  with more cards than fit pages with `<` and `+N` or the mouse wheel. Click a card to open
+  it: its goal, the question it asks you, what it runs after and its last moves, with the
+  actions a person may take from that column: START, PARK, BLOCK, UNBLOCK, ROLE (cycles the
+  project's allowed roles), priority up, ANSWER, STEER or REOPEN.
+- **The team chat** (bottom right) is the room's conversation: your messages, the product
+  team's and the dispatcher's board moves, the agents' thoughts and PASS or FAIL verdicts.
+  Press ENTER (or click the box) and write. The chips pick who it goes to: TEAM (a new card
+  for the product team), `@role` (a card in that role; typing `@designer ...` works too),
+  `ANSWER C-5` for a card that needs you, STEER or REOPEN from a card. The toggle at the
+  right puts new cards on BACKLOG or straight on READY (START NOW). A packet flies from the
+  chat to whoever the message is for. It writes through the console's own endpoints, so a
+  console started without `--allow-board-writes` shows the chat READ ONLY.
+- **The lounge** (bottom left): parquet, an azulejo rug, a sofa, an armchair and a beanbag,
+  a coffee bar, a bookshelf, a foosball table and a floor lamp. Team members with nothing to
+  do take a break there (sleepy ones sit down, happy ones play foosball, idle ones get a
+  coffee or browse the shelf) and leave a BRB note on their screen; the moment work starts
+  they hurry back to their desk. Angry and waiting agents stay at their desk: their card
+  needs looking at.
 
 Inside a team the layout is by class: the planner, the producers along the top, the critics on
 the right, the maintainers at the bottom, the product team on the left, and the orchestrator as

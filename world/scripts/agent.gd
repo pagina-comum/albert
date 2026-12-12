@@ -118,6 +118,8 @@ func begin_span(span_id: String, summary: String, target: String, walk_to: Varia
 		_mood = ""
 	if walk_to is Vector2:
 		_walk_to(walk_to + Vector2(70, 10))
+	elif position.distance_to(home) > 4.0:
+		_walk_to(home) # called back from the lounge: hurry to the desk
 
 
 func end_span(span_id: String, status: String) -> void:
@@ -203,6 +205,19 @@ func current_mood() -> String:
 	if not awake and _t - _idle_since > DOZE_SECONDS:
 		return "sleeping"
 	return "idle"
+
+
+## A break in the lounge (a Vector2 spot) or back to the desk (null). Only while idle: work
+## always wins, and the stroll there is slower than the dash back.
+var rest_spot: Variant = null
+func rest_at(spot: Variant) -> void:
+	rest_spot = spot
+	if is_busy():
+		return
+	var dest: Vector2 = spot if spot is Vector2 else home
+	if _walk_target.distance_to(dest) > 1.0:
+		_walk_target = dest
+		_walk_speed = WALK_SPEED * 0.5
 
 
 func clear_spans() -> void:
@@ -329,6 +344,12 @@ func _draw() -> void:
 		# screen light spilling onto the agent's side
 		draw_circle(at_desk + Vector2(30, -18), 18, Color(base, 0.08))
 	draw_line(at_desk + Vector2(39, -3), at_desk + Vector2(39, -1), Color(base, 0.8), 2.0)
+	if rest_spot is Vector2 and at_desk.length() > 40.0:
+		# on a break: a note on the screen, and the name goes with the agent
+		var note := Rect2(mon.position + Vector2(4, 3), Vector2(22, 14))
+		draw_rect(note, Color(1.0, 0.86, 0.35))
+		draw_string(font, note.position + Vector2(0, 11), "BRB", HORIZONTAL_ALIGNMENT_CENTER, note.size.x, 8, Color(0.25, 0.2, 0.1))
+		draw_string(font, Vector2(-60, 18), display_name, HORIZONTAL_ALIGNMENT_CENTER, 120, 10, Color(base, 0.85))
 
 	# name and model
 	draw_string(font, at_desk + Vector2(-60, 42), display_name, HORIZONTAL_ALIGNMENT_CENTER, 120, FONT_SIZE, Color(base, 0.95))

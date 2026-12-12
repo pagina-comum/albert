@@ -16,8 +16,9 @@ const PacketScript := preload("res://scripts/packet.gd")
 const HudScript := preload("res://scripts/hud.gd")
 const FloorScript := preload("res://scripts/floor.gd")
 const OverviewScript := preload("res://scripts/overview.gd")
+const DeskScript := preload("res://scripts/teamdesk.gd")
 
-const CORE := Vector2(800, 440)
+const CORE := Vector2(1010, 455)
 const CLASS_COLORS := {
 	"orchestrator": Color(0.13, 0.83, 0.93),
 	"planner": Color(0.13, 0.83, 0.93),
@@ -33,11 +34,13 @@ const MAINTAINERS := ["loop-cleanup", "loop-scribe", "doc-writer", "codebase-loc
 const PRODUCT := ["loop-product-owner", "loop-project-manager"]
 const STRUCTURAL := ["wake", "chunk.run"]
 ## Your seat: chat messages travel from here to the core, replies and PRs come back here.
-const YOU := Vector2(180, 650)
+## Where your messages leave from: the team chat panel (bottom right) in a team's room.
+const YOU := Vector2(1196, 742)
 const TERMINAL := ["done", "converged", "stopped", "failed", "budget_exhausted", "stuck"]
 
 var api: AlbertApi
 var hud: Node2D
+var desk: Node2D # the team room's board and chat (teamdesk.gd), on the HUD layer
 var floor_node: Node2D
 var looks: Dictionary = {} # agent name -> look dict from /api/looks
 var looks_catalog: Dictionary = {}
@@ -83,6 +86,11 @@ func _ready() -> void:
 	hud = HudScript.new()
 	layer.add_child(hud)
 	hud.set("world", self)
+	desk = DeskScript.new()
+	desk.set("world", self)
+	desk.visible = false
+	layer.add_child(desk)
+	desk.connect("sent", _on_desk_sent)
 	if OS.get_cmdline_user_args().has("--gallery"):
 		_gallery()
 	elif OS.get_cmdline_user_args().has("--showcase"):
@@ -104,6 +112,7 @@ func _ready() -> void:
 		mode = "overview"
 		overview.visible = true
 		floor_node.visible = false
+		await _sync_brand()
 		await _load_looks()
 		await _load_snapshot()
 		await _start_mode()
@@ -161,6 +170,8 @@ func _start_mode() -> void:
 
 func show_overview() -> void:
 	mode = "overview"
+	if desk != null:
+		desk.call("close")
 	hud.set("selected", null)
 	overview.visible = true
 	floor_node.visible = false
@@ -180,6 +191,8 @@ func open_team(cust: String, proj: String, run_id: String = "") -> void:
 	overview.visible = false
 	floor_node.visible = true
 	hud.set("selected", null)
+	_pack_team()
+	desk.call("open", cust, proj)
 	if run_id == "":
 		var team_runs: Array = team_room.get("runs", [])
 		for rr in team_runs:
@@ -198,6 +211,42 @@ func open_team(cust: String, proj: String, run_id: String = "") -> void:
 		_apply_floor()
 
 
+## A message from the team chat flies to whoever it is for: the agent, else the core.
+func _on_desk_sent(target_agent: String) -> void:
+	var to := CORE
+	if target_agent != "" and agents.has(target_agent) and (agents[target_agent] as AgentBot).visible:
+		to = (agents[target_agent] as AgentBot).position
+	_packet(YOU, to, Color(0.13, 0.83, 0.93))
+
+
+## In a team's room the desks close ranks: members sit side by side in their zone in the
+## order the office lists them, so a team of three is not scattered over six desks.
+func _pack_team() -> void:
+	var prod := 0
+	var crit := 0
+	var prodteam := 0
+	for m in team_room.get("team", []):
+		var n := String((m as Dictionary).get("agent", ""))
+		if not agents.has(n):
+			continue
+		var bot := agents[n] as AgentBot
+		var at := bot.home
+		if PRODUCERS.has(n) and prod < 6:
+			at = Vector2(525 + prod * 120, 220)
+			prod += 1
+		elif CRITICS.has(n) and crit < 4:
+			at = Vector2(1310 + (crit % 2) * 170, 220 + (crit / 2) * 175)
+			crit += 1
+		elif (PRODUCT.has(n) or n == "loop-planner") and prodteam < 3:
+			at = Vector2(530 + prodteam * 120, 462)
+			prodteam += 1
+		if at != bot.home:
+			bot.home = at
+			if not bot.is_busy():
+				bot.position = at
+				bot.rest_at(null)
+
+
 func _team_run_ids() -> Array:
 	return (team_room.get("runs", []) as Array).map(func(x: Variant) -> String: return String((x as Dictionary).get("run_id", "")) if x is Dictionary else "")
 
@@ -214,8 +263,11 @@ func _process(delta: float) -> void:
 			var fresh: Dictionary = overview.call("room", team_customer, team_project)
 			if not fresh.is_empty():
 				team_room = fresh
+				var before := _team_names.size()
 				for m in team_room.get("team", []):
 					_team_names[String((m as Dictionary).get("agent", ""))] = true
+				if _team_names.size() != before:
+					_pack_team()
 		for a in agents.values():
 			var bot := a as AgentBot
 			bot.visible = mode == "team" and (team_customer == "" or bot.agent_name == "albert" or _team_names.has(bot.agent_name) or bot.is_busy())
@@ -230,6 +282,10 @@ func _process(delta: float) -> void:
 					continue
 				var st := String(md.get("state", ""))
 				bot.pinned_mood = st if not bot.is_busy() and st in ["happy", "angry", "waiting", "sleeping"] else ""
+		_lounge_poll -= delta
+		if _lounge_poll <= 0.0:
+			_lounge_poll = 0.5
+			_assign_lounge()
 	_mood_poll -= delta
 	if _mood_poll <= 0.0:
 		_mood_poll = 0.5
@@ -242,8 +298,10 @@ func _process(delta: float) -> void:
 	queue_redraw()
 
 
-# Panels the bubbles must stay off: top HUD, board strip, ticker.
+# Panels the bubbles must stay off: top HUD, board strip, ticker; in a team's room, the
+# wall board and the team chat instead of the ticker.
 const BUBBLE_KEEP_OUT := [Rect2(0, 0, 410, 112), Rect2(1030, 0, 410, 84), Rect2(0, 770, 530, 130)]
+const BUBBLE_KEEP_OUT_TEAM := [Rect2(0, 0, 450, 120), Rect2(1150, 0, 450, 92), Rect2(10, 122, 432, 486), Rect2(1174, 590, 416, 304)]
 
 ## Older bubbles keep their place; each newer one takes the nearest offset that clears every
 ## earlier bubble, every name label and the HUD panels. Ties go to the smallest move, so a
@@ -281,7 +339,7 @@ func _layout_bubbles(delta: float) -> void:
 				for o in labels:
 					if o[0] != a and o[1].intersects(r):
 						cost += 600.0
-				for o in BUBBLE_KEEP_OUT:
+				for o in (BUBBLE_KEEP_OUT_TEAM if desk != null and desk.visible else BUBBLE_KEEP_OUT):
 					if o.intersects(r):
 						cost += 3000.0
 				if cost < best_cost:
@@ -460,6 +518,22 @@ func _init_brand() -> void:
 		var q: Variant = JavaScriptBridge.eval("(new URLSearchParams(window.location.search).get('brand') || '').replace(/[^\\p{L}\\p{N} ]/gu, '').slice(0, 24)", true)
 		want = String(q) if q != null else ""
 	WorldBrand.apply(want)
+	_brand_given = want != ""
+
+
+## Without --brand or ?brand the office asks the console for its name, so a desktop run or an
+## old bookmark says the same name as the console (ALBERT_BRAND_NAME), not a built-in default.
+var _brand_given := false
+func _sync_brand() -> void:
+	if _brand_given:
+		return
+	var cfg: Variant = await api.get_json("/api/config")
+	if cfg is Dictionary and cfg.get("brand") is Dictionary:
+		var n := String((cfg["brand"] as Dictionary).get("name", ""))
+		if n != "":
+			WorldBrand.apply(n)
+			if agents.has("albert"):
+				(agents["albert"] as AgentBot).display_name = WorldBrand.acronym
 
 
 ## Browser builds take ?run= and ?theme= from the page URL, mirroring --run= and --theme=.
@@ -484,6 +558,8 @@ func _follow_console_theme() -> void:
 
 func _set_theme(light: bool) -> void:
 	WorldPalette.light = light
+	if desk != null:
+		desk.call("_restyle_input")
 	RenderingServer.set_default_clear_color(WorldPalette.floor_color())
 	for a in agents.values():
 		(a as AgentBot).queue_redraw()
@@ -580,24 +656,28 @@ func _apply_floor() -> void:
 func _home_for(agent_name: String, cls: String) -> Vector2:
 	if agent_name == "albert":
 		return CORE
+	# The room: the board on the left wall, producers along the top, critics on the right,
+	# the product team under the producers, the core beside them, the lounge bottom left,
+	# guests and maintainers bottom middle, and the team chat bottom right.
 	if agent_name == "loop-planner":
-		return Vector2(330, 250)
+		return Vector2(530, 462)
 	var i := PRODUCT.find(agent_name)
 	if i >= 0:
-		return Vector2(195 + i * 160, 480)
+		return Vector2(650 + i * 120, 462)
 	i = PRODUCERS.find(agent_name)
 	if i >= 0:
-		return Vector2(510 + i * 135, 220)
+		return Vector2(525 + i * 120, 220)
 	i = CRITICS.find(agent_name)
-	if i >= 0:
-		return Vector2(1300 + (i % 2) * 160, 220 + (i / 2) * 175)
+	if i >= 0 and i < 4:
+		return Vector2(1310 + (i % 2) * 170, 220 + (i / 2) * 175)
 	i = MAINTAINERS.find(agent_name)
 	if i >= 0:
-		return Vector2(690 + i * 160, 750)
-	# Unknown agents (another team's reviewers, a new role) get a guest desk instead of vanishing.
+		return Vector2(668 + i * 125, 832)
+	# Unknown agents (another team's reviewers, a fifth critic, a new role) get a guest desk
+	# instead of vanishing.
 	var slot := _guest_slots
 	_guest_slots += 1
-	return Vector2(1300 + (slot % 2) * 160, 760 + slot / 2 * 110)
+	return Vector2(668 + (slot % 4) * 125, 718 + (slot / 4) * 114)
 
 
 func _class_of(agent_name: String, fallback: String) -> String:
@@ -734,6 +814,8 @@ func _on_event(kind: String, data: Variant) -> void:
 				_load_runs()
 		"board":
 			_load_workspace()
+			if desk != null and desk.visible:
+				desk.call("refresh")
 			if data is Dictionary:
 				_board_activity(String(data.get("customer", "")), String(data.get("project", "")))
 		"workspace":
@@ -934,7 +1016,8 @@ func _push_ticker(ev: Dictionary) -> void:
 	if s == "":
 		return
 	var actor := String(ev.get("actor", ""))
-	ticker.push_front("%s  %s" % [actor if actor != "" else "albert", s])
+	var who := actor if actor != "" and not ["albert", "controller", "chief"].has(actor) else WorldBrand.name.to_lower()
+	ticker.push_front("%s  %s" % [who, s])
 	if ticker.size() > 6:
 		ticker.resize(6)
 
@@ -942,9 +1025,18 @@ func _push_ticker(ev: Dictionary) -> void:
 # ---------------------------------------------------------------- input
 
 func _unhandled_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton and event.pressed and (event.button_index == MOUSE_BUTTON_WHEEL_UP or event.button_index == MOUSE_BUTTON_WHEEL_DOWN):
+		if mode == "team" and desk.call("handle_wheel", event.position, event.button_index == MOUSE_BUTTON_WHEEL_UP):
+			return
 	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
 		if hud.call("handle_click", event.position):
 			return
+		if mode == "team" and desk.call("handle_click", event.position):
+			if desk.call("typing") and not (desk.get("input") as Control).get_global_rect().has_point(event.position):
+				(desk.get("input") as Control).release_focus()
+			return
+		if desk.call("typing"):
+			(desk.get("input") as Control).release_focus()
 		if mode == "overview":
 			overview.call("click", get_global_mouse_position())
 			return
@@ -956,8 +1048,17 @@ func _unhandled_input(event: InputEvent) -> void:
 				best_d = d
 				best = a
 		hud.set("selected", best)
+	elif event is InputEventKey and event.pressed and desk != null and desk.call("typing"):
+		# the chat box has the keyboard: ESC leaves the box, nothing else reaches the office
+		if event.keycode == KEY_ESCAPE:
+			(desk.get("input") as Control).release_focus()
+		return
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE and mode == "team" and not (desk.get("selected") as Dictionary).is_empty():
+		desk.set("selected", {})
 	elif event is InputEventKey and event.pressed and (event.keycode == KEY_ESCAPE or event.keycode == KEY_BACKSPACE) and mode == "team" and overview != null:
 		show_overview()
+	elif event is InputEventKey and event.pressed and event.keycode == KEY_ENTER and mode == "team" and desk.visible:
+		(desk.get("input") as Control).grab_focus()
 	elif event is InputEventKey and event.pressed and event.keycode == KEY_T:
 		_set_theme(not WorldPalette.light)
 	elif event is InputEventKey and event.pressed and event.keycode == KEY_TAB and runs.size() > 0 and mode == "team":
@@ -986,20 +1087,27 @@ func _draw() -> void:
 		return
 	if mode == "overview":
 		return # the overview draws every room itself
+	var in_team := desk != null and desk.visible
 	_draw_wall(font)
-	_draw_whiteboard(font)
+	_draw_light_pools()
+	if not in_team:
+		_draw_whiteboard(font) # the team desk draws the real board in a team's room
 	_draw_lounge(font)
-	if _shown("loop-planner"):
-		_zone(font, Rect2(250, 140, 160, 190), "PLANNING", CLASS_COLORS["planner"])
-	if _shown("loop-product-owner") or _shown("loop-project-manager"):
-		_zone(font, Rect2(110, 375, 330, 190), "PRODUCT TEAM", CLASS_COLORS["planner"])
-	_zone(font, Rect2(430, 140, 820, 190), "PRODUCERS", CLASS_COLORS["producer"])
-	_zone(font, Rect2(1215, 110, 330, 545), "CRITICS", CLASS_COLORS["critic"])
-	if MAINTAINERS.any(_shown):
-		_zone(font, Rect2(600, 660, 600, 150), "MAINTENANCE", CLASS_COLORS["maintainer"])
-	if _guest_slots > 0:
-		_zone(font, Rect2(1215, 680, 330, 160 + (_guest_slots - 1) / 2 * 110), "GUESTS", CLASS_COLORS["guest"])
-	_draw_you(font)
+	if _shown("loop-planner") or _shown("loop-product-owner") or _shown("loop-project-manager"):
+		_zone(font, Rect2(456, 372, 384, 180), "PRODUCT TEAM", CLASS_COLORS["planner"])
+	_zone(font, Rect2(456, 140, 744, 190), "PRODUCERS", CLASS_COLORS["producer"])
+	_zone(font, Rect2(1215, 110, 370, 370), "CRITICS", CLASS_COLORS["critic"])
+	var guests := false
+	var maint := MAINTAINERS.any(_shown)
+	for a in agents.values():
+		var bot := a as AgentBot
+		if bot.visible and bot.home.y > 690 and bot.home.y < 760 and bot.home.x > 600:
+			guests = true
+	if guests or maint:
+		var top := 640.0 if guests else 756.0
+		_zone(font, Rect2(596, top, 560, 884 - top), "GUESTS" if guests and not maint else ("MAINTENANCE" if not guests else "GUESTS AND MAINTENANCE"), CLASS_COLORS["maintainer"] if maint else CLASS_COLORS["guest"])
+	if not in_team:
+		_draw_you(font)
 	# links from the core to every busy agent
 	for a in agents.values():
 		var bot := a as AgentBot
@@ -1150,33 +1258,205 @@ func _draw_whiteboard(font: Font) -> void:
 				draw_string(font, nr.position + Vector2(4, 15), t, HORIZONTAL_ALIGNMENT_LEFT, nr.size.x - 8, 8, ink)
 
 
-## A lounge between the door and the maintenance corner: a rug, a sofa, a coffee table with
-## steaming mugs and a floor lamp. Furniture only; agents stay at their desks.
+## Ceiling lights: warm pools over the desks on the dark theme, soft daylight on the light one.
+func _draw_light_pools() -> void:
+	var L := WorldPalette.light
+	var warm := Color(1.0, 0.86, 0.6) if not L else Color(1.0, 1.0, 0.96)
+	# many faint discs read as one soft pool; a few strong ones read as rings
+	for c in [Vector2(640, 240), Vector2(940, 240), Vector2(1400, 300), Vector2(650, 470), Vector2(880, 760)]:
+		for k in 12:
+			draw_circle(c, 160.0 - k * 12.0, Color(warm, 0.006 if not L else 0.012))
+
+
+# ---------------------------------------------------------------- the lounge
+
+const LOUNGE := Rect2(16, 614, 562, 274)
+## Where people sit or stand in the lounge (their feet), and what the spot is.
+const LOUNGE_SPOTS := [
+	[Vector2(226, 822), "sofa"], [Vector2(292, 822), "sofa"], [Vector2(358, 822), "sofa"],
+	[Vector2(478, 832), "armchair"], [Vector2(74, 858), "beanbag"],
+	[Vector2(324, 712), "foosball"], [Vector2(500, 712), "foosball"],
+	[Vector2(180, 712), "coffee"], [Vector2(122, 786), "books"],
+]
+## Sleepy agents find a seat; happy ones play; idle ones get a coffee or browse the shelf.
+const LOUNGE_PREFS := {
+	"sleeping": ["sofa", "beanbag", "armchair"],
+	"happy": ["foosball", "coffee", "armchair", "sofa"],
+	"idle": ["coffee", "books", "armchair", "sofa", "beanbag", "foosball"],
+}
+var _lounge_poll := 0.0
+var _foosball_players := 0
+
+
+## Team members with nothing to do take a break in the lounge and walk back to their desk the
+## moment work starts. Angry and waiting agents stay at their desk: their card needs looking at.
+func _assign_lounge() -> void:
+	var states := {}
+	if mode == "team" and team_customer != "":
+		for m in team_room.get("team", []):
+			states[String((m as Dictionary).get("agent", ""))] = String((m as Dictionary).get("state", ""))
+	var names: Array = agents.keys()
+	names.sort()
+	var taken := {}
+	_foosball_players = 0
+	for n in names:
+		var bot := agents[n] as AgentBot
+		if n == "albert":
+			continue
+		var st := String(states.get(n, ""))
+		var spot: Variant = null
+		if bot.visible and not bot.is_busy() and LOUNGE_PREFS.has(st) and hud.get("selected") != bot:
+			for kind in LOUNGE_PREFS[st]:
+				for i in LOUNGE_SPOTS.size():
+					if not taken.has(i) and String(LOUNGE_SPOTS[i][1]) == kind:
+						spot = LOUNGE_SPOTS[i][0]
+						taken[i] = true
+						if kind == "foosball":
+							_foosball_players += 1
+						break
+				if spot != null:
+					break
+		bot.rest_at(spot)
+
+
+## The lounge: parquet, an azulejo rug, a sofa, an armchair and a beanbag, a coffee bar, a
+## bookshelf, a foosball table and a floor lamp. Agents on a break come here.
 func _draw_lounge(font: Font) -> void:
 	var L := WorldPalette.light
-	var c := Vector2(425, 700)
-	draw_colored_polygon(_ellipse_pts(c, 150, 64), Color(0.86, 0.72, 0.6, 0.55) if L else Color(0.35, 0.22, 0.16, 0.35))
-	draw_polyline(_closed(_ellipse_pts(c, 140, 56)), Color(0.75, 0.55, 0.42, 0.5) if L else Color(0.5, 0.33, 0.24, 0.4), 1.5)
-	var sofa := Color(0.30, 0.55, 0.62) if L else Color(0.18, 0.36, 0.42)
-	draw_colored_polygon(_round_rect(Rect2(332, 726, 186, 20), 8), sofa.darkened(0.15))
-	draw_colored_polygon(_round_rect(Rect2(336, 740, 178, 26), 8), sofa)
-	draw_colored_polygon(_round_rect(Rect2(322, 722, 18, 48), 7), sofa.darkened(0.1))
-	draw_colored_polygon(_round_rect(Rect2(510, 722, 18, 48), 7), sofa.darkened(0.1))
+	var r := LOUNGE
+	# parquet floor
+	var wood := Color(0.84, 0.70, 0.52) if L else Color(0.19, 0.14, 0.10)
+	draw_colored_polygon(_round_rect(r, 16), wood)
+	var y := r.position.y + 14.0
+	var row := 0
+	while y < r.end.y - 4:
+		draw_line(Vector2(r.position.x + 6, y), Vector2(r.end.x - 6, y), wood.darkened(0.12), 1.0)
+		var x := r.position.x + (40.0 if row % 2 == 0 else 10.0)
+		while x < r.end.x - 10:
+			draw_line(Vector2(x, y - 14), Vector2(x, y), wood.darkened(0.1), 1.0)
+			x += 70.0
+		y += 14.0
+		row += 1
+	# glass partition along the top and the right, with posts
+	var glass := Color(0.55, 0.8, 0.9, 0.55) if L else Color(0.35, 0.65, 0.75, 0.35)
+	draw_line(Vector2(r.position.x + 8, r.position.y), Vector2(r.end.x - 8, r.position.y), glass, 4.0)
+	draw_line(Vector2(r.end.x, r.position.y + 8), Vector2(r.end.x, r.end.y - 70), glass, 4.0)
+	for px in [r.position.x + 120, r.position.x + 280, r.position.x + 440]:
+		draw_rect(Rect2(px - 2, r.position.y - 4, 4, 8), glass.darkened(0.3))
+	# the azulejo rug under the sofa corner
+	_azulejo_rug(Rect2(174, 734, 250, 132))
+	# coffee bar with an espresso machine
+	var bar := Rect2(112, 632, 136, 40)
+	draw_colored_polygon(_round_rect(bar, 6), Color(0.36, 0.25, 0.18) if not L else Color(0.55, 0.38, 0.26))
+	draw_rect(Rect2(bar.position + Vector2(0, -6), Vector2(bar.size.x, 8)), Color(0.85, 0.85, 0.82) if L else Color(0.55, 0.57, 0.58))
+	var mach := Rect2(bar.position + Vector2(14, -38), Vector2(46, 36))
+	draw_colored_polygon(_round_rect(mach, 5), Color(0.7, 0.72, 0.74) if L else Color(0.42, 0.45, 0.48))
+	draw_rect(Rect2(mach.position + Vector2(8, 8), Vector2(30, 6)), Color(0.15, 0.17, 0.2))
+	draw_circle(mach.position + Vector2(38, 24), 3, WorldPalette.green() if fmod(_t, 1.6) < 1.1 else Color(0.2, 0.3, 0.25))
+	draw_circle(mach.position + Vector2(20, 30), 4, Color(0.97, 0.97, 0.95))
 	for i in 3:
-		draw_colored_polygon(_round_rect(Rect2(344 + i * 56, 744, 50, 18), 6), sofa.lightened(0.08))
-	var table := Rect2(384, 664, 84, 34)
-	draw_colored_polygon(_round_rect(table, 10), Color(0.72, 0.52, 0.36) if L else Color(0.4, 0.28, 0.2))
+		var rise := fmod(_t * 12.0 + i * 7.0, 22.0)
+		draw_arc(mach.position + Vector2(20 + sin(_t * 3.0 + i) * 3.0, 20 - rise), 3, PI * 0.2, PI * 1.2, 6, Color(WorldPalette.dim(), 0.55 * (1.0 - rise / 22.0)), 1.2)
+	for i in 3:
+		var cup := bar.position + Vector2(78 + i * 16, -2)
+		draw_rect(Rect2(cup + Vector2(-5, -9), Vector2(10, 9)), [Color("#f6f1e6"), Color("#1f4fc9"), Color("#f6f1e6")][i])
+	draw_string(font, bar.position + Vector2(76, -26), "CAFE", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(WorldPalette.gold(), 0.55 + 0.25 * sin(_t * 2.0)))
+	# bookshelf on the left wall
+	var shelf := Rect2(24, 630, 70, 152)
+	draw_rect(shelf, Color(0.45, 0.31, 0.2) if L else Color(0.3, 0.2, 0.13))
+	var book_cols := [Color("#1f4fc9"), Color("#e0b84a"), Color("#ff7a59"), Color("#2ed67a"), Color("#b07aff"), Color("#f6f1e6"), Color("#4c9dff")]
+	for sh in 4:
+		var sy := shelf.position.y + 8 + sh * 36
+		draw_rect(Rect2(shelf.position.x + 4, sy + 28, shelf.size.x - 8, 4), Color(0.25, 0.17, 0.11))
+		var bx := shelf.position.x + 6
+		var k := 0
+		while bx < shelf.end.x - 10:
+			var w := 5.0 + float((sh * 7 + k * 3) % 4)
+			var h := 18.0 + float((sh * 5 + k * 11) % 9)
+			draw_rect(Rect2(bx, sy + 28 - h, w, h), book_cols[(sh * 3 + k) % book_cols.size()].darkened(0.1 if L else 0.3))
+			bx += w + 1.5
+			k += 1
+	_plant(Vector2(58, 628), 0.7)
+	# foosball table, top down
+	var fz := Rect2(344, 640, 140, 64)
+	draw_colored_polygon(_round_rect(fz.grow(5), 6), Color(0.35, 0.24, 0.16) if not L else Color(0.5, 0.35, 0.22))
+	draw_rect(fz, Color(0.2, 0.55, 0.3) if L else Color(0.12, 0.38, 0.2))
+	draw_line(Vector2(fz.get_center().x, fz.position.y), Vector2(fz.get_center().x, fz.end.y), Color(1, 1, 1, 0.5), 1.0)
+	draw_arc(fz.get_center(), 10, 0, TAU, 16, Color(1, 1, 1, 0.4), 1.0)
+	for rod in 4:
+		var rx := fz.position.x + 20 + rod * 33
+		draw_line(Vector2(rx, fz.position.y - 8), Vector2(rx, fz.end.y + 8), Color(0.8, 0.82, 0.85), 2.0)
+		var shift := sin(_t * 3.0 + rod) * 6.0 if _foosball_players > 0 else 0.0
+		for man in 2:
+			draw_circle(Vector2(rx, fz.position.y + 20 + man * 24 + shift), 4, Color("#1f4fc9") if rod % 2 == 0 else Color("#ff7a59"))
+	if _foosball_players > 0:
+		var bpos := fz.get_center() + Vector2(sin(_t * 2.3) * 58.0, sin(_t * 3.7) * 24.0)
+		draw_circle(bpos, 3, Color(1, 1, 1))
+	# sofa (agents sit on it: their feet are at the seat's front edge)
+	var sofa := Color(0.30, 0.55, 0.62) if L else Color(0.18, 0.38, 0.45)
+	draw_colored_polygon(_round_rect(Rect2(186, 770, 212, 40), 10), sofa.darkened(0.12))
+	draw_colored_polygon(_round_rect(Rect2(190, 800, 204, 26), 8), sofa)
+	draw_colored_polygon(_round_rect(Rect2(174, 776, 22, 52), 8), sofa.darkened(0.06))
+	draw_colored_polygon(_round_rect(Rect2(388, 776, 22, 52), 8), sofa.darkened(0.06))
+	for i in 3:
+		draw_colored_polygon(_round_rect(Rect2(198 + i * 66, 776, 58, 22), 7), sofa.lightened(0.1))
+	# coffee table with mugs and a book
+	var table := Rect2(240, 840, 104, 28)
+	draw_colored_polygon(_round_rect(table, 9), Color(0.72, 0.52, 0.36) if L else Color(0.42, 0.29, 0.2))
+	draw_rect(Rect2(table.position + Vector2(60, 8), Vector2(26, 12)), Color("#1f4fc9"))
 	for i in 2:
-		var m := table.position + Vector2(24 + i * 34, 16)
+		var m := table.position + Vector2(18 + i * 24, 14)
 		draw_circle(m, 6, Color(0.97, 0.97, 0.95))
 		draw_circle(m, 4, Color(0.42, 0.26, 0.16))
 		var rise := fmod(_t * 10.0 + i * 9.0, 18.0)
 		draw_arc(m + Vector2(sin(_t * 3.0 + i) * 2.0, -8 - rise), 3, PI * 0.2, PI * 1.2, 6, Color(WorldPalette.dim(), 0.5 * (1.0 - rise / 18.0)), 1.2)
-	var lamp := Vector2(556, 652)
-	draw_circle(lamp + Vector2(0, 46), 34, Color(1.0, 0.85, 0.5, 0.08 if L else 0.06))
-	draw_line(lamp, lamp + Vector2(0, 52), Color(0.4, 0.42, 0.45), 2.0)
-	draw_circle(lamp, 13, Color(1.0, 0.9, 0.62) if L else Color(0.95, 0.8, 0.45))
-	draw_string(font, Vector2(330, 806), "LOUNGE", HORIZONTAL_ALIGNMENT_LEFT, -1, 9, Color(WorldPalette.dim(), 0.8))
+	# armchair, beanbag
+	var arm := Color(0.85, 0.62, 0.22) if L else Color(0.58, 0.42, 0.16)
+	draw_colored_polygon(_round_rect(Rect2(446, 782, 66, 36), 10), arm.darkened(0.12))
+	draw_colored_polygon(_round_rect(Rect2(450, 808, 58, 24), 8), arm)
+	draw_colored_polygon(_round_rect(Rect2(438, 788, 14, 44), 6), arm.darkened(0.05))
+	draw_colored_polygon(_round_rect(Rect2(506, 788, 14, 44), 6), arm.darkened(0.05))
+	draw_colored_polygon(_ellipse_pts(Vector2(74, 850), 34, 22), Color(0.56, 0.36, 0.72) if L else Color(0.38, 0.24, 0.5))
+	draw_colored_polygon(_ellipse_pts(Vector2(66, 842), 18, 10), Color(0.66, 0.46, 0.82, 0.6) if L else Color(0.48, 0.32, 0.6, 0.6))
+	# floor lamp with a warm pool of light
+	var lamp := Vector2(546, 742)
+	for k in 4:
+		draw_circle(lamp + Vector2(-8, 70), 64.0 - k * 14.0, Color(1.0, 0.82, 0.45, (0.035 if L else 0.05) * (k + 1)))
+	draw_line(lamp + Vector2(0, 4), lamp + Vector2(0, 98), Color(0.35, 0.37, 0.4), 2.5)
+	draw_colored_polygon(_ellipse_pts(lamp + Vector2(0, 98), 10, 3), Color(0.3, 0.32, 0.35))
+	draw_colored_polygon(PackedVector2Array([lamp + Vector2(-13, 8), lamp + Vector2(13, 8), lamp + Vector2(8, -10), lamp + Vector2(-8, -10)]), Color(1.0, 0.9, 0.62) if L else Color(0.98, 0.82, 0.48))
+	_plant(Vector2(552, 868), 0.85)
+	# the name plaque
+	var label := "LOUNGE"
+	var w := font.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 18
+	var plaque := Rect2(r.position + Vector2(r.size.x - w - 20, -9), Vector2(w, 18))
+	draw_colored_polygon(_round_rect(plaque, 9.0), Color(WorldPalette.gold(), 0.92))
+	draw_string(font, plaque.position + Vector2(9, 13), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, WorldPalette.floor_color())
+
+
+## Cream tiles painted in cobalt: the azulejo corner arcs meet across tiles into circles, the
+## same motif as the brand mark.
+func _azulejo_rug(r: Rect2) -> void:
+	var cream := Color("#f6f1e6")
+	var blue := Color("#1f4fc9")
+	if not WorldPalette.light:
+		cream = cream.darkened(0.25)
+		blue = blue.lightened(0.05)
+	draw_rect(r.grow(5), blue)
+	draw_rect(r, cream)
+	var s := 26.0
+	var cols := int(r.size.x / s)
+	var rows := int(r.size.y / s)
+	var off := Vector2((r.size.x - cols * s) / 2.0, (r.size.y - rows * s) / 2.0)
+	for i in cols + 1:
+		for j in rows + 1:
+			var p := r.position + off + Vector2(i * s, j * s)
+			if i > 0 and j > 0 and i < cols and j < rows:
+				draw_arc(p, s * 0.42, 0, TAU, 20, Color(blue, 0.85), 1.4)
+			if i < cols and j < rows:
+				var c := p + Vector2(s, s) / 2.0
+				draw_colored_polygon(PackedVector2Array([c + Vector2(0, -4), c + Vector2(4, 0), c + Vector2(0, 4), c + Vector2(-4, 0)]), blue)
+	draw_rect(r, blue, false, 2.0)
 
 
 func _ellipse_pts(c: Vector2, rx: float, ry: float) -> PackedVector2Array:
