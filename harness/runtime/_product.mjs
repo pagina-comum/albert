@@ -205,6 +205,32 @@ export function applyPoOutput(it, out) {
   return { added, todo, skipped, summary: parts.length ? `product owner ${parts.join("; ")}` : "product owner replied without changing the board" };
 }
 
+// Helper `claude -p` children (this desk and the memory curator). The dispatcher stops them
+// when it shuts down: an orphan would keep writing into the store and spending tokens.
+const helpers = new Set();
+
+/** Run a helper claude call and remember it until it exits. */
+export function runHelper(bin, args, opts, done) {
+  const child = execFile(bin, args, opts, (err, stdout, stderr) => {
+    helpers.delete(child);
+    done(err, stdout, stderr);
+  });
+  helpers.add(child);
+  return child;
+}
+
+/** Stop every helper call still running (dispatcher shutdown). */
+export function stopHelpers() {
+  for (const c of helpers) {
+    try {
+      c.kill();
+    } catch {
+      // already gone
+    }
+  }
+  helpers.clear();
+}
+
 /** Run claude headless for one message; resolves { code, stdout, stderr }. */
 function defaultRun({ prompt, cwd, config }) {
   const args = [
@@ -216,7 +242,7 @@ function defaultRun({ prompt, cwd, config }) {
     "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,Agent",
   ];
   return new Promise((resolve) => {
-    execFile(config.claudeBin, args, { cwd, timeout: config.poTimeoutMs, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ALBERT_DRIVER: "product-owner" } }, (err, stdout, stderr) => {
+    runHelper(config.claudeBin, args, { cwd, timeout: config.poTimeoutMs, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ALBERT_DRIVER: "product-owner" } }, (err, stdout, stderr) => {
       resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout: String(stdout || ""), stderr: String(stderr || err?.message || "") });
     });
   });

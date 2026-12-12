@@ -51,7 +51,7 @@ import { runCosts, spendBlock } from "./_costs.mjs";
 import { syncDue } from "./_integrations.mjs";
 import { mailTick } from "./_notify.mjs";
 import { processCommands, watchDue } from "./_prs.mjs";
-import { createProductDesk } from "./_product.mjs";
+import { createProductDesk, stopHelpers } from "./_product.mjs";
 import { createCurator } from "./_curator.mjs";
 import { pushOtlp } from "./_trace.mjs";
 import { guardFor, prepareGuard } from "./_guard.mjs";
@@ -669,6 +669,7 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
         clearInterval(timer);
         if (server) server.close();
         for (const { proc } of children.values()) proc.kill();
+        stopHelpers();
         saveState();
         process.exit(0);
       };

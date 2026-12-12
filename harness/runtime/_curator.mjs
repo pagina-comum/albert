@@ -14,7 +14,6 @@
 //
 // State: <store>/_curator.json { seen: { "<run-id>": iso }, started: iso }.
 
-import { execFile } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -22,7 +21,7 @@ import * as W from "./_workspace.mjs";
 import { appendRunEvent, readJsonOr, runDir, storeRoot, writeJsonAtomic } from "./_store.mjs";
 import { detectLimit, readLimitRecord, writeLimitRecord } from "./_limits.mjs";
 import { spendBlock } from "./_costs.mjs";
-import { extractJson, readClaudeJson } from "./_product.mjs";
+import { extractJson, readClaudeJson, runHelper } from "./_product.mjs";
 
 export const MAX_PROPOSALS = 3;
 const stateFile = () => join(storeRoot(), "_curator.json");
@@ -127,7 +126,7 @@ function defaultRun({ prompt, cwd, config }) {
     "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,Agent",
   ];
   return new Promise((resolve) => {
-    execFile(config.claudeBin, args, { cwd, timeout: config.timeoutMs, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, ALBERT_DRIVER: "curator" } }, (err, stdout, stderr) => {
+    runHelper(config.claudeBin, args, { cwd, timeout: config.timeoutMs, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, ALBERT_DRIVER: "curator" } }, (err, stdout, stderr) => {
       resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout: String(stdout || ""), stderr: String(stderr || err?.message || "") });
     });
   });

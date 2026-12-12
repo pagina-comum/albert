@@ -18,9 +18,15 @@ const W = await import("../harness/runtime/_workspace.mjs");
 const posix = process.platform !== "win32";
 
 // The stub reads ALBERT_STUB_MODE: "done" finishes the run, "limit" fails like a usage limit.
+// The memory curator also calls it after a card is done (ALBERT_DRIVER=curator): it answers
+// one proposal, so the whole path from DONE to a proposed memory entry runs here too.
 function writeStub(dir) {
   const p = join(dir, "claude-stub");
   writeFileSync(p, `#!/usr/bin/env bash
+if [ "$ALBERT_DRIVER" = "curator" ]; then
+  echo '{"result":"{\\"entries\\":[{\\"kind\\":\\"command\\",\\"text\\":\\"Health checks live at GET /health.\\"}]}","is_error":false}'
+  exit 0
+fi
 echo '{"type":"system","subtype":"init"}'
 printf '%s\\n' "$@" > "$ALBERT_STORE_ROOT/args-$ALBERT_RUN_ID.txt"
 mkdir -p "$ALBERT_STORE_ROOT/$ALBERT_RUN_ID"
@@ -105,6 +111,11 @@ test("dispatcher process: card, schedule and webhook each run to DONE", { skip: 
     assert.ok(!args.includes("bypassPermissions"));
     assert.ok(existsSync(join(sb.ALBERT_STORE_ROOT, runId, "stream", "wake-0001.jsonl")));
     assert.match(readFileSync(join(sb.ALBERT_STORE_ROOT, runId, "goal.md"), "utf8"), /Add a health endpoint/);
+
+    // The curator reads the finished card and proposes a memory entry for review.
+    const proposed = await until("memory proposed", () => W.readMemory("acme", "shop").entries.find((e) => e.status === "proposed"));
+    assert.equal(proposed.text, "Health checks live at GET /health.");
+    assert.equal(proposed.card, "C-1");
 
     // A schedule that is due fires one card, which runs too.
     const sched = W.addSchedule("acme", "shop", { cron: "0 9 * * *", title: "Morning audit" });
