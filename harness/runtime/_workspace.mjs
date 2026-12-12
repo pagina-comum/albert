@@ -11,6 +11,7 @@
 //       roles.json      which producers may run, model cap, extra gates, budgets, wip, telemetry
 //       board.json      columns, wip, cards[]
 //       schedules.json  recurring card templates (cron) and event triggers
+//       memory.json     what the team learned about the project (also one per customer)
 //   <workspace>/looks.json                           per-agent look overrides (see _looks.mjs)
 //   <workspace>/backgrounds/                         images a customer or project floor may use
 //
@@ -30,6 +31,7 @@ import { pathToFileURL } from "node:url";
 import { parseCron, minIntervalMinutes, nextRun } from "./_cron.mjs";
 import { childDir, isDir, isSafeSegment, readJsonOr, updateJson, workspaceRoot, writeJsonAtomic } from "./_store.mjs";
 import { backgroundImageName, effectiveBackground, isAgentName, validateBackground, validateLook } from "./_looks.mjs";
+import { describe, scanText } from "./_secrets.mjs";
 
 export const COLUMNS = ["backlog", "ready", "in_progress", "review", "needs_you", "done", "blocked"];
 export const HUMAN_COLUMNS = new Set(["backlog", "ready", "blocked"]);
@@ -398,6 +400,245 @@ export function effectiveGoals(cust, proj) {
     rules: [...c.rules.map(tag("customer")), ...p.rules.map(tag("project"))],
     delivery,
   };
+}
+
+// --- project memory -----------------------------------------------------------------------
+//
+// What the team has learned about a customer or a project: architecture, conventions,
+// decisions, pitfalls, build and test commands, and words that mean something special here.
+// customers/<c>/memory.json and customers/<c>/projects/<p>/memory.json, never in the repository.
+// Active entries go into every run's goal.md (memoryBlock) within a size budget; entries a run
+// suggests arrive as `proposed` and wait for the owner unless their kind is auto-accepted.
+// Nothing that looks like a credential is ever stored (_secrets.mjs).
+
+export const MEMORY_KINDS = ["architecture", "convention", "decision", "pitfall", "command", "glossary"];
+export const MEMORY_STATUS = ["active", "proposed", "retired"];
+export const MAX_MEMORY = 200;
+export const DEFAULT_MEMORY_SETTINGS = { budget_tokens: 2000, auto_accept: [] };
+const memoryFile = (cust, proj) => join(proj ? projectDir(cust, proj) : customerDir(cust), "memory.json");
+
+function memoryScope(cust, proj) {
+  if (proj ? !getProject(cust, proj) : !getCustomer(cust)) throw new Error(proj ? `no such project: ${cust}/${proj}` : `no such customer: ${cust}`);
+}
+
+function normalizeMemory(m) {
+  const s = m?.settings || {};
+  const budget = Number(s.budget_tokens);
+  return {
+    next_seq: Number(m?.next_seq) > 0 ? Number(m.next_seq) : 1,
+    settings: {
+      budget_tokens: Number.isFinite(budget) && budget >= 200 && budget <= 20000 ? Math.round(budget) : DEFAULT_MEMORY_SETTINGS.budget_tokens,
+      auto_accept: (Array.isArray(s.auto_accept) ? s.auto_accept : []).filter((k) => MEMORY_KINDS.includes(k)),
+    },
+    entries: Array.isArray(m?.entries) ? m.entries : [],
+  };
+}
+
+export function readMemory(cust, proj = null) {
+  memoryScope(cust, proj);
+  return normalizeMemory(readJsonOr(memoryFile(cust, proj), null));
+}
+
+function updateMemory_(cust, proj, fn) {
+  memoryScope(cust, proj);
+  let result;
+  updateJson(memoryFile(cust, proj), null, (m) => {
+    const doc = normalizeMemory(m);
+    result = fn(doc);
+    return doc;
+  });
+  return result;
+}
+
+const sameText = (a, b) => String(a).toLowerCase().replace(/\s+/g, " ").trim() === String(b).toLowerCase().replace(/\s+/g, " ").trim();
+
+function memoryText(v, what, max) {
+  const t = cleanText(v, what, max);
+  if (!t) return t;
+  const found = scanText(t);
+  if (found.length) throw new Error(`${what} looks like it contains a secret (${describe(found)}); memory never stores credentials`);
+  return t;
+}
+
+/** Validated fields of a memory entry (partial when `partial`). */
+export function memoryFields(input = {}, { partial = false } = {}) {
+  const out = {};
+  if (!partial || input.kind !== undefined) {
+    if (!MEMORY_KINDS.includes(input.kind)) throw new Error(`kind must be one of ${MEMORY_KINDS.join(", ")}`);
+    out.kind = input.kind;
+  }
+  if (!partial || input.text !== undefined) {
+    const text = memoryText(input.text, "a memory entry", 600);
+    if (!text) throw new Error("a memory entry needs text");
+    out.text = text;
+  }
+  if (input.evidence !== undefined) out.evidence = memoryText(input.evidence, "its evidence", 300) || null;
+  if (input.pinned !== undefined) out.pinned = input.pinned === true || input.pinned === "true";
+  if (input.status !== undefined) {
+    if (!MEMORY_STATUS.includes(input.status)) throw new Error(`status must be one of ${MEMORY_STATUS.join(", ")}`);
+    out.status = input.status;
+  }
+  return out;
+}
+
+const MEMORY_SOURCES = new Set(["you", "product-owner", "project-manager", "curator", "playbook"]);
+function memorySource(by, run) {
+  if (run) return `run:${run}`;
+  if (["user", "console", "chat", "email"].includes(by)) return "you";
+  return MEMORY_SOURCES.has(by) ? by : "you";
+}
+
+/**
+ * Add an entry. People's entries are active at once; a run's (by "curator") are proposed
+ * unless their kind is in the scope's auto_accept list. The same text already there is
+ * returned instead of duplicated.
+ */
+export function addMemory(cust, proj, input = {}, { by = "user", run = null, card = null } = {}) {
+  const f = memoryFields(input);
+  return updateMemory_(cust, proj, (doc) => {
+    const dup = doc.entries.find((e) => e.status !== "retired" && sameText(e.text, f.text));
+    if (dup) return { ...dup, duplicate: true };
+    if (doc.entries.filter((e) => e.status !== "retired").length >= MAX_MEMORY) throw new Error(`at most ${MAX_MEMORY} memory entries; retire some first`);
+    const ts = new Date().toISOString();
+    const fromRun = by === "curator" || by === "playbook";
+    const status = f.status || (fromRun && !doc.settings.auto_accept.includes(f.kind) ? "proposed" : "active");
+    const e = {
+      id: `M-${doc.next_seq++}`,
+      kind: f.kind,
+      text: f.text,
+      evidence: f.evidence || null,
+      source: memorySource(by, run),
+      card: card || null,
+      status,
+      pinned: !!f.pinned,
+      created: ts,
+      updated: ts,
+      last_used: null,
+      uses: 0,
+    };
+    doc.entries.push(e);
+    return e;
+  });
+}
+
+/** Change an entry's kind, text, evidence, pin or status. */
+export function updateMemory(cust, proj, id, patch = {}) {
+  const f = memoryFields(patch, { partial: true });
+  return updateMemory_(cust, proj, (doc) => {
+    const e = doc.entries.find((x) => x.id === id);
+    if (!e) throw new Error(`no memory entry ${id}`);
+    Object.assign(e, f, { updated: new Date().toISOString() });
+    return e;
+  });
+}
+
+/** Keep (optionally with edited text) or drop a proposed entry. */
+export function decideMemory(cust, proj, id, decision, { text, kind } = {}) {
+  if (!["keep", "drop"].includes(decision)) throw new Error("decision must be keep or drop");
+  const f = decision === "keep" ? memoryFields({ ...(text !== undefined ? { text } : {}), ...(kind !== undefined ? { kind } : {}) }, { partial: true }) : {};
+  return updateMemory_(cust, proj, (doc) => {
+    const e = doc.entries.find((x) => x.id === id);
+    if (!e) throw new Error(`no memory entry ${id}`);
+    if (e.status !== "proposed") throw new Error(`${id} is ${e.status}, not proposed`);
+    Object.assign(e, f, { status: decision === "keep" ? "active" : "retired", decided: decision, updated: new Date().toISOString() });
+    return e;
+  });
+}
+
+/** Remove an entry for good (forget). */
+export function forgetMemory(cust, proj, id) {
+  return updateMemory_(cust, proj, (doc) => {
+    const i = doc.entries.findIndex((x) => x.id === id);
+    if (i < 0) throw new Error(`no memory entry ${id}`);
+    return doc.entries.splice(i, 1)[0];
+  });
+}
+
+export function setMemorySettings(cust, proj, patch = {}) {
+  return updateMemory_(cust, proj, (doc) => {
+    if (patch.budget_tokens !== undefined) {
+      const n = Number(patch.budget_tokens);
+      if (!Number.isFinite(n) || n < 200 || n > 20000) throw new Error("budget_tokens must be between 200 and 20000");
+      doc.settings.budget_tokens = Math.round(n);
+    }
+    if (patch.auto_accept !== undefined) {
+      const list = Array.isArray(patch.auto_accept) ? patch.auto_accept : String(patch.auto_accept || "").split(",").map((x) => x.trim()).filter(Boolean);
+      for (const k of list) if (!MEMORY_KINDS.includes(k)) throw new Error(`auto_accept: unknown kind ${k}`);
+      doc.settings.auto_accept = [...new Set(list)];
+    }
+    return doc.settings;
+  });
+}
+
+// Pinned first, then the most used, then the newest; ties keep file order.
+function rankMemory(entries) {
+  return entries
+    .map((e, i) => ({ e, i }))
+    .sort((a, b) => (b.e.pinned - a.e.pinned) || ((b.e.uses || 0) - (a.e.uses || 0)) || String(b.e.updated).localeCompare(String(a.e.updated)) || a.i - b.i)
+    .map((x) => x.e);
+}
+
+/** Rough token count: about four characters per token, enough for a budget. */
+export const estimateTokens = (s) => Math.ceil(String(s || "").length / 4);
+
+/**
+ * The memory a run of this project gets: the customer's and the project's active entries,
+ * ranked, within the project's token budget. Returns the markdown lines, the entry ids and a
+ * short hash of the text, which the run records so the audit can show what an agent knew.
+ */
+export function memoryBlock(cust, proj, { budgetTokens } = {}) {
+  const c = getCustomer(cust) ? readMemory(cust) : normalizeMemory(null);
+  const p = readMemory(cust, proj);
+  const budget = Number(budgetTokens) || p.settings.budget_tokens;
+  const pool = rankMemory([
+    ...c.entries.filter((e) => e.status === "active").map((e) => ({ ...e, scope: "customer" })),
+    ...p.entries.filter((e) => e.status === "active").map((e) => ({ ...e, scope: "project" })),
+  ]);
+  const lines = [];
+  const used = [];
+  let tokens = 0;
+  let left = 0;
+  for (const e of pool) {
+    const line = `- [${e.kind}] ${e.text}${e.scope === "customer" ? " (customer-wide)" : ""}`;
+    const t = estimateTokens(line);
+    if (tokens + t > budget) {
+      left++;
+      continue;
+    }
+    tokens += t;
+    lines.push(line);
+    used.push({ scope: e.scope, id: e.id });
+  }
+  const text = lines.join("\n");
+  return {
+    text,
+    lines,
+    entries: used,
+    tokens,
+    budget,
+    left_out: left,
+    hash: text ? createHash("sha256").update(text).digest("hex").slice(0, 12) : null,
+  };
+}
+
+/** Count a use of the entries a run received. */
+export function markMemoryUsed(cust, proj, used, ts = new Date().toISOString()) {
+  for (const scope of ["customer", "project"]) {
+    const ids = new Set(used.filter((u) => u.scope === scope).map((u) => u.id));
+    if (!ids.size) continue;
+    updateMemory_(cust, scope === "project" ? proj : null, (doc) => {
+      for (const e of doc.entries) if (ids.has(e.id)) {
+        e.uses = (e.uses || 0) + 1;
+        e.last_used = ts;
+      }
+    });
+  }
+}
+
+/** Active, unpinned entries nobody used for `days` days: candidates to retire. */
+export function staleMemory(cust, proj, { days = 90, now = Date.now() } = {}) {
+  const cut = now - days * 86400000;
+  return readMemory(cust, proj).entries.filter((e) => e.status === "active" && !e.pinned && Date.parse(e.last_used || e.created) < cut);
 }
 
 // --- spend controls -------------------------------------------------------------------------
@@ -1231,7 +1472,7 @@ export function cardPolicy(card, { roles, goals } = {}) {
   return policy;
 }
 
-export function renderGoalMd(card, { customer, project, roles, goals = null, now = new Date() }) {
+export function renderGoalMd(card, { customer, project, roles, goals = null, memory = null, now = new Date() }) {
   const r = roles || DEFAULT_ROLES;
   const g = goals || { goals: [], rules: [], delivery: { ...DEFAULT_DELIVERY } };
   const dlv = g.delivery || DEFAULT_DELIVERY;
@@ -1294,6 +1535,11 @@ export function renderGoalMd(card, { customer, project, roles, goals = null, now
       `pr_branch: ${u.branch}`,
       ...(u.url ? [`pr_url: ${u.url}`] : []),
       `Work on ${u.branch}: fetch it and commit there, then push to it. Do not open a new pull request; reply on #${u.number} with what changed. The feedback to address is in the card's notes and at the end of the goal.`);
+  }
+  if (memory && memory.text) {
+    lines.push("", "## Project memory",
+      "What the team has learned about this project. Follow it unless the code shows it is out of date; then say so in your report so it can be corrected.",
+      memory.text);
   }
   if (customer?.conventions) lines.push("", "## Customer conventions", customer.conventions);
   lines.push(
@@ -1377,6 +1623,13 @@ const HELP = `usage: node _workspace.mjs <command> ...
   integration set <cust> <proj> github [--repository owner/name] [--labels albert] [--enabled true] [--write_back true] [--close_on_done false]
   integration set <cust> <proj> clickup [--list_id ID] [--tags albert] [--enabled true] [--write_back true] [--done_status complete]
   integration sync <cust> <proj>                         ask the runner to sync now (tokens come from its GH_TOKEN, CLICKUP_TOKEN)
+  memory list <cust> [<proj>] [--status active|proposed|retired]
+  memory add <cust> [<proj>] --kind architecture|convention|decision|pitfall|command|glossary --text T [--evidence E] [--pin]
+  memory set <cust> [<proj>] <M-n> [--kind K] [--text T] [--evidence E] [--pin true|false]
+  memory keep|drop <cust> [<proj>] <M-n> [--text edited]    decide on a proposed entry
+  memory retire|forget <cust> [<proj>] <M-n>               retire keeps it in the file; forget removes it
+  memory settings <cust> <proj> [--budget-tokens 2000] [--auto-accept command,glossary]
+  memory preview <cust> <proj> [--json]                    what a run of the project gets
   init-demo`;
 
 const REPEATABLE = new Set(["goal", "rule", "check_rule"]);
@@ -1448,7 +1701,7 @@ export function cli(argv, out = (o) => process.stdout.write((typeof o === "strin
       need(3);
       const card = getCard(pos[0], pos[1], pos[2]);
       if (!card) throw new Error(`no such card ${pos[2]}`);
-      return out(renderGoalMd(card, { customer: getCustomer(pos[0]), project: getProject(pos[0], pos[1]), roles: readRoles(pos[0], pos[1]), goals: effectiveGoals(pos[0], pos[1]) }));
+      return out(renderGoalMd(card, { customer: getCustomer(pos[0]), project: getProject(pos[0], pos[1]), roles: readRoles(pos[0], pos[1]), goals: effectiveGoals(pos[0], pos[1]), memory: memoryBlock(pos[0], pos[1]) }));
     }
     case "schedule add": need(2); return out(addSchedule(pos[0], pos[1], cardInput(flags)));
     case "schedule pause": need(3); return out(setScheduleEnabled(pos[0], pos[1], pos[2], false, flags.reason || "paused by user"));
@@ -1502,6 +1755,41 @@ export function cli(argv, out = (o) => process.stdout.write((typeof o === "strin
       return out(setIntegration(pos[0], pos[1], pos[2], patch));
     }
     case "integration sync": need(2); return out(requestSync(pos[0], pos[1]));
+    case "memory list": case "memory add": case "memory set": case "memory retire": case "memory forget":
+    case "memory keep": case "memory drop": case "memory preview": case "memory settings": {
+      // <cust> [<proj>] [<entry-id>]: an entry id looks like M-12, anything else is the project
+      need(1);
+      const cust = pos[0];
+      const proj = pos[1] && !/^M-\d+$/.test(pos[1]) ? pos[1] : null;
+      const id = pos.find((x, i) => i > 0 && /^M-\d+$/.test(x));
+      const needId = () => {
+        if (!id) throw new Error(`memory ${verb} needs an entry id such as M-3`);
+      };
+      if (verb === "list") {
+        const m = readMemory(cust, proj);
+        return out(flags.status ? { ...m, entries: m.entries.filter((e) => e.status === flags.status) } : m);
+      }
+      if (verb === "add") return out(addMemory(cust, proj, { kind: flags.kind, text: flags.text, evidence: flags.evidence, pinned: flags.pin }, { by: cliAuthor(flags.by) }));
+      if (verb === "set") {
+        needId();
+        const patch = {};
+        for (const k of ["kind", "text", "evidence", "status"]) if (flags[k] !== undefined) patch[k] = flags[k];
+        if (flags.pin !== undefined) patch.pinned = flags.pin;
+        return out(updateMemory(cust, proj, id, patch));
+      }
+      if (verb === "retire") { needId(); return out(updateMemory(cust, proj, id, { status: "retired" })); }
+      if (verb === "forget") { needId(); return out(forgetMemory(cust, proj, id)); }
+      if (verb === "keep" || verb === "drop") { needId(); return out(decideMemory(cust, proj, id, verb, { text: flags.text, kind: flags.kind })); }
+      if (verb === "settings") {
+        const patch = {};
+        if (flags.budget_tokens !== undefined) patch.budget_tokens = flags.budget_tokens;
+        if (flags.auto_accept !== undefined) patch.auto_accept = flags.auto_accept === "true" ? [] : flags.auto_accept;
+        return out(Object.keys(patch).length ? setMemorySettings(cust, proj, patch) : readMemory(cust, proj).settings);
+      }
+      if (!proj) throw new Error("memory preview needs a project: memory preview <cust> <proj>");
+      const block = memoryBlock(cust, proj);
+      return out(flags.json ? block : `## Project memory (${block.entries.length} entries, ${block.tokens} of ${block.budget} tokens${block.left_out ? `, ${block.left_out} left out` : ""}, ${block.hash || "empty"})\n${block.text}`);
+    }
     case "init-demo": return out(initDemo());
     default:
       throw new Error(HELP);

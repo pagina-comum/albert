@@ -322,6 +322,8 @@ export function auditAgent(name, opts = {}) {
         project_path: projectJson.project_path || null,
         status: progress.status || null,
         card: card && card.card ? { id: card.card.id || null, title: card.card.title || null, initiator: card.card.initiator || null } : null,
+        // the project memory the run was given (goal.md "Project memory"), by hash and entry ids
+        memory: card && card.memory ? { hash: card.memory.hash || null, entries: (card.memory.entries || []).map((x) => (x.scope === "customer" ? `customer:${x.id}` : x.id)), tokens: card.memory.tokens || 0 } : null,
         requests_in: inRun.in,
         requests_out: inRun.out,
         first: inRun.first,
@@ -377,8 +379,8 @@ export function toMarkdown(a) {
   L.push("## Where it works", "");
   if (!a.where.customers.length) L.push("No customer or project recorded for its runs.");
   for (const c of a.where.customers) L.push(`- **${c.customer}**: ${c.projects.map((p) => `${p.project} (${p.runs} run${p.runs === 1 ? "" : "s"})`).join(", ")}`);
-  L.push("", "| Run | Customer | Project | Status | Card | In | Out | Last |", "|---|---|---|---|---|---|---|---|");
-  for (const r of a.where.runs) L.push(`| ${r.run_id} | ${cell(r.customer)} | ${cell(r.project)} | ${cell(r.status)} | ${cell(r.card ? `${r.card.id} ${r.card.title || ""} (${r.card.initiator || "human"})` : "")} | ${r.requests_in} | ${r.requests_out} | ${cell(r.last)} |`);
+  L.push("", "| Run | Customer | Project | Status | Card | Memory | In | Out | Last |", "|---|---|---|---|---|---|---|---|---|");
+  for (const r of a.where.runs) L.push(`| ${r.run_id} | ${cell(r.customer)} | ${cell(r.project)} | ${cell(r.status)} | ${cell(r.card ? `${r.card.id} ${r.card.title || ""} (${r.card.initiator || "human"})` : "")} | ${cell(r.memory ? `${r.memory.hash} (${r.memory.entries.length}: ${r.memory.entries.join(" ")})` : "")} | ${r.requests_in} | ${r.requests_out} | ${cell(r.last)} |`);
   L.push("", "## What was asked of it", "", "| When | Run | From | Task | Request | Outcome | Duration |", "|---|---|---|---|---|---|---|");
   for (const r of a.requests_in) {
     const t = r.task;

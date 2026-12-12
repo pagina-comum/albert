@@ -39,7 +39,7 @@ const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_W
 // The installed copy in the store wins, but only when it is the current set: a store installed
 // by 2.0 has _workspace.mjs without _looks.mjs, and mixing its modules with this console's
 // expectations would fail at the first looks or floor request.
-const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs', '_product.mjs', '_audit.mjs', '_guard.mjs', '_prs.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
+const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs', '_product.mjs', '_audit.mjs', '_guard.mjs', '_prs.mjs', '_secrets.mjs', '_curator.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
 const RUNTIME_DIR = path.resolve(argValue('--runtime', STORE_RUNTIME_OK ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
 const BOARD_WRITES = args.includes('--allow-board-writes');
 // Host header allowlist. Published from Docker the console listens on 0.0.0.0, and a hostile
@@ -453,6 +453,71 @@ async function handleGoalsWrite(req, res, cust, proj) {
     return sendJson(res, 200, { goals, effective: proj ? W.effectiveGoals(cust, proj) : null });
   } catch (e) {
     return sendJson(res, /no such/.test(e.message) ? 404 : 400, { error: e.message });
+  }
+}
+
+// --- project memory --------------------------------------------------------------------------
+
+function memoryView(cust, proj) {
+  const m = W.readMemory(cust, proj);
+  return { settings: m.settings, entries: m.entries };
+}
+
+/** Every customer's and project's memory, what each project's runs get, and what waits for you. */
+function buildMemory() {
+  if (!W || !W.readMemory) return { available: false, kinds: [], customers: [], projects: [], proposals: [] };
+  const ws = W.loadWorkspace();
+  const proposals = [];
+  const customers = ws.customers.map((c) => {
+    let memory = { settings: null, entries: [] };
+    try { memory = memoryView(c.id, null); } catch { /* unreadable file: shown empty */ }
+    for (const e of memory.entries) if (e.status === 'proposed') proposals.push({ customer: c.id, project: null, entry: e });
+    return { id: c.id, name: (W.getCustomer(c.id) || {}).name || c.id, memory };
+  });
+  const projects = ws.projects.map((p) => {
+    let memory = { settings: null, entries: [] };
+    let preview = null;
+    let stale = [];
+    try {
+      memory = memoryView(p.customer, p.id);
+      const b = W.memoryBlock(p.customer, p.id);
+      preview = { text: b.text, hash: b.hash, tokens: b.tokens, budget: b.budget, entries: b.entries, left_out: b.left_out };
+      stale = W.staleMemory(p.customer, p.id).map((e) => e.id);
+    } catch { /* unreadable file: shown empty */ }
+    for (const e of memory.entries) if (e.status === 'proposed') proposals.push({ customer: p.customer, project: p.id, entry: e });
+    return { customer: p.customer, id: p.id, name: p.name || p.id, memory, preview, stale };
+  });
+  proposals.sort((a, b) => String(b.entry.created).localeCompare(String(a.entry.created)));
+  return { available: true, writable: BOARD_WRITES, kinds: W.MEMORY_KINDS, customers, projects, proposals };
+}
+
+async function handleMemoryWrite(req, res, cust, proj) {
+  if (writeGuard(req, res)) return;
+  if (!W || !W.addMemory) return sendJson(res, 503, { error: 'workspace module unavailable' });
+  let body;
+  try {
+    body = await readBody(req, 16 * 1024);
+  } catch (e) {
+    return sendJson(res, e.status || 400, { error: e.message });
+  }
+  try {
+    const id = typeof body.id === 'string' ? body.id : null;
+    let result;
+    switch (body.action) {
+      case 'add': result = W.addMemory(cust, proj, { kind: body.kind, text: body.text, evidence: body.evidence, pinned: body.pinned }, { by: 'console' }); break;
+      case 'update': result = W.updateMemory(cust, proj, id, Object.fromEntries(['kind', 'text', 'evidence', 'pinned', 'status'].filter((k) => body[k] !== undefined).map((k) => [k, body[k]]))); break;
+      case 'keep': result = W.decideMemory(cust, proj, id, 'keep', { text: body.text, kind: body.kind }); break;
+      case 'drop': result = W.decideMemory(cust, proj, id, 'drop'); break;
+      case 'retire': result = W.updateMemory(cust, proj, id, { status: 'retired' }); break;
+      case 'restore': result = W.updateMemory(cust, proj, id, { status: 'active' }); break;
+      case 'forget': result = W.forgetMemory(cust, proj, id); break;
+      case 'settings': result = W.setMemorySettings(cust, proj, { budget_tokens: body.budget_tokens, auto_accept: body.auto_accept }); break;
+      default: return sendJson(res, 400, { error: 'action must be add, update, keep, drop, retire, restore, forget or settings' });
+    }
+    broadcast('memory', { customer: cust, project: proj || undefined });
+    return sendJson(res, 200, { result, memory: memoryView(cust, proj) });
+  } catch (e) {
+    return sendJson(res, /no such|no memory entry/.test(e.message) ? 404 : 400, { error: e.message });
   }
 }
 
@@ -1110,6 +1175,8 @@ function startWorkspaceWatcher() {
       } else if (parts[parts.length - 1] === 'workspace.json' || (parts.length === 3 && parts[0] === 'customers' && parts[2] === 'customer.json') || parts[0] === 'backgrounds') {
         // customer.json carries the customer's floor; backgrounds/ holds the images
         pendingBoards.add('*');
+      } else if (parts[0] === 'customers' && parts[parts.length - 1] === 'memory.json') {
+        pendingBoards.add('memory');
       } else if (parts.length === 1 && parts[0] === 'looks.json') {
         pendingBoards.add('looks');
       } else if ((parts.length === 1 && /^(instructions|notifications)\.json$/.test(parts[0])) || (parts[0] === 'notifications' && parts[1] === 'outbox.json')) {
@@ -1129,6 +1196,7 @@ function flushBoards() {
     if (key === '*') broadcast('workspace', buildWorkspace());
     else if (key === 'looks') broadcast('looks', {});
     else if (key === 'home') broadcast('home', {});
+    else if (key === 'memory') broadcast('memory', {});
     else {
       const [customer, project] = key.split('/');
       broadcast('board', { customer, project });
@@ -1204,11 +1272,15 @@ async function pollWorkspace() {
   await seen('ws:instructions', 'instructions.json', 'home');
   await seen('ws:notify', 'notifications.json', 'home');
   await seen('ws:outbox', path.join('notifications', 'outbox.json'), 'home');
-  for (const c of ws.customers || []) await seen(`ws:cust:${c.id}`, path.join('customers', c.id, 'customer.json'), '*');
+  for (const c of ws.customers || []) {
+    await seen(`ws:cust:${c.id}`, path.join('customers', c.id, 'customer.json'), '*');
+    await seen(`ws:mem:${c.id}`, path.join('customers', c.id, 'memory.json'), 'memory');
+  }
   for (const p of ws.projects || []) {
     for (const f of ['board.json', 'schedules.json', 'roles.json']) {
       await seen(`ws:${p.customer}/${p.id}/${f}`, path.join('customers', p.customer, 'projects', p.id, f), `${p.customer}/${p.id}`);
     }
+    await seen(`ws:mem:${p.customer}/${p.id}`, path.join('customers', p.customer, 'projects', p.id, 'memory.json'), 'memory');
   }
   if (pendingBoards.size) flushBoards();
 }
@@ -1361,6 +1433,16 @@ const server = http.createServer(async (req, res) => {
       if (W && !W.getCustomer(cust)) return sendJson(res, 404, { error: `no such customer: ${cust}` });
       return await handleSettingsWrite(req, res, cust, null);
     }
+    if (pathname === '/api/memory') return sendJson(res, 200, buildMemory());
+    const custMemory = pathname.match(/^\/api\/customers\/([^/]+)\/memory$/);
+    if (custMemory) {
+      if (isUnsafeSegment(custMemory[1])) return sendJson(res, 400, { error: 'invalid path' });
+      if (!W || !W.readMemory) return sendJson(res, 503, { error: 'workspace module unavailable' });
+      const cust = decodeURIComponent(custMemory[1]);
+      if (!W.getCustomer(cust)) return sendJson(res, 404, { error: `no such customer: ${cust}` });
+      if (req.method === 'POST') return await handleMemoryWrite(req, res, cust, null);
+      return sendJson(res, 200, memoryView(cust, null));
+    }
     const custGoals = pathname.match(/^\/api\/customers\/([^/]+)\/goals$/);
     if (custGoals) {
       if (isUnsafeSegment(custGoals[1])) return sendJson(res, 400, { error: 'invalid path' });
@@ -1489,6 +1571,13 @@ const server = http.createServer(async (req, res) => {
       const proj = decodeURIComponent(rawP);
       if (req.method === 'POST' && rest === 'background') return await handleBackgroundWrite(req, res, cust, proj);
       if (req.method === 'POST' && rest === 'settings') return await handleSettingsWrite(req, res, cust, proj);
+      if (rest === 'memory') {
+        if (!W || !W.readMemory) return sendJson(res, 503, { error: 'workspace module unavailable' });
+        if (!W.getProject(cust, proj)) return sendJson(res, 404, { error: 'no such project' });
+        if (req.method === 'POST') return await handleMemoryWrite(req, res, cust, proj);
+        const b = W.memoryBlock(cust, proj);
+        return sendJson(res, 200, { ...memoryView(cust, proj), preview: { text: b.text, hash: b.hash, tokens: b.tokens, budget: b.budget, entries: b.entries, left_out: b.left_out } });
+      }
       if (rest === 'goals') {
         if (!W || !W.readGoals) return sendJson(res, 503, { error: 'workspace module unavailable' });
         if (!W.getProject(cust, proj)) return sendJson(res, 404, { error: 'no such project' });

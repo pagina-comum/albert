@@ -82,6 +82,7 @@ var _was_walking: bool = false
 var _land_t: float = -10.0
 var _last_mood: String = ""
 var _pop_t: float = -10.0 # when the mood last changed: a little pop and an emote
+var _idea_at: float = -10.0 # when idea() was last called
 var _seed: float = 0.0 # per agent, so a team does not stretch or sip in unison
 var _fx: Array = [] # particles in parent coordinates: {p, v, life, ttl, kind, col, spin}
 const LIGHT_DIR := Vector2(-0.55, -0.75)
@@ -215,6 +216,12 @@ func say(text: String) -> void:
 	_bubble = text
 	_bubble_until = _t + BUBBLE_SECONDS
 	bubble_since = Time.get_ticks_msec() / 1000.0
+
+
+## A light bulb over the head for a couple of seconds: the agent had an idea worth keeping
+## (a proposal for the project memory).
+func idea() -> void:
+	_idea_at = _t
 
 
 func stamp(text: String, col: Color) -> void:
@@ -489,6 +496,9 @@ func _draw() -> void:
 		_draw_emote(mood, h + Vector2(r * 0.9, -r - 20), popped)
 	if typing and fmod(_t + _seed * 5.0, 11.0) > 9.9:
 		_draw_idea(h + Vector2(-r * 0.2, -r - 22), fmod(_t + _seed * 5.0, 11.0) - 9.9)
+	if _t - _idea_at < 4.0:
+		# a real idea: the team proposed something for the project memory
+		_draw_idea(h + Vector2(r * 0.4, -r - 26), minf(_t - _idea_at, 0.6 + 0.5 * absf(sin((_t - _idea_at) * 3.0))))
 	_draw_fx()
 	if not show_desk:
 		draw_string(font, Vector2(-60, 18), display_name, HORIZONTAL_ALIGNMENT_CENTER, 120, 10, Color(base, 0.85))

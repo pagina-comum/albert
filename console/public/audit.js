@@ -207,6 +207,14 @@
     return wrap;
   }
 
+  // The project memory a run was given: its hash, with the entry ids on hover.
+  function memoryCell(m) {
+    if (!m || !m.hash) return td('-');
+    const c = td(`${m.hash} · ${m.entries.length}`, 'aud-mem');
+    c.title = `${m.entries.length} memory entries, ${m.tokens} tokens: ${m.entries.join(', ')}`;
+    return c;
+  }
+
   function where(d) {
     const p = panel('WHERE IT WORKS');
     if (!d.where.customers.length && !d.where.runs.length) {
@@ -230,10 +238,10 @@
     const rows = d.where.runs.map((r) => {
       const tr = el('tr');
       tr.append(td(runLink(r.run_id)), td(r.customer || '-'), td(r.project || '-'), td(r.status || '-'),
-        td(r.card ? `${r.card.id || ''} ${r.card.title || ''}${r.card.initiator ? ' (' + r.card.initiator + ')' : ''}` : '-'), td(r.requests_in, 'num'), td(r.requests_out, 'num'), td(when(r.last)));
+        td(r.card ? `${r.card.id || ''} ${r.card.title || ''}${r.card.initiator ? ' (' + r.card.initiator + ')' : ''}` : '-'), memoryCell(r.memory), td(r.requests_in, 'num'), td(r.requests_out, 'num'), td(when(r.last)));
       return tr;
     });
-    p.append(table(['RUN', 'CUSTOMER', 'PROJECT', 'STATUS', 'CARD', 'IN', 'OUT', 'LAST'], rows));
+    p.append(table(['RUN', 'CUSTOMER', 'PROJECT', 'STATUS', 'CARD', 'MEMORY', 'IN', 'OUT', 'LAST'], rows));
     return p;
   }
 

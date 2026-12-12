@@ -399,3 +399,26 @@ test("goals: read with the effective view, write behind the board guard, validat
   assert.ok(setup.customers.find((c) => c.id === "acme").goals.rules.length >= 1);
   assert.equal((await get("/api/customers/..%2Fx/goals")).status, 400);
 });
+
+test("memory: overview with proposals, project preview, writes behind the board guard, secrets refused", async () => {
+  const all = (await get("/api/memory")).body;
+  assert.equal(all.available, true);
+  assert.ok(all.proposals.length >= 1);
+  const pm = (await get("/api/customers/acme/projects/store/memory")).body;
+  assert.ok(pm.preview && pm.preview.tokens > 0);
+  const url = base + "/api/customers/acme/projects/store/memory";
+  const send = (body, guard = true) => fetch(url, { method: "POST", headers: guard ? { "X-Albert-Board": "1" } : {}, body: JSON.stringify(body) });
+  assert.equal((await send({ action: "add", kind: "command", text: "x" }, false)).status, 403);
+  const added = await (await send({ action: "add", kind: "command", text: "Lint with npm run lint." })).json();
+  assert.equal(added.result.status, "active");
+  const secret = await send({ action: "add", kind: "command", text: "push with " + "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8" });
+  assert.equal(secret.status, 400);
+  assert.match((await secret.json()).error, /never stores credentials/);
+  const proposal = all.proposals.find((p) => p.customer === "acme" && p.project === "store");
+  if (proposal) {
+    const kept = await (await send({ action: "keep", id: proposal.entry.id })).json();
+    assert.equal(kept.result.status, "active");
+  }
+  assert.equal((await send({ action: "forget", id: "M-999" })).status, 404);
+  assert.equal((await send({ action: "fly" })).status, 400);
+});

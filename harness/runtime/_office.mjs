@@ -161,6 +161,26 @@ function roomStatus(p, runs) {
   return "idle";
 }
 
+// Kept and proposed memory entries for a project (its own and its customer's), by kind.
+function memorySummary(cust, proj) {
+  if (!W.readMemory) return null;
+  try {
+    const entries = [...W.readMemory(cust).entries, ...W.readMemory(cust, proj).entries];
+    const by_kind = {};
+    let active = 0;
+    let proposed = 0;
+    for (const e of entries) {
+      if (e.status === "active") {
+        active++;
+        by_kind[e.kind] = (by_kind[e.kind] || 0) + 1;
+      } else if (e.status === "proposed") proposed++;
+    }
+    return { active, proposed, by_kind };
+  } catch {
+    return null;
+  }
+}
+
 export function buildOffice({ now = Date.now(), dispatcher = null } = {}) {
   const home = buildHome({ now, dispatcher });
   const limited = !!(home.dispatcher?.rate_limit && !home.dispatcher.rate_limit.expired);
@@ -205,6 +225,8 @@ export function buildOffice({ now = Date.now(), dispatcher = null } = {}) {
         team,
         runs: runs.map((r) => ({ run_id: r.run_id, card: r.card, title: r.title, status: r.status, iteration: r.iteration, tokens: r.tokens, actors: r.actors, doing: r.doing, thought: r.thought, since: r.since, sleeping_until: r.sleeping_until })),
         needs_you: board.cards.filter((x) => x.column === "needs_you").map((x) => ({ card: x.id, title: x.title, ask: x.ask || null })).slice(0, 3),
+        // The memory library on the lounge shelf: kept entries by kind, and proposals waiting.
+        memory: memorySummary(c.id, p.id),
         // The whiteboard: a few titles per live column, so the room shows what is on the wall.
         wall: Object.fromEntries(["ready", "in_progress", "needs_you", "done"].map((k) => [k, board.cards.filter((x) => x.column === k).slice(-4).map((x) => ({ id: x.id, title: x.title.slice(0, 60), role: x.role || null }))])),
       };

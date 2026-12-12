@@ -750,6 +750,24 @@ function demoBackgroundPng(w, h) {
       delivery: {},
     });
   }
+  // Project memory: what the team learned. Kept entries go into every run's goal.md; the
+  // curator's proposals from finished cards wait for the owner on HOME and in CONFIG.
+  if (W.addMemory) {
+    W.addMemory('acme', null, { kind: 'convention', text: 'Commit messages follow Conventional Commits in English; scope is the package name.' }, { by: 'user' });
+    W.addMemory('acme', null, { kind: 'glossary', text: '"Basket" is the customer-facing word for cart; code uses Cart, copy says basket.' }, { by: 'user' });
+    W.addMemory('acme', 'store', { kind: 'command', text: 'Run tests with `TZ=UTC npm test`; date tests fail in other time zones.', pinned: true, evidence: 'T3 verify failed twice before TZ was set' }, { by: 'user' });
+    W.addMemory('acme', 'store', { kind: 'architecture', text: 'The cart API lives in services/cart; the storefront only calls it through src/api/cart.ts.' }, { by: 'curator', run: 'run-2c88a1', card: 'C-0' });
+    W.setMemorySettings('acme', 'store', { auto_accept: ['architecture'] });
+    W.addMemory('acme', 'store', { kind: 'pitfall', text: 'Stripe test webhooks need the CLI forwarder running; without it checkout e2e times out instead of failing.', evidence: 'e2e gate timed out on T6, passed after forwarding' }, { by: 'curator', run: 'run-7f3ac2', card: 'C-1' });
+    W.addMemory('acme', 'store', { kind: 'decision', text: 'Prices are integers in cents end to end; never floats, to avoid rounding in totals.', evidence: 'code-reviewer FAIL on T4, fixed in T5' }, { by: 'curator', run: 'run-7f3ac2', card: 'C-1' });
+    W.addMemory('acme', 'store', { kind: 'convention', text: 'API handlers validate input with zod schemas in src/schemas; reviewers reject ad hoc checks.' }, { by: 'user' });
+    const old = W.addMemory('acme', 'store', { kind: 'command', text: 'Seed data with npm run seed:dev before e2e.' }, { by: 'user' });
+    W.updateMemory('acme', 'store', old.id, { status: 'retired' });
+    W.addMemory('globex', 'site', { kind: 'convention', text: 'Pages are Astro components; client JavaScript only through islands.' }, { by: 'user' });
+    W.addMemory('globex', 'site', { kind: 'pitfall', text: 'The CMS preview token expires hourly; builds that fetch drafts must use the build token.' }, { by: 'curator', run: 'run-9de034', card: 'C-2' });
+    for (let i = 0; i < 4; i++) W.markMemoryUsed('acme', 'store', [{ scope: 'project', id: 'M-1' }, { scope: 'customer', id: 'M-1' }]);
+    W.markMemoryUsed('acme', 'store', [{ scope: 'project', id: 'M-5' }, { scope: 'customer', id: 'M-2' }]);
+  }
   W.setIntegration('acme', 'store', 'github', { enabled: true, repository: 'acme/store', labels: ['albert'], close_on_done: true });
   W.recordSync('acme', 'store', 'github', { ok: true, imported: 2, written: 1 });
   W.addCard('acme', 'store', {

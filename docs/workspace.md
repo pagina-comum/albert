@@ -61,7 +61,9 @@ agent's desk.
   workspace.json                          customers and projects index
   customers/<customer>/
     customer.json                         name, timezone, allowed_hours, week_token_budget, conventions
+    memory.json                           what the team remembers for every project of this customer
     projects/<project>/
+      memory.json                         what the team remembers about this project
       roles.json                          which roles and models this project may use
       board.json                          the cards
       schedules.json                      recurring cards and event triggers
@@ -161,6 +163,51 @@ start yourself with `/albert` in your own Claude Code session follow the same go
 without the hook.
 
 Files: `customers/<c>/goals.json` and `customers/<c>/projects/<p>/goals.json`.
+
+## Project memory
+
+Every run used to start from nothing and rediscover how the project is built and tested. Project
+memory is what the team has learned, kept in Amalia's workspace (never in your repository) and
+handed to every run of the project.
+
+- **Entries.** Short facts of six kinds: `architecture`, `convention`, `decision`, `pitfall`,
+  `command` and `glossary`. Each keeps where it came from (`you`, a run, the Product Owner),
+  its evidence and card, whether it is pinned, and how often runs used it. A customer's
+  entries apply to all of its projects and are marked "customer-wide" in the run.
+- **What a run gets.** A "Project memory" section in its goal.md: the customer's and the
+  project's active entries, pinned first, then the most used, cut to the project's budget
+  (2000 tokens by default, 200 to 20000). The run records which entries it got and a hash of
+  the block (`card.json` and a `memory.used` event), so the AUDIT view shows what each run
+  knew. The Product Owner also reads the memory, so it does not ask you what is known.
+- **The curator.** After a card is done, a small read-only model (Haiku) reads the card, its
+  task list and the summaries of its checks, verdicts and failures, and proposes at most three
+  entries. They wait for you as `proposed` unless the project auto-accepts their kind. It
+  costs one cheap call per finished card, never looks at history from before it was turned
+  on, and honours the same stops as runs: a paused dispatcher, a usage limit, a paused or
+  over-budget project. `ALBERT_MEMORY_CURATOR=off` turns it off; `ALBERT_CURATOR_MODEL`
+  picks the model.
+- **Review.** HOME lists MEMORY TO REVIEW with KEEP, EDIT and DROP. CONFIG > MEMORY shows every
+  customer's and project's entries with filters by kind and status, PIN, EDIT, RETIRE,
+  RESTORE and FORGET, the budget and auto-accept settings, and WHAT A RUN GETS (the exact
+  block, its tokens and what was left out). Entries no run used for 90 days are marked stale.
+- **No secrets.** Anything that looks like a token, key, password or a URL with credentials is
+  refused, whoever writes it, the curator included. Nothing stores or prints the value; only
+  the kind and line are reported (`node _secrets.mjs <file>` runs the same scan).
+
+```bash
+node _workspace.mjs memory add acme store --kind command --text "Run the tests with npm test -- --runInBand" --pin
+node _workspace.mjs memory add acme --kind convention --text "Conventional commits on every project"   # customer-wide
+node _workspace.mjs memory list acme store --status proposed
+node _workspace.mjs memory keep acme store M-4 --text "Use Postgres 16 for orders"
+node _workspace.mjs memory drop acme store M-5
+node _workspace.mjs memory preview acme store            # exactly what the next run gets
+node _workspace.mjs memory settings acme store --budget-tokens 3000 --auto-accept command,glossary
+```
+
+In the OFFICE, the lounge bookshelf is the team's memory: one book per entry, coloured by
+kind, a plaque with the count, and a glowing book for each proposal waiting for you. When
+the curator proposes something, a light bulb appears over the Product Owner and a book flies
+to the shelf; when a run starts, a book flies from the shelf to the planner.
 
 ## Planning a card
 

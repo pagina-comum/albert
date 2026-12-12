@@ -52,6 +52,7 @@ import { syncDue } from "./_integrations.mjs";
 import { mailTick } from "./_notify.mjs";
 import { processCommands, watchDue } from "./_prs.mjs";
 import { createProductDesk } from "./_product.mjs";
+import { createCurator } from "./_curator.mjs";
 import { pushOtlp } from "./_trace.mjs";
 import { guardFor, prepareGuard } from "./_guard.mjs";
 import * as W from "./_workspace.mjs";
@@ -177,7 +178,7 @@ function readTail(path, bytes) {
 
 // --- the dispatcher ------------------------------------------------------------------------
 
-export function createDispatcher({ config = configFromEnv(), now = () => Date.now(), spawnRun, productDesk: productDeskOpt, log = defaultLog } = {}) {
+export function createDispatcher({ config = configFromEnv(), now = () => Date.now(), spawnRun, productDesk: productDeskOpt, curator: curatorOpt, log = defaultLog } = {}) {
   const children = new Map(); // runId -> { proc, startedAt, kind }
   const statePath = () => join(storeRoot(), "_dispatcher.json");
   const state = readJsonOr(statePath(), null) || { runs: {}, github: {} };
@@ -189,6 +190,9 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
   // Messages to the product owner (Home, the office chat, email): answered one at a time,
   // beside the runs, never awaited by the tick (an answer can take minutes).
   const productDesk = productDeskOpt || createProductDesk({ config, now, log });
+  // After a card is done: proposals for the project memory (one cheap read-only call per card).
+  // Tests that build a dispatcher without one get a curator that does nothing.
+  const curator = curatorOpt || (spawnRun ? { tick: () => null, busy: false } : createCurator({ config: { paused: config.paused }, now, log }));
 
   function saveState() {
     state.updated_at = new Date(now()).toISOString();
@@ -485,9 +489,25 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
     if (!claimed) return;
     const fresh = W.getCard(p.customer, p.id, card.id);
     registerRun(runId, { projectPath: cwd, status: "queued", card: `${p.customer}/${p.id}/${card.id}` });
-    writeTextAtomic(join(runDir(runId), "goal.md"), W.renderGoalMd(fresh, { customer, project: p, roles, goals: W.effectiveGoals(p.customer, p.id), now: new Date(now()) }));
-    writeJsonAtomic(join(runDir(runId), "card.json"), { customer: p.customer, project: p.id, card: fresh });
+    // A memory file someone broke by hand must not stop the run: it runs without memory.
+    let memory = null;
+    try {
+      memory = W.memoryBlock(p.customer, p.id);
+    } catch (e) {
+      log(`${p.customer}/${p.id}: memory skipped: ${e.message}`);
+    }
+    writeTextAtomic(join(runDir(runId), "goal.md"), W.renderGoalMd(fresh, { customer, project: p, roles, goals: W.effectiveGoals(p.customer, p.id), memory, now: new Date(now()) }));
+    const memoryRef = memory && memory.hash ? { hash: memory.hash, entries: memory.entries, tokens: memory.tokens, left_out: memory.left_out } : null;
+    writeJsonAtomic(join(runDir(runId), "card.json"), { customer: p.customer, project: p.id, card: fresh, memory: memoryRef });
     appendRunEvent(runId, { type: "run.queued", actor: "dispatcher", target: "run", summary: `card ${card.id}: ${card.title}`.slice(0, 200) });
+    if (memoryRef) {
+      appendRunEvent(runId, { type: "memory.used", actor: "dispatcher", target: "run", summary: `${memoryRef.entries.length} memory entries, ${memoryRef.tokens} tokens (${memoryRef.hash})`, data: memoryRef });
+      try {
+        W.markMemoryUsed(p.customer, p.id, memoryRef.entries, new Date(now()).toISOString());
+      } catch (e) {
+        log(`${p.customer}/${p.id}: memory use not counted: ${e.message}`);
+      }
+    }
     Object.assign(runInfo(runId), { customer: p.customer, project: p.id, card: card.id, started_at: new Date(now()).toISOString() });
     log(`${p.customer}/${p.id} ${card.id}: launching ${runId}`);
     launch(runId, ctxFor(p, fresh), "init");
@@ -578,6 +598,7 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
         await syncDue({ now: now(), log }).catch((e) => log(`integration sync: ${e.message}`));
         // Answers and steers into run inboxes, email instructions in, notifications out.
         productDesk.tick();
+        curator.tick();
         // Pull requests the runs opened (checks, merged), and APPROVE/CLOSE/FIX/feedback replies.
         state.prs = await watchDue({ now: now(), state: state.prs || {}, log }).catch((e) => ({ ...(state.prs || {}), last_error: e.message }));
         await processCommands({ log }).catch((e) => log(`email commands: ${e.message}`));
@@ -631,6 +652,7 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
     children,
     state,
     productDesk,
+    curator,
     startHookServer,
     fireTrigger,
     resume(runId) {
@@ -757,7 +779,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
       // them and cut their stream capture), then ticks again so the board shows how they ended.
       (async () => {
         await d.tick();
-        while (d.children.size || d.productDesk.busy) await new Promise((r) => setTimeout(r, 500));
+        while (d.children.size || d.productDesk.busy || d.curator.busy) await new Promise((r) => setTimeout(r, 500));
         await d.tick({ launch: false });
         process.exit(0);
       })();

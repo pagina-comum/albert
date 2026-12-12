@@ -3855,7 +3855,7 @@ function openStream() {
     }
   });
   // 2.0 streams consumed by board.js, trace.js and world.js.
-  for (const name of ['board', 'workspace', 'dispatcher', 'looks', 'home']) {
+  for (const name of ['board', 'workspace', 'dispatcher', 'looks', 'home', 'memory']) {
     es.addEventListener(name, (e) => {
       const msg = safeParse(e.data);
       if (msg) emitExt(name, msg);

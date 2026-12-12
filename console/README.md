@@ -130,6 +130,9 @@ header with 421 (DNS-rebinding guard).
    a card at once, and explains the APPROVE, CLOSE, FIX and feedback replies to pull request
    emails. Board cards show the pull requests their runs opened (`PR #42 CI FAIL`). See
    `docs/workspace.md`.
+   **Memory** lists each customer's and project's memory entries by kind and status, with
+   KEEP, EDIT and DROP for proposals, PIN, RETIRE, RESTORE and FORGET, the budget and
+   auto-accept settings, and WHAT A RUN GETS. HOME shows MEMORY TO REVIEW.
 10. **Looks** - every agent's look (body, eyes, accessory, style, color) and every customer's
    and project's floor, edited in place, and a MOODS strip that shows any agent in every mood.
    It lives in the CONFIG menu. See `docs/workspace.md`.
@@ -207,6 +210,11 @@ counts Bash calls by tool name, not what they ran).
 - `GET /api/customers/:c/goals` and `GET /api/customers/:c/projects/:p/goals` (stored, plus
   `effective` for a project); `POST` either with `{"goals", "rules", "delivery"}` to replace
   them. Same guard as the board writes.
+- `GET /api/memory` - every customer's and project's memory, each project's run preview and
+  stale entries, and the proposals waiting for you. `GET /api/customers/:c/memory` and
+  `GET /api/customers/:c/projects/:p/memory` (the project one adds `preview`); `POST` either
+  with `{"action": "add|update|keep|drop|retire|restore|forget|settings", ...}`. Same guard
+  as the board writes; an entry that looks like a secret is refused with 400.
 - `GET /api/home` - the HOME overview (`harness/runtime/_home.mjs`)
 - `GET /api/office` - the OFFICE view: every project as a room with its team and each member's mood (`harness/runtime/_office.mjs`)
 - `GET /api/office/:customer/:project` - one room up close: the board in lanes, the roles a

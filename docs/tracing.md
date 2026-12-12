@@ -109,7 +109,7 @@ MARKDOWN** and **EXPORT JSON** download the same audit for a ticket or an audit 
 | System prompt (SHOW SYSTEM PROMPT) | the body of that file, as the agent loads it |
 | Skills | the `skills:` it declares, each with its file, hash and description |
 | Executor | the SHA-256 of `workflows/chunk-exec.js`, whose templates wrap every brief |
-| Where it works | runs, grouped by customer and project (`card.json`, else the board card that lists the run, else the project folder) |
+| Where it works | runs, grouped by customer and project (`card.json`, else the board card that lists the run, else the project folder), with the project memory each run received (entry ids, tokens and the hash of the block) |
 | What was asked of it | each span the agent ran, who opened the parent span (Amalia, another agent, or the dispatcher for Amalia's own wakes), the task brief from `tasks.json` (description, role, model, chunk, depends on, verify commands, expect, gates), the outcome and duration |
 | What it asked of others | spans opened under its spans, and its `*.dispatched`, `*.requested` and `chat.msg` events |
 | What it reported | its other events addressed to someone, with PASS and FAIL counted; its narration and tool counts |

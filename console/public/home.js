@@ -55,6 +55,7 @@
     } catch (e) {
       H.error = e.message;
     }
+    try { H.mem = await fetchJSON('/api/memory'); } catch (e) { H.mem = null; }
   }
 
   async function show() {
@@ -480,6 +481,46 @@
     return p;
   }
 
+  /* ---------------- memory proposals ---------------- */
+
+  // What finished cards proposed for the project memory: keep, drop, or edit in CONFIG.
+  function memoryWaiting(d) {
+    const m = H.mem;
+    if (!m || !m.available || !m.proposals.length) return null;
+    const items = m.proposals.slice(0, 6);
+    const more = el('button', 'board-chip board-chip-btn', 'ALL MEMORY');
+    more.type = 'button';
+    more.addEventListener('click', () => A.setView('config', 'memory'));
+    const p = panel('home-memory', `// MEMORY TO REVIEW  (${m.proposals.length})`, more);
+    p.append(el('p', 'board-hint', 'What finished cards say the team should remember. Kept entries go into every run of the project.'));
+    for (const x of items) {
+      const e = x.entry;
+      const box = el('div', `mem-card mkb-${e.kind}`);
+      const head = el('div', 'mem-card-head');
+      head.append(el('span', `mem-kind mk-${e.kind}`, e.kind.toUpperCase()), el('span', 'mem-id', `${x.customer}${x.project ? '/' + x.project : ''} · ${e.id}${e.card ? ' · from ' + e.card : ''} · ${rel(e.created)}`));
+      box.append(head, el('p', 'mem-text', e.text));
+      if (e.evidence) box.append(el('p', 'mem-evidence', `evidence: ${e.evidence}`));
+      const url = x.project ? `/api/customers/${encodeURIComponent(x.customer)}/projects/${encodeURIComponent(x.project)}/memory` : `/api/customers/${encodeURIComponent(x.customer)}/memory`;
+      const acts = el('div', 'mem-acts');
+      const keep = el('button', 'board-chip mem-go', 'KEEP');
+      keep.type = 'button';
+      keep.disabled = !d.writable;
+      keep.addEventListener('click', () => act(() => post(url, { action: 'keep', id: e.id }), `${e.id} kept: runs of ${x.project || x.customer} get it`));
+      const edit = el('button', 'board-chip', 'EDIT');
+      edit.type = 'button';
+      edit.addEventListener('click', () => A.setView('config', 'memory'));
+      const drop = el('button', 'board-chip mem-no', 'DROP');
+      drop.type = 'button';
+      drop.disabled = !d.writable;
+      drop.addEventListener('click', () => act(() => post(url, { action: 'drop', id: e.id }), `${e.id} dropped`));
+      acts.append(keep, edit, drop);
+      box.append(acts);
+      p.append(box);
+    }
+    if (m.proposals.length > items.length) p.append(el('p', 'board-hint', `${m.proposals.length - items.length} more in CONFIG > MEMORY.`));
+    return p;
+  }
+
   /* ---------------- alerts, next ---------------- */
 
   function alerts(d) {
@@ -689,7 +730,10 @@
     const grid = el('div', 'home-grid');
     const main = el('div', 'home-main');
     const side = el('div', 'home-side');
-    main.append(needsYou(d), working(d), customers(d));
+    main.append(needsYou(d));
+    const mem = memoryWaiting(d);
+    if (mem) main.append(mem);
+    main.append(working(d), customers(d));
     for (const x of [instruct(d), pending(d), alerts(d), upNext(d), notifications(d), history(d)]) if (x) side.append(x);
     grid.append(main, side);
     r.append(grid);
@@ -707,7 +751,7 @@
       render();
     }, 600);
   }
-  for (const ev of ['albert:home', 'albert:board', 'albert:workspace', 'albert:dispatcher', 'albert:harness']) document.addEventListener(ev, refreshSoon);
+  for (const ev of ['albert:home', 'albert:board', 'albert:workspace', 'albert:dispatcher', 'albert:harness', 'albert:memory']) document.addEventListener(ev, refreshSoon);
   setInterval(refreshSoon, 30000);
 
   window.AlbertViews = window.AlbertViews || {};

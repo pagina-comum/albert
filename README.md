@@ -126,6 +126,18 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 
 ![HOME: needs you, working now, customers and projects, instructions, attention and notifications](previews/home-dark.png)
 
+### New in 3.0-alpha: project memory
+
+- **The team remembers.** Each project has a memory of architecture, conventions,
+  decisions, pitfalls, commands and project words, kept in Amalia's workspace. Every run
+  gets it in its goal.md (pinned and most used first, within a token budget), and the AUDIT
+  view shows which entries each run received. After a card is done, a cheap read-only
+  curator proposes up to three new entries; you KEEP, EDIT or DROP them on HOME or in
+  CONFIG > MEMORY. Secrets are refused. In the OFFICE, the lounge bookshelf is the memory:
+  proposals glow until you decide. See `docs/workspace.md`.
+
+![CONFIG > MEMORY: entries by kind, proposals waiting, and what a run gets](previews/memory-config-dark.png)
+
 ### New in 2.13
 
 - **Email as a development channel.** Send `[amalia acme/store ready] Add a sitemap` to start

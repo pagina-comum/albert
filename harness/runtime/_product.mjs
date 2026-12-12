@@ -88,6 +88,7 @@ export function poPrompt({ customer, project, text, mode = "auto", brief = W.pro
     `## Project ${brief.customer.name} / ${brief.project.name} (${customer}/${project})`,
     brief.customer.conventions ? `Customer conventions: ${typeof brief.customer.conventions === "string" ? brief.customer.conventions : JSON.stringify(brief.customer.conventions)}` : "",
     ...goalLines(brief.goals),
+    ...memoryLines(customer, project),
     `Roles on this project: ${(brief.roles.allowed_roles || []).join(", ") || "none listed"}`,
     "Open cards (do not duplicate them):",
     board,
@@ -112,6 +113,16 @@ function goalLines(g) {
   const d = g.delivery || {};
   if (d.base_branch) out.push(`Delivery: code goes to ${d.base_branch}${d.require_pr ? " through pull requests only" : ""}${d.merge === "human" ? "; people merge" : ""}.`);
   return out;
+}
+
+// What the team learned about the project, so the product owner does not ask what is known.
+function memoryLines(customer, project) {
+  try {
+    const m = W.memoryBlock(customer, project, { budgetTokens: 1200 });
+    return m.text ? ["Project memory (known facts; do not ask about these):", m.text] : [];
+  } catch {
+    return [];
+  }
 }
 
 /** The JSON object in the model's answer: a fenced block, or the outermost braces. */

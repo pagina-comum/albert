@@ -6,6 +6,8 @@
 // - PROJECTS: new and edit, per customer. Name, folder, base branch, roles the board may
 //   assign, model cap, cards in progress at once, per-run limits, pause, weekly budgets,
 //   background.
+// - MEMORY: what the team learned per customer and project; proposals from runs to keep or
+//   drop, pins, retire and forget, the run budget, and what a run gets.
 // - INTEGRATIONS: GitHub and ClickUp per project, and a "sync now" request.
 // - EMAIL: notifications and instructions by email (the same settings as Home).
 // - LOOKS lives in its own view; the menu links to it.
@@ -23,6 +25,7 @@
     ['customers', 'CUSTOMERS'],
     ['projects', 'PROJECTS'],
     ['goals', 'GOALS & RULES'],
+    ['memory', 'MEMORY'],
     ['integrations', 'INTEGRATIONS'],
     ['email', 'EMAIL'],
   ];
@@ -58,6 +61,9 @@
 
   async function load() {
     try { C.data = await fetchJSON('/api/setup'); } catch (e) { C.data = { available: false, customers: [], projects: [] }; }
+    if (C.section === 'memory') {
+      try { C.mem = await fetchJSON('/api/memory'); } catch (e) { C.mem = { available: false, kinds: [], customers: [], projects: [], proposals: [] }; }
+    }
     if (C.section === 'email') {
       try { C.notify = await fetchJSON('/api/notifications/settings'); } catch (e) { C.notify = null; }
       try { const h = await fetchJSON('/api/home'); C.mail = h.dispatcher && h.dispatcher.mail; } catch (e) { C.mail = null; }
@@ -574,6 +580,238 @@
     return list;
   }
 
+  /* ---------------- memory ---------------- */
+
+  // What the team learned per customer and project. C.mem is /api/memory; C.sel.memory is
+  // "<customer>" or "<customer>/<project>". Proposals from runs wait here and on HOME.
+  const KIND_HINT = {
+    architecture: 'where things live and how they fit',
+    convention: 'how code is written here',
+    decision: 'a choice made, and why',
+    pitfall: 'what went wrong, and how to avoid it',
+    command: 'how to build, test or run',
+    glossary: 'a word with a special meaning here',
+  };
+  const ago = (iso) => (iso ? A.fmtRel(Date.parse(iso)) : '');
+
+  function memScope() {
+    const m = C.mem;
+    if (!m || !m.available) return null;
+    const k = C.sel.memory || (m.projects[0] ? `${m.projects[0].customer}/${m.projects[0].id}` : m.customers[0] && m.customers[0].id);
+    if (!k) return null;
+    const [cust, proj] = k.split('/');
+    const scope = proj ? m.projects.find((p) => p.customer === cust && p.id === proj) : m.customers.find((c) => c.id === cust);
+    if (!scope) return null;
+    const url = proj ? `/api/customers/${enc(cust)}/projects/${enc(proj)}/memory` : `/api/customers/${enc(cust)}/memory`;
+    return { key: k, cust, proj: proj || null, scope, url, name: proj ? scope.name : scope.name };
+  }
+
+  function memCounts(entries) {
+    const n = { active: 0, proposed: 0, retired: 0 };
+    for (const e of entries || []) n[e.status] = (n[e.status] || 0) + 1;
+    return n;
+  }
+
+  function memoryList() {
+    const list = el('div', 'cfg-list');
+    const cur = memScope();
+    for (const c of C.mem.customers) {
+      const n = memCounts(c.memory.entries);
+      const b = el('button', `cfg-item${cur && cur.key === c.id ? ' is-sel' : ''}`);
+      b.type = 'button';
+      b.append(el('span', 'cfg-item-name', c.name), el('span', 'cfg-item-sub', `customer-wide · ${n.active} kept${n.proposed ? ` · ${n.proposed} waiting` : ''}`));
+      b.addEventListener('click', () => { C.sel.memory = c.id; C.memEdit = null; render(); });
+      list.append(b);
+      for (const p of C.mem.projects.filter((x) => x.customer === c.id)) {
+        const k = `${p.customer}/${p.id}`;
+        const pn = memCounts(p.memory.entries);
+        const pb = el('button', `cfg-item cfg-item-child${cur && cur.key === k ? ' is-sel' : ''}`);
+        pb.type = 'button';
+        pb.append(el('span', 'cfg-item-name', p.name), el('span', 'cfg-item-sub', `${pn.active} kept${pn.proposed ? ` · ${pn.proposed} waiting` : ''}${p.preview && p.preview.hash ? ` · ${p.preview.tokens} tok` : ''}`));
+        if (pn.proposed) pb.append(el('span', 'mem-dot', String(pn.proposed)));
+        pb.addEventListener('click', () => { C.sel.memory = k; C.memEdit = null; render(); });
+        list.append(pb);
+      }
+    }
+    return list;
+  }
+
+  function memPost(s, body, ok) {
+    return act(() => post(s.url, body), ok);
+  }
+
+  function kindTag(kind) {
+    const t = el('span', `mem-kind mk-${kind}`, kind.toUpperCase());
+    t.title = KIND_HINT[kind] || '';
+    return t;
+  }
+
+  // One entry as a card: kind, text, where it came from, how much it is used, and actions.
+  function memCard(s, e, stale) {
+    const card = el('div', `mem-card${e.pinned ? ' is-pinned' : ''}${e.status === 'retired' ? ' is-retired' : ''} mkb-${e.kind}`);
+    const head = el('div', 'mem-card-head');
+    head.append(kindTag(e.kind), el('span', 'mem-id', e.id));
+    if (e.pinned) head.append(el('span', 'pill p-ok mem-pill', 'PINNED'));
+    if (stale) head.append(el('span', 'pill p-dim mem-pill', 'UNUSED 90D'));
+    if (e.status === 'retired') head.append(el('span', 'pill p-dim mem-pill', e.decided === 'drop' ? 'DROPPED' : 'RETIRED'));
+    card.append(head);
+    if (C.memEdit === e.id) {
+      card.append(memEditForm(s, e));
+      return card;
+    }
+    card.append(el('p', 'mem-text', e.text));
+    if (e.evidence) card.append(el('p', 'mem-evidence', `evidence: ${e.evidence}`));
+    const src = String(e.source || 'you').replace(/^run:/, 'run ');
+    card.append(el('div', 'mem-meta', `${src}${e.card ? ` · ${e.card}` : ''}${e.status === 'proposed' ? '' : ` · used ${e.uses || 0}x${e.last_used ? `, last ${ago(e.last_used)}` : ''}`} · added ${ago(e.created)}`));
+    if (writable()) {
+      const acts = el('div', 'mem-acts');
+      const btn = (label, fn, cls) => {
+        const b = el('button', `board-chip${cls ? ' ' + cls : ''}`, label);
+        b.type = 'button';
+        b.disabled = C.busy;
+        b.addEventListener('click', fn);
+        acts.append(b);
+      };
+      if (e.status === 'proposed') {
+        btn('KEEP', () => memPost(s, { action: 'keep', id: e.id }, `${e.id} kept`), 'mem-go');
+        btn('EDIT', () => { C.memEdit = e.id; render(); });
+        btn('DROP', () => memPost(s, { action: 'drop', id: e.id }, `${e.id} dropped`), 'mem-no');
+      } else if (e.status === 'active') {
+        btn(e.pinned ? 'UNPIN' : 'PIN', () => memPost(s, { action: 'update', id: e.id, pinned: !e.pinned }, e.pinned ? `${e.id} unpinned` : `${e.id} pinned: every run gets it first`));
+        btn('EDIT', () => { C.memEdit = e.id; render(); });
+        btn('RETIRE', () => memPost(s, { action: 'retire', id: e.id }, `${e.id} retired: runs no longer get it`));
+      } else {
+        btn('RESTORE', () => memPost(s, { action: 'restore', id: e.id }, `${e.id} restored`));
+        btn('FORGET', () => {
+          if (window.confirm(`Forget ${e.id} for good? It is removed from the memory file.`)) memPost(s, { action: 'forget', id: e.id }, `${e.id} forgotten`);
+        }, 'mem-no');
+      }
+      card.append(acts);
+    }
+    return card;
+  }
+
+  function memEditForm(s, e) {
+    const f = el('form', 'mem-edit');
+    const kind = select(C.mem.kinds.map((k) => [k, k]), e.kind);
+    const text = el('textarea');
+    text.rows = 3;
+    text.value = e.text;
+    const ev = input(e.evidence || '', 'evidence (optional)');
+    f.append(row(field('Kind', kind), field('Evidence', ev)), field('Text', text));
+    const go = saveBtn(e.status === 'proposed' ? 'KEEP AS EDITED' : 'SAVE');
+    const cancel = el('button', 'board-chip', 'CANCEL');
+    cancel.type = 'button';
+    cancel.addEventListener('click', () => { C.memEdit = null; render(); });
+    f.append(row(go, cancel));
+    f.addEventListener('submit', (ev2) => {
+      ev2.preventDefault();
+      C.memEdit = null;
+      const body = e.status === 'proposed'
+        ? { action: 'keep', id: e.id, text: text.value, kind: kind.value }
+        : { action: 'update', id: e.id, text: text.value, kind: kind.value, evidence: ev.value };
+      memPost(s, body, `${e.id} saved`);
+    });
+    return f;
+  }
+
+  function memAddForm(s) {
+    const f = el('form', 'cfg-form');
+    f.append(sub(`ADD TO ${s.proj ? 'THIS PROJECT' : 'EVERY PROJECT OF THIS CUSTOMER'}`));
+    const kind = select(C.mem.kinds.map((k) => [k, `${k}: ${KIND_HINT[k]}`]), 'convention');
+    const text = el('textarea');
+    text.rows = 2;
+    text.placeholder = 'e.g. Run the tests with TZ=UTC npm test; date tests fail in other time zones.';
+    const ev = input('', 'where it shows, e.g. a file or a failed check (optional)');
+    const pin = check('Pin: every run gets it first', false);
+    f.append(row(field('Kind', kind), field('Evidence', ev)), field('Text', text, 'Never paste passwords, tokens or keys: entries that look like one are refused.'), pin, saveBtn('ADD'));
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      memPost(s, { action: 'add', kind: kind.value, text: text.value, evidence: ev.value, pinned: pin.input.checked }, (o) => (o.result && o.result.duplicate ? `Already there as ${o.result.id}` : `Added ${o.result.id}`));
+    });
+    return f;
+  }
+
+  function memSettings(s) {
+    const st = s.scope.memory.settings || { budget_tokens: 2000, auto_accept: [] };
+    const f = el('form', 'cfg-form');
+    f.append(sub('SETTINGS'));
+    const budget = input(st.budget_tokens, '2000', 'number');
+    budget.min = 200;
+    budget.max = 20000;
+    const auto = el('div', 'cfg-roles');
+    const boxes = C.mem.kinds.map((k) => {
+      const c = check(k, (st.auto_accept || []).includes(k));
+      auto.append(c);
+      return [k, c];
+    });
+    f.append(field('Memory budget per run (tokens)', budget, 'The most a run gets; pinned entries first, then the most used. About four characters per token.'),
+      el('span', 'cfg-label', 'Accept without asking (entries a run proposes of these kinds go straight in)'), auto, saveBtn('SAVE SETTINGS'));
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      memPost(s, { action: 'settings', budget_tokens: Number(budget.value), auto_accept: boxes.filter(([, c]) => c.input.checked).map(([k]) => k) }, 'Memory settings saved');
+    });
+    return f;
+  }
+
+  function memPreview(s) {
+    const pv = s.scope.preview;
+    const d = el('details', 'mem-preview');
+    const sm = el('summary', '', pv && pv.hash ? `WHAT A RUN GETS: ${pv.entries.length} entries, ${pv.tokens} of ${pv.budget} tokens${pv.left_out ? `, ${pv.left_out} left out` : ''} · ${pv.hash}` : 'WHAT A RUN GETS: nothing yet');
+    d.append(sm, el('pre', 'mem-pre', pv && pv.text ? `## Project memory\n${pv.text}` : '(empty)'));
+    return d;
+  }
+
+  function memoryEditor() {
+    const wrap = el('div', 'cfg-editor');
+    const s = memScope();
+    if (!s) {
+      wrap.append(el('p', 'cfg-hint', 'Add a customer first.'));
+      return wrap;
+    }
+    const entries = s.scope.memory.entries || [];
+    const n = memCounts(entries);
+    wrap.append(el('h3', 'cfg-title', `Memory: ${s.name}${s.proj ? '' : ' (every project)'}`),
+      el('p', 'cfg-hint', s.proj
+        ? 'What the team learned about this project. Every run gets the kept entries (with the customer-wide ones) in its goal, within the budget below. After each finished card a small model proposes up to three new entries; they wait here and on HOME.'
+        : 'Entries here go to every project of this customer, next to the project\'s own.'));
+    const pills = row(el('span', 'pill p-ok', `${n.active} KEPT`), el('span', `pill ${n.proposed ? 'p-warn' : 'p-dim'}`, `${n.proposed} WAITING`), el('span', 'pill p-dim', `${n.retired} RETIRED`));
+    wrap.append(pills);
+    if (s.proj) wrap.append(memPreview(s));
+    const waiting = entries.filter((e) => e.status === 'proposed');
+    if (waiting.length) {
+      const w = el('div', 'mem-waiting');
+      w.append(sub(`WAITING FOR YOU (${waiting.length})`));
+      for (const e of waiting) w.append(memCard(s, e, false));
+      wrap.append(w);
+    }
+    // filters: kind chips and kept/retired
+    const f = C.memFilter || (C.memFilter = { kind: '', status: 'active' });
+    const chips = el('div', 'cfg-chips');
+    for (const k of ['', ...C.mem.kinds]) {
+      const count = entries.filter((e) => e.status === f.status && (!k || e.kind === k)).length;
+      const b = el('button', `board-chip${f.kind === k ? ' is-on' : ''}`, `${k ? k.toUpperCase() : 'ALL'} ${count}`);
+      b.type = 'button';
+      b.addEventListener('click', () => { f.kind = k; render(); });
+      chips.append(b);
+    }
+    const stSel = select([['active', 'kept'], ['retired', 'retired']], f.status);
+    stSel.addEventListener('change', () => { f.status = stSel.value; render(); });
+    chips.append(stSel);
+    wrap.append(chips);
+    const stale = new Set(s.scope.stale || []);
+    const shown = entries.filter((e) => e.status === f.status && (!f.kind || e.kind === f.kind));
+    const grid = el('div', 'mem-grid');
+    for (const e of shown) grid.append(memCard(s, e, stale.has(e.id)));
+    if (!shown.length) grid.append(el('p', 'mem-empty', f.status === 'active' ? 'Nothing kept yet. Add what a new teammate should know on day one, or let finished cards propose it.' : 'Nothing retired.'));
+    wrap.append(grid);
+    if (writable()) {
+      wrap.append(memAddForm(s));
+      if (s.proj) wrap.append(memSettings(s));
+    }
+    return wrap;
+  }
+
   /* ---------------- email ---------------- */
 
   function emailEditor() {
@@ -684,6 +922,10 @@
     if (C.section === 'customers') body.append(customerList(), customerEditor());
     else if (C.section === 'projects') body.append(projectList(), projectEditor());
     else if (C.section === 'goals') body.append(goalsList(), goalsEditor());
+    else if (C.section === 'memory') {
+      if (!C.mem || !C.mem.available) body.append(el('p', 'cfg-hint cfg-wide', 'Project memory is not available to this console.'));
+      else body.append(memoryList(), memoryEditor());
+    }
     else if (C.section === 'integrations') {
       const list = projectList();
       list.firstChild.remove(); // no "new project" here
@@ -708,7 +950,7 @@
   window.AlbertViews = window.AlbertViews || {};
   window.AlbertViews.config = { show, get section() { return C.section; } };
   // other tabs or the chat changed the workspace: refresh while the view is up
-  for (const name of ['albert:workspace', 'albert:board']) {
+  for (const name of ['albert:workspace', 'albert:board', 'albert:memory']) {
     document.addEventListener(name, () => {
       if (A.state.view === 'config' && !C.busy) load().then(render);
     });

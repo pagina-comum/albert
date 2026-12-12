@@ -291,6 +291,8 @@ func _process(delta: float) -> void:
 					continue
 				var st := String(md.get("state", ""))
 				bot.pinned_mood = st if not bot.is_busy() and st in ["happy", "angry", "waiting", "sleeping"] else ""
+		if _library_glow > 0.0:
+			_library_glow = maxf(0.0, _library_glow - delta)
 		_lounge_poll -= delta
 		if _lounge_poll <= 0.0:
 			_lounge_poll = 0.5
@@ -915,6 +917,19 @@ func _on_harness(ev: Dictionary) -> void:
 		_you_say(summary, Color(1.0, 0.69, 0.0))
 		_agent("albert").say(summary)
 		return
+	if type == "memory.proposed":
+		# The curator read a finished card: a light bulb over the product owner, and a new book
+		# glows on the library shelf until you keep or drop it.
+		var thinker := "loop-product-owner" if agents.has("loop-product-owner") else "albert"
+		_agent(thinker).idea()
+		_agent(thinker).say(summary)
+		_packet(_agent(thinker).home, LIBRARY.get_center(), Color(1.0, 0.86, 0.3))
+		_library_glow = 3.0
+		return
+	if type == "memory.used":
+		# The run takes its memory: a book flies from the library to the planner.
+		_packet(LIBRARY.get_center(), _agent("loop-planner").home if agents.has("loop-planner") else CORE, Color(0.69, 0.48, 1.0))
+		return
 	if type == "run.done" or type == "run.completed":
 		var dp: Dictionary = progress.get(run_id, {})
 		dp["status"] = "done"
@@ -1379,6 +1394,76 @@ func _assign_lounge() -> void:
 		bot.rest_at(spot, kind)
 
 
+# ---------------------------------------------------------------- the memory library
+
+## The bookshelf in the lounge is the team's memory: one book per kept entry, coloured by kind,
+## and glowing books on the top shelf for entries a finished card proposed and you have not
+## kept or dropped yet. Outside a team (or before the console says) it is an ordinary shelf.
+const LIBRARY := Rect2(24, 630, 70, 152)
+const MEMORY_KIND_COLORS := {
+	"architecture": Color("#22d3ee"), "convention": Color("#b17bff"), "decision": Color("#f5b301"),
+	"pitfall": Color("#ff5d5d"), "command": Color("#2fd67b"), "glossary": Color("#9fb3bf"),
+}
+var _library_glow := 0.0
+
+
+func _draw_library(font: Font) -> void:
+	var L := WorldPalette.light
+	var shelf := LIBRARY
+	draw_rect(shelf, Color(0.45, 0.31, 0.2) if L else Color(0.3, 0.2, 0.13))
+	var mem: Dictionary = team_room.get("memory", {}) if team_project != "" else {}
+	var books: Array = []
+	var proposed := int(mem.get("proposed", 0))
+	if mem.is_empty():
+		# decoration: a full shelf of anonymous books
+		var deco := [Color("#1f4fc9"), Color("#e0b84a"), Color("#ff7a59"), Color("#2ed67a"), Color("#b07aff"), Color("#f6f1e6"), Color("#4c9dff")]
+		for i in 40:
+			books.append(deco[i % deco.size()])
+	else:
+		var by_kind: Dictionary = mem.get("by_kind", {})
+		for k in MEMORY_KIND_COLORS.keys():
+			for i in int(by_kind.get(k, 0)):
+				books.append(MEMORY_KIND_COLORS[k])
+	# proposals first on the top shelf, glowing; then the kept books fill the shelves
+	var slots: Array = []
+	for i in mini(proposed, 6):
+		slots.append({"col": Color(1.0, 0.86, 0.3), "glow": true})
+	for c in books:
+		slots.append({"col": c, "glow": false})
+	var n := 0
+	for sh in 4:
+		var sy := shelf.position.y + 8 + sh * 36
+		draw_rect(Rect2(shelf.position.x + 4, sy + 28, shelf.size.x - 8, 4), Color(0.25, 0.17, 0.11))
+		var bx := shelf.position.x + 6
+		var k := 0
+		while bx < shelf.end.x - 10 and n < slots.size():
+			var slot: Dictionary = slots[n]
+			var w := 5.0 + float((sh * 7 + k * 3) % 4)
+			var h := 18.0 + float((sh * 5 + k * 11) % 9)
+			var br := Rect2(bx, sy + 28 - h, w, h)
+			var col: Color = slot["col"]
+			if bool(slot["glow"]):
+				var pulse := 0.5 + 0.5 * sin(_t * 3.0 + float(n))
+				draw_rect(br.grow(2.0 + 1.5 * pulse), Color(1.0, 0.86, 0.3, 0.25 + 0.2 * pulse))
+				draw_rect(br, col)
+			else:
+				draw_rect(br, col.darkened(0.1 if L else 0.3))
+			bx += w + 1.5
+			k += 1
+			n += 1
+	if _library_glow > 0.0:
+		draw_rect(shelf.grow(4.0), Color(1.0, 0.86, 0.3, 0.35 * minf(_library_glow, 1.0)), false, 3.0)
+	if not mem.is_empty():
+		var label := "MEMORY %d" % int(mem.get("active", 0))
+		if proposed > 0:
+			label += "  +%d" % proposed
+		# under the shelf: the plant on top of it would hide a plaque placed above
+		var plaque := Rect2(Vector2(shelf.position.x - 4, shelf.end.y + 4), Vector2(shelf.size.x + 8, 14))
+		draw_rect(plaque, Color(0.12, 0.1, 0.08, 0.85) if not L else Color(0.33, 0.22, 0.14, 0.95))
+		var ink := Color(1.0, 0.86, 0.3) if proposed > 0 else Color(0.85, 0.82, 0.76)
+		draw_string(font, plaque.position + Vector2(4, 11), label, HORIZONTAL_ALIGNMENT_LEFT, plaque.size.x - 6, 9, ink)
+
+
 ## The lounge: parquet, an azulejo rug, a sofa, an armchair and a beanbag, a coffee bar, a
 ## bookshelf, a foosball table and a floor lamp. Agents on a break come here.
 func _draw_lounge(font: Font) -> void:
@@ -1421,21 +1506,7 @@ func _draw_lounge(font: Font) -> void:
 		var cup := bar.position + Vector2(78 + i * 16, -2)
 		draw_rect(Rect2(cup + Vector2(-5, -9), Vector2(10, 9)), [Color("#f6f1e6"), Color("#1f4fc9"), Color("#f6f1e6")][i])
 	draw_string(font, bar.position + Vector2(76, -26), "CAFE", HORIZONTAL_ALIGNMENT_LEFT, -1, 13, Color(WorldPalette.gold(), 0.55 + 0.25 * sin(_t * 2.0)))
-	# bookshelf on the left wall
-	var shelf := Rect2(24, 630, 70, 152)
-	draw_rect(shelf, Color(0.45, 0.31, 0.2) if L else Color(0.3, 0.2, 0.13))
-	var book_cols := [Color("#1f4fc9"), Color("#e0b84a"), Color("#ff7a59"), Color("#2ed67a"), Color("#b07aff"), Color("#f6f1e6"), Color("#4c9dff")]
-	for sh in 4:
-		var sy := shelf.position.y + 8 + sh * 36
-		draw_rect(Rect2(shelf.position.x + 4, sy + 28, shelf.size.x - 8, 4), Color(0.25, 0.17, 0.11))
-		var bx := shelf.position.x + 6
-		var k := 0
-		while bx < shelf.end.x - 10:
-			var w := 5.0 + float((sh * 7 + k * 3) % 4)
-			var h := 18.0 + float((sh * 5 + k * 11) % 9)
-			draw_rect(Rect2(bx, sy + 28 - h, w, h), book_cols[(sh * 3 + k) % book_cols.size()].darkened(0.1 if L else 0.3))
-			bx += w + 1.5
-			k += 1
+	_draw_library(font)
 	_plant(Vector2(58, 628), 0.7)
 	# foosball table, top down
 	var fz := Rect2(344, 640, 140, 64)

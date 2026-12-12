@@ -895,3 +895,44 @@ button.home-todo:hover .home-todo-title { color: var(--cyan-hi); }
 .board-tag.t-pr-bad { color: var(--red, #f85149); border-color: currentColor; }
 .board-tag.t-pr-wait { color: var(--gold); border-color: currentColor; }
 .board-tag.t-pr-dim { color: var(--dim); }
+
+/* ---- project memory (CONFIG > MEMORY, HOME) ---- */
+.mem-dot { align-self: flex-start; margin-top: 2px; min-width: 18px; padding: 0 5px; text-align: center; font-size: var(--fs-xs); color: var(--bg, #05090f); background: var(--gold); border-radius: 9px; }
+.cfg-item-child .mem-dot { position: absolute; right: 8px; }
+.cfg-item { position: relative; }
+.mem-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: var(--s2); }
+.mem-waiting { display: flex; flex-direction: column; gap: var(--s2); padding: var(--s3); border: 1px dashed var(--gold-45); border-radius: var(--radius); background: var(--gold-10); }
+.mem-waiting .cfg-sub { color: var(--gold-hi); }
+.mem-card {
+  display: flex; flex-direction: column; gap: 6px; padding: 10px 12px 10px 14px; min-width: 0;
+  background: var(--bg-panel-2); border: 1px solid var(--cyan-16); border-left: 4px solid var(--mk, var(--dim)); border-radius: var(--radius);
+  transition: border-color .15s ease, transform .15s ease;
+}
+.mem-card:hover { border-color: var(--cyan-25); border-left-color: var(--mk, var(--dim)); }
+.mem-card.is-pinned { box-shadow: inset 0 0 0 1px var(--green-40); }
+.mem-card.is-retired { opacity: 0.6; }
+.mem-card-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.mem-kind { font-size: var(--fs-xs); letter-spacing: var(--track-wide); color: var(--text); padding: 1px 6px; border: 1px solid var(--mk, var(--dim)); border-radius: var(--radius); }
+.mem-id { font-size: var(--fs-xs); color: var(--dim); }
+.mem-pill { font-size: 10px; }
+.mem-text { margin: 0; font-size: var(--fs-sm); line-height: 1.45; color: var(--text); overflow-wrap: anywhere; }
+.mem-evidence { margin: 0; font-size: var(--fs-xs); color: var(--dim); font-style: italic; overflow-wrap: anywhere; }
+.mem-meta { font-size: var(--fs-xs); color: var(--dim); }
+.mem-acts { display: flex; gap: 6px; flex-wrap: wrap; }
+.mem-acts .mem-go { color: var(--green); border-color: var(--green-40); }
+.mem-acts .mem-no { color: var(--red); border-color: var(--red-45); }
+.mem-edit { display: flex; flex-direction: column; gap: var(--s2); }
+.mem-empty { margin: 0; color: var(--dim); font-size: var(--fs-sm); grid-column: 1 / -1; padding: var(--s3); border: 1px dashed var(--cyan-16); border-radius: var(--radius); }
+.mem-preview { border: 1px solid var(--cyan-16); border-radius: var(--radius); background: var(--bg-panel-2); }
+.mem-preview summary { cursor: pointer; padding: 8px 10px; font-size: var(--fs-xs); letter-spacing: var(--track-wide); color: var(--cyan); }
+.mem-pre { margin: 0; padding: 10px 12px; font-size: var(--fs-xs); line-height: 1.5; white-space: pre-wrap; color: var(--text); border-top: 1px solid var(--cyan-16); }
+.board-chip.is-on { color: var(--cyan); border-color: var(--cyan); }
+.mk-architecture, .mkb-architecture { --mk: var(--cyan); }
+.mk-convention, .mkb-convention { --mk: var(--violet); }
+.mk-decision, .mkb-decision { --mk: var(--gold); }
+.mk-pitfall, .mkb-pitfall { --mk: var(--red); }
+.mk-command, .mkb-command { --mk: var(--green); }
+.mk-glossary, .mkb-glossary { --mk: var(--dim); }
+.pill.p-warn { color: var(--gold-hi); border-color: var(--gold-45); background: var(--gold-10); }
+.home-memory .mem-card { margin-top: var(--s2); }
+.cfg-chips select { font: inherit; font-size: var(--fs-xs); color: var(--text); background: var(--bg-panel-2); border: 1px solid var(--cyan-25); border-radius: var(--radius); padding: 3px 6px; }
