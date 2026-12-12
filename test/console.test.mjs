@@ -239,7 +239,8 @@ test("office: every project is a room with its team and their moods", async () =
   // five demo projects, plus any an earlier test in this file created
   assert.ok(rooms.length >= 5, `${rooms.length} rooms`);
   const store = rooms.find((r) => r.key === "acme/store");
-  assert.equal(store.status, "running");
+  // the product owner's questions about saved carts wait on you, which outranks running
+  assert.equal(store.status, "needs_you");
   const by = Object.fromEntries(store.team.map((m) => [m.agent, m.state]));
   assert.equal(by["loop-worker"], "working");
   assert.equal(by["loop-verifier-dev"], "happy", "a reviewer who just passed work is happy");
@@ -278,4 +279,35 @@ test("office team detail: the board in lanes, the roles and a team feed you can 
   assert.ok(after.lanes.backlog.some((c) => /weekend surcharge/i.test(c.title)));
   assert.equal((await get("/api/office/tagus/nope")).status, 404);
   assert.equal((await get("/api/office/..%2Fx/orders")).status, 400);
+});
+
+test("a todo from the product owner: answered from the console, its answers go back to it", async () => {
+  // The demo's acme/store has the product owner's questions about saved carts in NEEDS YOU.
+  const home = (await get("/api/home")).body;
+  const todo = home.needs_you.find((n) => n.kind === "questions");
+  assert.ok(todo, "Home lists the todo with its questions");
+  assert.equal(todo.questions.length, 3);
+  assert.ok(todo.orientation);
+  const office = (await get(`/api/office/${todo.customer}/${todo.project}`)).body;
+  const lane = office.lanes.needs_you.find((c) => c.id === todo.card);
+  assert.equal(lane.kind, "questions");
+  assert.ok(office.room.team.some((m) => m.agent === "loop-product-owner"));
+  assert.ok(office.feed.some((f) => f.who === "loop-product-owner" && f.todo === todo.card), "the product owner's reply names the todo");
+  // Q1 from a form, then the rest with the suggestions.
+  let r = await postJson("/api/instructions", { action: "answer", customer: todo.customer, project: todo.project, card: todo.card, answers: { Q1: "guests too" } });
+  assert.equal(r.status, 200);
+  assert.match(r.body.result.result, /1 of 3 answered/);
+  r = await postJson("/api/instructions", { action: "answer", customer: todo.customer, project: todo.project, card: todo.card, finish: true });
+  assert.match(r.body.result.result, /went back to the product owner/);
+  const list = (await get("/api/instructions")).body.instructions;
+  const back = list.find((i) => i.action === "po" && i.po?.mode === "plan");
+  assert.ok(back && /guests too/.test(back.text), "the answers are queued for the product owner");
+  // A message to the product owner, asking it to ask first.
+  r = await postJson("/api/instructions", { text: "Add a wishlist", action: "po", mode: "questions", customer: todo.customer, project: todo.project });
+  const sent = r.body.result;
+  assert.equal(sent.po.status, "queued");
+  assert.equal(sent.mode, "questions");
+  // Dismiss needs the board guard like every write, and only takes todos.
+  r = await postJson(`/api/customers/${todo.customer}/projects/${todo.project}/cards/C-1/dismiss`, {});
+  assert.equal(r.status, 400);
 });

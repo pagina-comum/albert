@@ -763,6 +763,25 @@ function demoBackgroundPng(w, h) {
     source: 'email', from: 'you@example.com', subject: '[albert globex/site] Cookie banner copy', message_id: '<demo-1@example.com>',
     text: 'Cookie banner copy\n\nLegal sent new wording; replace the banner text and keep the two buttons.', action: 'backlog', target: { customer: 'globex', project: 'site' },
   }, { apply: false });
+  // A message to the Product Owner with "ask me questions first": its reply, as the runner's
+  // product desk records it, is a todo for you in NEEDS YOU with its questions and orientation.
+  const P = await import(new URL('../harness/runtime/_product.mjs', import.meta.url).href);
+  const ask = I.submitInstruction({ text: 'Let shoppers save a cart for later and come back to it', action: 'po', mode: 'questions', target: { customer: 'acme', project: 'store' } }, { by: 'console' });
+  const out = P.parsePoOutput(JSON.stringify({
+    reply: 'Saved carts touch accounts, stock and email, so I would rather ask than guess. Three questions in your todo; my suggestions are filled in.',
+    cards: [],
+    questions: {
+      title: 'Questions about saved carts',
+      orientation: 'I would start with signed-in shoppers only, keep a saved cart for 30 days and re-check prices and stock when it is restored. Reminder emails can come later as their own card.',
+      items: [
+        { q: 'Who can save a cart?', why: 'Guests need a cookie-based store and a merge on sign-in.', options: ['signed-in shoppers only', 'guests too'], suggested: 'signed-in shoppers only' },
+        { q: 'How long should a saved cart be kept?', why: 'Sets the clean-up job and what we promise in the UI.', options: ['7 days', '30 days', 'forever'], suggested: '30 days' },
+        { q: 'Should we email a reminder about a saved cart?', why: 'Needs consent and a template from marketing.', options: ['not now', 'after 3 days'], suggested: 'not now' },
+      ],
+    },
+  }), 'questions');
+  const applied = P.applyPoOutput(ask, out);
+  I.patchPo(ask.id, { status: 'done', reply: out.reply, cards: applied.added, todo: applied.todo?.card || null, done_at: new Date().toISOString() }, applied.summary);
   const events = N.detect({ now: NOW });
   const ago = { needs_you: 1500, card_done: 3 * 3600, sleeping: 3300, card_blocked: 5 * 3600, instruction: 600 };
   const feed = events.map((ev, i) => ({

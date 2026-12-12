@@ -189,8 +189,27 @@ class ProductTeam(unittest.TestCase):
         self.assertEqual((c2["column"], c2["waiting_on"]), ("ready", ["C-1"]))
         self.assertEqual(ws("card", "get", "globex", "app", "C-2")["history"][-1]["by"], "project-manager")
 
+    def test_6_po_asks_the_person_and_records_answers(self):
+        res = self.call(self.po, "ask_you", customer="globex", project="app", title="Questions about exports",
+                        orientation="I would ship CSV first, then PDF.", request="Exports please",
+                        questions=[{"q": "Which formats?", "why": "PDF needs a renderer", "options": ["CSV", "CSV and PDF"], "suggested": "CSV"},
+                                   {"q": "Who can export?", "suggested": "admins"}])
+        self.assertNotIn("is_error", res, self.text(res))
+        todo = [c for c in ws("card", "list", "globex", "app") if c.get("kind") == "questions"][-1]
+        self.assertEqual((todo["column"], todo["role"], len(todo["questions"])), ("needs_you", None, 2))
+        self.assertEqual(todo["history"][0]["by"], "product-owner")
+        res = self.call(self.po, "record_answers", customer="globex", project="app", card_id=todo["id"], answers={"Q1": "CSV and PDF"})
+        self.assertIn("still open", self.text(res))
+        res = self.call(self.po, "record_answers", customer="globex", project="app", card_id=todo["id"], answers={}, finish=True)
+        self.assertIn("answered and closed", self.text(res))
+        card = ws("card", "get", "globex", "app", todo["id"])
+        self.assertEqual(card["column"], "done")
+        self.assertEqual([q["answer"] for q in card["questions"]], ["CSV and PDF", "admins"])
+        # nobody can start a todo
+        self.assertTrue(self.call(self.pm, "move_card", customer="globex", project="app", card_id=todo["id"], to="ready", note="").get("is_error"))
+
     def test_5_toolsets_keep_voices_apart(self):
-        self.assertEqual(set(albert_tools.TOOLSETS["product-owner"]), {"get_board", "add_backlog", "sync_tracker"})
+        self.assertEqual(set(albert_tools.TOOLSETS["product-owner"]), {"get_board", "add_backlog", "sync_tracker", "ask_you", "record_answers"})
         self.assertNotIn("move_card", albert_tools.TOOLSETS["product-owner"])
         self.assertNotIn("add_backlog", albert_tools.TOOLSETS["project-manager"])
         self.assertNotIn("create_project", albert_tools.TOOLSETS["concierge"])

@@ -143,7 +143,7 @@ TOOLSETS = {
         "send_to_albert", "start_albert_run", "add_card", "move_card", "add_schedule",
         "pause_schedule", "resume_run", "get_board", "sync_tracker",
     ],
-    "product-owner": ["get_board", "add_backlog", "sync_tracker"],
+    "product-owner": ["get_board", "add_backlog", "sync_tracker", "ask_you", "record_answers"],
     "project-manager": ["get_board", "update_card", "move_card", "create_customer", "create_project"],
 }
 
@@ -567,6 +567,119 @@ def make_albert_tools(state: SessionState, persona: str = "concierge") -> list:
         return _text("\n".join(lines), is_error=not added)
 
     @tool(
+        "ask_you",
+        "Give the person a todo with your questions instead of guessing: a card in NEEDS YOU, "
+        "shown on Home, the board and the office, and emailed when notifications are on. Use "
+        "it when they ask you to ask them first, or when the request is too vague to plan. "
+        "title names the todo; orientation says what you would do and why (two to five "
+        "sentences), so they can just say go; each question has q, why it matters, up to 5 "
+        "options and your suggested answer. At most 8 questions; about lists cards it concerns.",
+        {
+            "type": "object",
+            "properties": {
+                "customer": {"type": "string"},
+                "project": {"type": "string"},
+                "title": {"type": "string"},
+                "orientation": {"type": "string"},
+                "request": {"type": "string"},
+                "about": {"type": "array", "items": {"type": "string"}},
+                "questions": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 8,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "q": {"type": "string"},
+                            "why": {"type": "string"},
+                            "options": {"type": "array", "items": {"type": "string"}, "maxItems": 5},
+                            "suggested": {"type": "string"},
+                        },
+                        "required": ["q"],
+                    },
+                },
+            },
+            "required": ["customer", "project", "questions"],
+        },
+    )
+    async def ask_you(args):
+        customer = str(args.get("customer", "")).strip()
+        project = str(args.get("project", "")).strip()
+        if not _ids_ok(customer, project):
+            return _text("customer and project must be plain workspace ids.", is_error=True)
+        questions = args.get("questions") or []
+        if not isinstance(questions, list) or not questions:
+            return _text("questions must be a non-empty list.", is_error=True)
+        about = [str(a).strip() for a in (args.get("about") or []) if str(a).strip()]
+        if not all(_safe_card_id(a) for a in about):
+            return _text("about must list plain card ids.", is_error=True)
+        payload = {
+            "title": str(args.get("title") or "Questions from the Product Owner")[:120],
+            "orientation": str(args.get("orientation") or "")[:1500],
+            "request": str(args.get("request") or "")[:4000],
+            "about": about,
+            "questions": [
+                {
+                    "q": str(q.get("q", "")).strip(),
+                    "why": str(q.get("why") or "").strip(),
+                    "options": [str(o)[:120] for o in (q.get("options") or [])][:5],
+                    "suggested": str(q.get("suggested") or "").strip(),
+                }
+                for q in questions[:8] if isinstance(q, dict) and str(q.get("q", "")).strip()
+            ],
+        }
+        ok, out = await _workspace("card", "ask", customer, project, "--json", json.dumps(payload), "--by", author)
+        if not ok:
+            return _text(f"could not add the todo: {out}", is_error=True)
+        card = json.loads(out)
+        lines = [f"{card.get('id')} is a todo for the person in NEEDS YOU on {customer}/{project}:"]
+        lines += [f"{i + 1}. {q.get('q')}" for i, q in enumerate(card.get("questions") or [])]
+        lines.append("They can answer here, on Home or the board, or by email; record answers given here with record_answers.")
+        return _text("\n".join(lines))
+
+    @tool(
+        "record_answers",
+        "Record the person's answers to one of your todos (a questions card) when they answer "
+        "in this chat, so the board shows them and the todo closes. answers maps question ids "
+        "(Q1, Q2, ...) to their answer; finish true takes your own suggestion for every "
+        "question they left out. Then write the backlog with add_backlog.",
+        {
+            "type": "object",
+            "properties": {
+                "customer": {"type": "string"},
+                "project": {"type": "string"},
+                "card_id": {"type": "string"},
+                "answers": {"type": "object", "additionalProperties": {"type": "string"}},
+                "finish": {"type": "boolean"},
+            },
+            "required": ["customer", "project", "card_id"],
+        },
+    )
+    async def record_answers(args):
+        customer = str(args.get("customer", "")).strip()
+        project = str(args.get("project", "")).strip()
+        card_id = str(args.get("card_id", "")).strip()
+        if not _ids_ok(customer, project) or not _safe_card_id(card_id):
+            return _text("customer, project and card_id must be plain ids.", is_error=True)
+        raw = args.get("answers") or {}
+        if not isinstance(raw, dict):
+            return _text("answers must map question ids (Q1, Q2) to answers.", is_error=True)
+        answers = {str(k).strip().upper(): str(v).strip() for k, v in raw.items() if re.match(r"^Q?\d{1,2}$", str(k).strip(), re.I) and str(v).strip()}
+        answers = {(k if k.startswith("Q") else f"Q{k}"): v for k, v in answers.items()}
+        argv = ["card", "answer", customer, project, card_id, "--json", json.dumps(answers)]
+        if args.get("finish"):
+            argv += ["--finish", "true"]
+        ok, out = await _workspace(*argv)
+        if not ok:
+            return _text(f"could not record the answers on {card_id}: {out}", is_error=True)
+        res = json.loads(out)
+        card = res.get("card") or {}
+        still = [q for q in card.get("questions") or [] if q.get("answer") is None]
+        if res.get("complete"):
+            return _text(f"{card_id} is answered and closed. Write the backlog from the answers now.")
+        return _text(f"{len(still)} question(s) still open on {card_id}: " + "; ".join(f"{q.get('id')} {q.get('q')}" for q in still))
+
+    @tool(
         "update_card",
         "Assign and order a card in BACKLOG, READY or BLOCKED. role is one of worker, "
         "designer, data-scientist, researcher, devops (must be in the project's "
@@ -797,4 +910,6 @@ def make_albert_tools(state: SessionState, persona: str = "concierge") -> list:
         create_customer,
         create_project,
         sync_tracker,
+        ask_you,
+        record_answers,
     ]

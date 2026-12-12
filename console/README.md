@@ -178,7 +178,12 @@ counts Bash calls by tool name, not what they ran).
   card may ask for, the team feed (your messages, board moves, thoughts, verdicts) and
   `writable`
 - `GET /api/instructions`, `POST /api/instructions` (`{"text", "customer"?, "project"?,
-  "action": "backlog"|"ready"|"answer"|"steer", "card"?}`),
+  "action": "backlog"|"ready"|"answer"|"steer"|"po", "card"?, "mode"?, "answers"?, "finish"?}`).
+  `po` is a message to the Product Owner, answered by the runner; `mode` is `auto` or
+  `questions` (ask me first). To answer a todo from the Product Owner, send `answer` with
+  `answers` (`{"Q1": "..."}`) and/or `finish: true` (its suggestions for the rest); `text`
+  may then be left out.
+  `POST /api/customers/:c/projects/:p/cards/:id/dismiss` drops a todo unanswered.
   `POST /api/instructions/:id/accept` (optional `customer`, `project`, `action`, `card`) and
   `.../reject`
 - `GET /api/notifications/settings`, `POST /api/notifications/settings` (`enabled`, `to`,

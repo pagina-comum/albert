@@ -23,7 +23,8 @@
 //       ALBERT_TICK_SECONDS (60), ALBERT_MAX_PARALLEL (2), ALBERT_HEARTBEAT_MINUTES (30),
 //       ALBERT_MIN_WAKE_GAP_SECONDS (20), ALBERT_MAX_CRASHES (3),
 //       ALBERT_HOOK_HOST (127.0.0.1), ALBERT_HOOK_PORT (4402, 0 disables),
-//       ALBERT_GITHUB_POLL_SECONDS (300, 0 disables), ALBERT_OTLP_ENDPOINT (unset), plus ALBERT_STORE_ROOT,
+//       ALBERT_GITHUB_POLL_SECONDS (300, 0 disables), ALBERT_OTLP_ENDPOINT (unset),
+//       ALBERT_PO_MODEL (sonnet, the product owner answering your messages), plus ALBERT_STORE_ROOT,
 //       ALBERT_WORKSPACE_ROOT, ALBERT_PROJECTS_DIR.
 
 import { spawn as nodeSpawn, execFile } from "node:child_process";
@@ -49,6 +50,7 @@ import {
 import { runCosts, spendBlock } from "./_costs.mjs";
 import { syncDue } from "./_integrations.mjs";
 import { mailTick } from "./_notify.mjs";
+import { createProductDesk } from "./_product.mjs";
 import { pushOtlp } from "./_trace.mjs";
 import * as W from "./_workspace.mjs";
 
@@ -173,7 +175,7 @@ function readTail(path, bytes) {
 
 // --- the dispatcher ------------------------------------------------------------------------
 
-export function createDispatcher({ config = configFromEnv(), now = () => Date.now(), spawnRun, log = defaultLog } = {}) {
+export function createDispatcher({ config = configFromEnv(), now = () => Date.now(), spawnRun, productDesk: productDeskOpt, log = defaultLog } = {}) {
   const children = new Map(); // runId -> { proc, startedAt, kind }
   const statePath = () => join(storeRoot(), "_dispatcher.json");
   const state = readJsonOr(statePath(), null) || { runs: {}, github: {} };
@@ -182,6 +184,9 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
   let lastGithubPoll = 0;
   let ticking = false;
   const spawner = spawnRun || ((ctx) => defaultSpawn(ctx, config, log, onStreamEvent));
+  // Messages to the product owner (Home, the office chat, email): answered one at a time,
+  // beside the runs, never awaited by the tick (an answer can take minutes).
+  const productDesk = productDeskOpt || createProductDesk({ config, now, log });
 
   function saveState() {
     state.updated_at = new Date(now()).toISOString();
@@ -567,6 +572,7 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
         // GitHub issues and ClickUp tasks <-> cards; failures are recorded, never fatal
         await syncDue({ now: now(), log }).catch((e) => log(`integration sync: ${e.message}`));
         // Answers and steers into run inboxes, email instructions in, notifications out.
+        productDesk.tick();
         state.mail = await mailTick({ now: now(), state: state.mail || {}, log }).catch((e) => ({ ...(state.mail || {}), last_error: e.message }));
       }
       saveState();
@@ -616,6 +622,7 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
     tick,
     children,
     state,
+    productDesk,
     startHookServer,
     fireTrigger,
     resume(runId) {
@@ -734,7 +741,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
       // them and cut their stream capture), then ticks again so the board shows how they ended.
       (async () => {
         await d.tick();
-        while (d.children.size) await new Promise((r) => setTimeout(r, 500));
+        while (d.children.size || d.productDesk.busy) await new Promise((r) => setTimeout(r, 500));
         await d.tick({ launch: false });
         process.exit(0);
       })();

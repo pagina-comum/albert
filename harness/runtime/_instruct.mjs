@@ -8,6 +8,13 @@
 //   answer    an answer to a card, usually one in NEEDS YOU: kept as a note on the card and
 //             handed to the card's run as an inbox message; a run paused at a checkpoint resumes
 //   steer     a steer for a card's running run (inbox message, no resume)
+//   po        a message to the Product Owner: queued here, and the runner hands it to a
+//             headless product owner (_product.mjs) that writes backlog cards, or, when the
+//             request is vague or you asked it to ("ask me first"), a todo for you with its
+//             questions and orientation. mode: auto (it decides), questions (ask me first),
+//             plan (write the backlog; used when your answers go back to it).
+// An answer to a questions card (a todo from the product owner) fills in its answers; when
+// none is left open, the answers go back to the product owner as a "plan" message.
 //
 // Who may apply what:
 //   - The console applies its own instructions at once (it is you, at the keyboard).
@@ -29,7 +36,8 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { appendRunEvent, readJsonOr, readProgress, setRunStatus, updateJson } from "./_store.mjs";
 import * as W from "./_workspace.mjs";
 
-export const ACTIONS = ["backlog", "ready", "answer", "steer"];
+export const ACTIONS = ["backlog", "ready", "answer", "steer", "po"];
+export const PO_MODES = ["auto", "questions", "plan"];
 export const SOURCES = ["console", "email", "chat", "cli"];
 const KEEP = 300;
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -98,6 +106,9 @@ export function submitInstruction(input = {}, { by = "console", apply = true } =
     text,
     action,
     target: cleanTarget(input.target),
+    mode: action === "po" ? (PO_MODES.includes(input.mode) ? input.mode : "auto") : undefined,
+    answers: cleanAnswers(input.answers),
+    finish: input.finish === true || input.finish === "true" || undefined,
     status: input.status === "rejected" ? "rejected" : "pending",
     result: input.result ? String(input.result).slice(0, 300) : null,
     message_id: messageId,
@@ -105,6 +116,38 @@ export function submitInstruction(input = {}, { by = "console", apply = true } =
   save((items) => items.push(item));
   if (apply && item.status === "pending") return applyInstruction(item.id, { by });
   return item;
+}
+
+const GO_AHEAD = /^\s*(ok[,.!]?\s*)?(go|went) with (your|the) suggestions?|^\s*(use|take) (your|the) suggestions?|^\s*your call\b|^\s*(sounds good|go ahead)[.!]?\s*$/i;
+
+function cleanAnswers(a) {
+  if (!a || typeof a !== "object" || Array.isArray(a)) return undefined;
+  const out = {};
+  for (const [k, v] of Object.entries(a)) if (/^Q\d{1,2}$/.test(k) && String(v ?? "").trim()) out[k] = String(v).trim().slice(0, 2000);
+  return Object.keys(out).length ? out : undefined;
+}
+
+/** The message that hands your answers back to the product owner. */
+export function answersMessage(card) {
+  const lines = [];
+  if (card.request) lines.push("Your earlier request:", card.request, "");
+  lines.push(`My answers to your questions (${card.id}${card.title ? `, ${card.title}` : ""}):`, W.questionsText(card));
+  if (card.orientation) lines.push("", `Your orientation was: ${card.orientation}`);
+  lines.push("", "Now write the backlog from this. Ask again only if something critical is still open.");
+  return lines.join("\n");
+}
+
+/** Messages to the product owner the runner has not finished, oldest first. */
+export function openPoMessages() {
+  return readInstructions().filter((i) => i.action === "po" && i.status === "applied" && ["queued", "waiting"].includes(i.po?.status));
+}
+
+/** Runner side: record how a product owner message is going (thinking, waiting, done, failed). */
+export function patchPo(id, patch, result) {
+  return patchItem(id, (x) => {
+    x.po = { ...(x.po || {}), ...patch, at: new Date().toISOString() };
+    if (result) x.result = String(result).slice(0, 300);
+  });
 }
 
 function patchItem(id, fn) {
@@ -134,7 +177,11 @@ export function applyInstruction(id, { by = "console", override = {} } = {}) {
     }
     let result;
     let delivery = null;
-    if (action === "backlog" || action === "ready") {
+    let po = null;
+    if (action === "po") {
+      po = { status: "queued", mode: it.mode || "auto", queued_at: new Date().toISOString() };
+      result = it.mode === "questions" ? "sent to the product owner, who will reply with questions for you" : "sent to the product owner";
+    } else if (action === "backlog" || action === "ready") {
       const card = W.addCard(target.customer, target.project, {
         title: titleOf(it.text),
         goal: it.text,
@@ -149,6 +196,25 @@ export function applyInstruction(id, { by = "console", override = {} } = {}) {
       if (!target.card) throw new Error("choose the card to answer or steer");
       const card = W.getCard(target.customer, target.project, target.card);
       if (!card) throw new Error(`no such card ${target.card}`);
+      if (W.isQuestions(card)) {
+        if (action !== "answer") throw new Error(`${card.id} is a todo for you; answer it`);
+        // "Go with your suggestions" (typed in the office chat or an email reply) finishes it.
+        const finish = !!it.finish || (!it.answers && GO_AHEAD.test(it.text));
+        const { card: c, complete } = W.answerQuestions(target.customer, target.project, card.id, it.answers || it.text, { by: author, finish });
+        const open = c.questions.filter((q) => q.answer == null).length;
+        if (complete) {
+          const next = submitInstruction({
+            text: answersMessage(c), action: "po", mode: "plan", source: it.source, from: it.from,
+            target: { customer: target.customer, project: target.project, card: c.id },
+          }, { by, apply: true });
+          result = `answers on ${c.id} went back to the product owner (${next.id})`;
+        } else {
+          result = `${c.questions.length - open} of ${c.questions.length} answered on ${c.id}; ${open} still open`;
+        }
+        return patchItem(id, (x) => {
+          Object.assign(x, { status: "applied", action, target, result, applied_at: new Date().toISOString(), applied_by: author, delivery: null });
+        });
+      }
       const label = action === "answer" ? "Answer" : "Steer";
       W.addCardNote(target.customer, target.project, card.id, `${label}${it.source === "email" ? ` (email from ${it.from})` : ""}: ${it.text}`, { by: author });
       const runId = card.active_run_id || null;
@@ -157,7 +223,7 @@ export function applyInstruction(id, { by = "console", override = {} } = {}) {
       result = runId ? `noted on ${card.id}; goes to run ${runId} on the dispatcher's next tick` : `noted on ${card.id} (no run is attached)`;
     }
     return patchItem(id, (x) => {
-      Object.assign(x, { status: "applied", action, target, result, applied_at: new Date().toISOString(), applied_by: author, delivery });
+      Object.assign(x, { status: "applied", action, target, result, applied_at: new Date().toISOString(), applied_by: author, delivery, ...(po ? { po } : {}) });
     });
   } catch (e) {
     patchItem(id, (x) => {
@@ -226,11 +292,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
   const out = (o) => process.stdout.write(JSON.stringify(o, null, 2) + "\n");
   try {
     if (cmd === "list") out(listInstructions({ limit: Number(flags.limit) || 50, status: flags.status || null }));
-    else if (cmd === "add" && pos.length >= 2) out(submitInstruction({ text: flags.text, action: flags.action || "backlog", source: "cli", from: "cli", target: { customer: pos[0], project: pos[1], card: flags.card } }, { by: "user" }));
+    else if (cmd === "add" && pos.length >= 2) out(submitInstruction({ text: flags.text, action: flags.action || "backlog", mode: flags.mode, finish: flags.finish, source: "cli", from: "cli", target: { customer: pos[0], project: pos[1], card: flags.card } }, { by: "user" }));
     else if (cmd === "accept" && pos[0]) out(applyInstruction(pos[0], { by: "user", override: { customer: flags.customer, project: flags.project, action: flags.action, card: flags.card } }));
     else if (cmd === "reject" && pos[0]) out(rejectInstruction(pos[0], { by: "user", reason: flags.reason }));
     else {
-      process.stderr.write('usage: node _instruct.mjs list | add <customer> <project> --text "..." [--action backlog|ready|answer|steer --card ID] | accept <id> [--customer c --project p --action a] | reject <id>\n');
+      process.stderr.write('usage: node _instruct.mjs list | add <customer> <project> --text "..." [--action backlog|ready|answer|steer|po --mode auto|questions|plan --card ID --finish] | accept <id> [--customer c --project p --action a] | reject <id>\n');
       process.exit(1);
     }
   } catch (e) {

@@ -322,6 +322,7 @@ at the workspace root, whatever its source, so HOME shows them all in one list.
 | `ready` | The same, straight into READY, so the dispatcher starts it at the next tick. |
 | `answer` | Answers a card that needs you. The answer is added to the card's notes and delivered to its run, which resumes. |
 | `steer` | Sends a note to a running card's run, read at its next wake. |
+| `po` | A message to the Product Owner. The runner answers it (below): backlog cards, or a todo for you with its questions. `--mode questions` asks it to ask you first. |
 
 ```bash
 node _instruct.mjs add acme shop --text "Add a size guide to product pages" --action backlog
@@ -334,6 +335,42 @@ node _instruct.mjs reject I-20261211-ab12 --reason "not now"
 The console never writes the run store. Answers and steers for a running card are queued
 on the instruction, and the runner's dispatcher delivers them through `_inbox.mjs` at its
 next tick (and resumes a run waiting at a checkpoint).
+
+### Talking to the Product Owner, and its todos for you
+
+Write to the Product Owner from Home ("ask the Product Owner to plan it"), the office's team
+chat (the PRODUCT OWNER target, or `@po`), an email, the command line or Amalia Chat (`@po`).
+It reads the board and the project's code (read only), then either writes backlog cards or,
+when the request is too vague to plan or you asked it to ("Ask me questions first" on Home,
+ASK ME FIRST in the office), gives you a **todo**: a card in NEEDS YOU with
+
+- its **orientation**: what it would build, in what order and why, so you can just say go;
+- its **questions** (at most 8), each with why it matters, options and its suggested answer.
+
+Answer it wherever you are: Home and the board show a form (pick an option or type, then
+SEND ANSWERS; GO WITH YOUR SUGGESTIONS for the rest; or DISMISS). In the office, ANSWER C-n
+answers one question per message (the hint shows the next one) and "go with your
+suggestions" finishes it. By email, reply with numbered answers ("1. ... 2. ..."). In the
+chat, just answer. When no question is left open the todo moves to DONE and your answers go
+back to the Product Owner, which then writes the backlog. A todo has no role and no run: the
+dispatcher never starts it, and nobody can move it to READY.
+
+```bash
+node _instruct.mjs add acme shop --action po --mode questions --text "Let shoppers save carts"
+node _workspace.mjs card answer acme shop C-9 --text "1. signed-in only"
+node _workspace.mjs card answer acme shop C-9 --json '{}' --finish true   # its suggestions
+node _workspace.mjs card dismiss acme shop C-9 --note "not this quarter"
+node _product.mjs prompt <instruction-id>                               # what it is sent
+```
+
+The runner answers one message at a time with a headless `claude -p` (`_product.mjs`): the
+Product Owner's own prompt, the board and your message, read-only tools (Read, Grep, Glob)
+and a JSON reply the runner checks before it touches the board, so a pasted issue cannot
+talk it into assigning, releasing or starting anything. It uses `ALBERT_PO_MODEL` (default
+`sonnet`). A message waits, saying why on Home and in the office, while the runner has no
+Claude credentials, a usage limit is on, or the customer or project is paused or over its
+weekly budget. Allowed hours do not apply, because you asked. A malformed reply is retried
+once, then the message is marked failed with the reason.
 
 ### Email notifications
 

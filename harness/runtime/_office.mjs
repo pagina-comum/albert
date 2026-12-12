@@ -52,7 +52,18 @@ function recentActors(runId, now) {
 
 /** Who did a card's work: its role's agent. */
 function cardAgent(card) {
+  // A todo for you (questions) is the product owner's: it waits on you for it.
+  if (card.kind === "questions") return "loop-product-owner";
   return card.role ? agentFor(card.role) : null;
+}
+
+/** Your messages to the product owner for one project, newest last (best effort). */
+function poMessages(cust, proj) {
+  try {
+    return listInstructions({ limit: 300 }).filter((i) => i.action === "po" && i.target?.customer === cust && i.target?.project === proj).reverse();
+  } catch {
+    return [];
+  }
 }
 
 function lastMove(card, to) {
@@ -65,7 +76,7 @@ function doingActor(doing) {
   return m ? m[1] : null;
 }
 
-function teamFor(cust, proj, board, runs, allowed) {
+function teamFor(cust, proj, board, runs, allowed, po = []) {
   const order = [];
   const add = (n) => {
     if (n && !HARNESS.has(n) && !order.includes(n)) order.push(n);
@@ -77,7 +88,7 @@ function teamFor(cust, proj, board, runs, allowed) {
   const cards = [...(board.cards || [])].sort((a, b) => (rank[a.column] ?? 9) - (rank[b.column] ?? 9));
   for (const c of cards) add(cardAgent(c));
   const authors = new Set((board.cards || []).flatMap((c) => (c.history || []).map((h) => h.by)));
-  if (authors.has("product-owner")) add("loop-product-owner");
+  if (authors.has("product-owner") || po.length) add("loop-product-owner");
   if (authors.has("project-manager")) add("loop-project-manager");
   if (!order.length) for (const r of (allowed || []).slice(0, 3)) add(agentFor(r));
   return order.slice(0, MAX_TEAM);
@@ -88,8 +99,14 @@ function teamFor(cust, proj, board, runs, allowed) {
  * budget, a usage limit), then working, waiting on you, angry over a blocked card, happy
  * after a recent DONE, else idle.
  */
-function memberState(name, { runs, board, roomAsleep, now }) {
+function memberState(name, { runs, board, roomAsleep, now, po = [] }) {
   if (roomAsleep) return { state: "sleeping", why: roomAsleep };
+  if (name === "loop-product-owner") {
+    const busy = po.find((i) => i.po?.status === "thinking");
+    if (busy) return { state: "working", why: `reading your message: ${String(busy.text).split("\n")[0].slice(0, 80)}` };
+    const queued = po.find((i) => ["queued", "waiting"].includes(i.po?.status));
+    if (queued) return { state: queued.po.status === "waiting" ? "sleeping" : "idle", why: queued.po.status === "waiting" ? `waiting: ${queued.po.reason || "the runner"}` : "your message is next" };
+  }
   const mine = (c) => cardAgent(c) === name;
   for (const r of runs) {
     const inRun = (r.actors || []).includes(name) || doingActor(r.doing) === name || (board.cards || []).some((c) => mine(c) && c.active_run_id === r.run_id);
@@ -144,13 +161,15 @@ export function buildOffice({ now = Date.now(), dispatcher = null } = {}) {
       const runs = home.working.filter((w) => w.customer === c.id && w.project === p.id).map((w) => ({ ...w, recent: recentActors(w.run_id, now) }));
       const overBudget = p.budget?.use != null && p.budget.use >= 1;
       const roomAsleep = c.paused ? "customer paused" : p.paused ? p.paused_reason || "project paused" : overBudget ? "over budget" : limited ? "usage limit" : null;
-      const team = teamFor(c.id, p.id, board, runs, roles.allowed_roles).map((name) => {
-        const s = memberState(name, { runs, board, roomAsleep, now });
+      const po = poMessages(c.id, p.id);
+      const team = teamFor(c.id, p.id, board, runs, roles.allowed_roles, po).map((name) => {
+        const s = memberState(name, { runs, board, roomAsleep, now, po });
         totals[s.state] = (totals[s.state] || 0) + 1;
         return { agent: name, role: name.replace(/^loop-/, ""), ...s, why: s.why ? String(s.why).slice(0, 140) : null };
       });
       const status = roomStatus({ ...p, paused_any: !!(c.paused || p.paused) }, runs);
-      if (status === "running") totals.running_rooms += 1;
+      // a room with a live run is running even when something there also waits on you
+      if (runs.some((r) => RUNNING.has(r.status))) totals.running_rooms += 1;
       totals.teams += 1;
       return {
         id: p.id,
@@ -202,6 +221,11 @@ function slimCard(c) {
     depends_on: c.depends_on || [],
     initiator: c.initiator || null,
     run_id: c.active_run_id || null,
+    kind: c.kind || null,
+    orientation: c.orientation ? String(c.orientation).slice(0, 600) : null,
+    questions: c.kind === "questions"
+      ? (c.questions || []).map((q) => ({ id: q.id, q: q.q, why: q.why || null, options: q.options || [], suggested: q.suggested || null, answer: q.answer ?? null, assumed: !!q.assumed }))
+      : undefined,
     updated: last.ts || null,
     by: last.by ? who(last.by) : null,
     history: h.slice(-3).map((x) => ({ ts: x.ts, by: who(x.by), from: x.from ?? null, to: x.to, note: x.note ? String(x.note).slice(0, 200) : null })),
@@ -243,14 +267,33 @@ function feedFor(cust, proj, board, runs, now) {
   }
   // A card you asked for is in the feed once, as your message, not again as "you added".
   const yours = new Set();
+  // Cards the product owner made from your message: its reply says so once.
+  const poMade = new Set();
   for (const i of instructions) {
     if (i.target?.customer !== cust || i.target?.project !== proj) continue;
     for (const m of String(i.result || "").matchAll(/\b([A-Z]+-\d+)\b/g)) yours.add(m[1]);
-    items.push({ ts: i.ts, kind: "you", who: "you", text: i.text.slice(0, 400), action: i.action, card: i.target?.card || null, status: i.status, result: i.result || null });
+    // Your answers going back to the product owner are its business, not a new message.
+    const internal = i.action === "po" && i.po?.mode === "plan" && /^Your earlier request:|^My answers to your questions/.test(i.text);
+    if (!internal) items.push({ ts: i.ts, kind: "you", who: "you", text: i.text.slice(0, 400), action: i.action, mode: i.mode || null, to: i.action === "po" ? "product-owner" : null, card: i.target?.card || null, status: i.status, result: i.result || null });
+    if (i.action !== "po" || !i.po) continue;
+    for (const id of [...(i.po.cards || []), i.po.todo].filter(Boolean)) poMade.add(id);
+    const st = i.po.status;
+    const at = i.po.done_at || i.po.at || i.ts;
+    if (st === "done") {
+      const tail = i.po.todo ? ` Questions for you: ${i.po.todo}.` : "";
+      items.push({ ts: at, kind: "agent", who: "loop-product-owner", text: `${i.po.reply || i.result || "done"}${tail}`.slice(0, 500), card: i.po.todo || null, todo: i.po.todo || null, cards: i.po.cards || [] });
+    } else if (st === "thinking") {
+      items.push({ ts: at, kind: "agent", who: "loop-product-owner", text: "reading your message...", pending: true });
+    } else if (st === "waiting" || st === "failed") {
+      items.push({ ts: at, kind: "agent", who: "loop-product-owner", text: `${st === "failed" ? "could not answer" : "waiting"}: ${i.po.reason || i.result || ""}`.slice(0, 300), pending: st === "waiting" });
+    }
   }
   for (const c of board.cards || []) {
     for (const h of c.history || []) {
       if (!h.from && who(h.by) === "you" && yours.has(c.id)) continue;
+      if (!h.from && h.by === "product-owner" && poMade.has(c.id)) continue;
+      // Your answers to a todo are already in the feed as your messages.
+      if (c.kind === "questions" && who(h.by) === "you") continue;
       items.push({ ts: h.ts, kind: "board", who: who(h.by), text: moveText(c, h), card: c.id });
     }
   }

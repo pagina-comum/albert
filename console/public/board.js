@@ -129,6 +129,40 @@
     const wrap = el('div', 'board-wrap');
     wrap.append(renderSide(), renderMain());
     r.append(wrap);
+    const todo = B.todoId && B.data && (B.data.board.cards || []).find((c) => c.id === B.todoId && c.kind === 'questions');
+    if (todo && window.AlbertTodo) r.append(renderTodo(todo));
+  }
+
+  // A todo from the Product Owner opens wide, over the board: a Kanban column is too narrow
+  // for questions, options and answers.
+  function renderTodo(card) {
+    const [customer, project] = B.sel.split('/');
+    const shade = el('div', 'todo-modal');
+    const box = el('section', 'panel todo-modal-box');
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', `${card.id} ${card.title}`);
+    const head = el('div', 'todo-modal-head');
+    if (window.AlbertLooks && window.AlbertLooks.ready) head.append(window.AlbertLooks.avatar('loop-product-owner', { size: 34, mood: card.column === 'needs_you' ? 'waiting' : 'happy' }));
+    head.append(el('span', 'pill p-run', card.column === 'needs_you' ? 'TODO FOR YOU' : 'ANSWERED'), el('span', 'num', card.id), el('b', '', card.title));
+    const close = el('button', 'board-chip board-chip-btn todo-modal-close', 'CLOSE');
+    close.type = 'button';
+    const shut = () => { B.todoId = null; render(); };
+    close.addEventListener('click', shut);
+    shade.addEventListener('click', (e) => { if (e.target === shade) shut(); });
+    head.append(close);
+    box.append(head);
+    if (B.error) box.append(el('div', 'board-error', B.error));
+    box.append(window.AlbertTodo.form({ customer, project, card: card.id, questions: card.questions, orientation: card.orientation, request: card.request }, {
+      writable: !!B.ws.board_writes,
+      done: (m, err) => {
+        B.error = err ? m : '';
+        if (!err) B.todoId = null;
+        refreshSoon(true);
+      },
+    }));
+    shade.append(box);
+    setTimeout(() => { const f = box.querySelector('textarea'); if (f) f.focus(); }, 0);
+    return shade;
   }
 
   function emptyPanel(title, body) {
@@ -463,7 +497,11 @@
     if (window.AlbertLooks && window.AlbertLooks.ready) {
       const who = el('span', 'board-card-avatar' + (card.role ? '' : ' unassigned'));
       who.title = card.role ? `assigned to ${card.role}` : 'not assigned yet';
-      if (card.role) who.append(window.AlbertLooks.avatar('loop-' + card.role, { size: 26, mood: cardMood(card) }));
+      if (card.kind === 'questions') {
+        who.className = 'board-card-avatar';
+        who.title = 'a todo for you from the Product Owner';
+        who.append(window.AlbertLooks.avatar('loop-product-owner', { size: 26, mood: card.column === 'needs_you' ? 'waiting' : 'happy' }));
+      } else if (card.role) who.append(window.AlbertLooks.avatar('loop-' + card.role, { size: 26, mood: cardMood(card) }));
       else who.append(el('span', 'board-card-noone', '?'));
       top.append(who);
     }
@@ -471,6 +509,7 @@
     if (card.external) top.append(externalBadge(card.external));
     if (card.initiator === 'schedule') top.append(el('span', 'board-tag t-sched', 'SCHEDULE'));
     if (card.initiator === 'event') top.append(el('span', 'board-tag t-event', 'EVENT'));
+    if (card.kind === 'questions') top.append(el('span', 'board-tag t-todo', card.column === 'needs_you' ? 'TODO FOR YOU' : 'ANSWERED'));
     if (card.role) top.append(el('span', 'board-tag', card.role.toUpperCase()));
     if (card.model) top.append(el('span', 'board-tag t-model', card.model.toUpperCase()));
     k.append(top);
@@ -525,6 +564,19 @@
       k.append(n);
     }
     k.title = card.goal || card.title;
+    if (card.kind === 'questions' && window.AlbertTodo) {
+      // A todo from the Product Owner: click to see its questions and answer them here.
+      k.classList.add('editable', 'is-todo');
+      k.addEventListener('click', (e) => {
+        if (e.target.closest('.todo, button')) return;
+        B.todoId = B.todoId === card.id ? null : card.id;
+        render();
+      });
+      const open = (card.questions || []).filter((q) => q.answer == null).length;
+      k.title = open ? 'Click to answer the Product Owner\'s questions' : 'Click to see the answers';
+      if (!open) k.append(el('div', 'board-hint', card.dismissed ? 'Dismissed.' : 'Answered. Click to see the answers.'));
+      return k;
+    }
     const editable = B.ws.board_writes && human.has(card.column);
     if (editable) {
       k.classList.add('editable');
@@ -784,6 +836,8 @@
     if (pending) clearTimeout(pending);
     pending = setTimeout(async () => {
       pending = null;
+      // An answer being typed in a todo must not be wiped by a background refresh.
+      if (B.todoId && window.AlbertTodo && window.AlbertTodo.typing()) return;
       if (full) await loadWorkspace();
       await loadBoard();
       if (A.state.view === 'board') render();
@@ -797,6 +851,12 @@
     void d;
   });
   document.addEventListener('albert:workspace', () => refreshSoon(true));
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && B.todoId && A.state.view === 'board') {
+      B.todoId = null;
+      render();
+    }
+  });
   document.addEventListener('albert:dispatcher', (e) => {
     B.dispatcher = e.detail;
     if (A.state.view === 'board') render();

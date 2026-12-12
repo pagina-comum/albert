@@ -171,11 +171,27 @@
     for (const n of d.needs_you) {
       const row = el('div', 'home-need');
       const top = el('div', 'home-need-top');
-      const av = avatar(n.role ? `loop-${n.role}` : null, 30, 'waiting');
+      const isTodo = n.kind === 'questions';
+      const av = avatar(isTodo ? 'loop-product-owner' : n.role ? `loop-${n.role}` : null, 30, 'waiting');
       if (av) top.append(av);
+      if (isTodo) top.append(el('span', 'pill p-run', 'TODO FOR YOU'));
       top.append(el('span', 'pill p-gold', n.card), el('b', 'home-need-title', n.title));
       top.append(el('span', 'board-hint', `${n.customer_name} / ${n.project_name}${n.since ? `, ${rel(n.since)}` : ''}`));
       row.append(top);
+      if (isTodo && window.AlbertTodo) {
+        // A todo from the Product Owner: its questions, answered right here.
+        const open = (n.questions || []).filter((q) => q.answer == null).length;
+        row.append(el('div', 'home-ask', `The Product Owner has ${open} question${open === 1 ? '' : 's'} for you before it plans this.`));
+        row.append(window.AlbertTodo.form(n, { writable: d.writable, done: (m, err) => { say(m, err); load().then(render); } }));
+        const t2 = el('div', 'home-need-tools');
+        const ob = el('button', 'board-chip board-chip-btn', 'OPEN BOARD');
+        ob.type = 'button';
+        ob.addEventListener('click', () => openBoard(n.customer, n.project));
+        t2.append(ob);
+        row.append(t2);
+        p.append(row);
+        continue;
+      }
       row.append(el('div', 'home-ask', n.ask || 'The run did not say what it needs; open the card.'));
       const tools = el('div', 'home-need-tools');
       const k = `${n.customer}/${n.project}/${n.card}`;
@@ -354,7 +370,9 @@
     const ta = el('textarea');
     ta.rows = 4;
     ta.maxLength = 4000;
-    ta.placeholder = 'What should happen? The first line becomes the card title.';
+    ta.placeholder = H.form.action === 'po'
+      ? 'Tell the Product Owner what you want. It writes the backlog, or sends you a todo with its questions.'
+      : 'What should happen? The first line becomes the card title.';
     ta.value = H.form.text;
     ta.setAttribute('aria-label', 'Instruction');
     ta.addEventListener('input', () => { H.form.text = ta.value; });
@@ -363,7 +381,7 @@
     target.addEventListener('change', () => { H.form.target = target.value; render(); });
     const action = el('select');
     action.setAttribute('aria-label', 'What to do with it');
-    for (const [v, label] of [['backlog', 'add to BACKLOG (plan later)'], ['ready', 'start now (READY)'], ['steer', 'steer a running card']]) action.append(new Option(label, v));
+    for (const [v, label] of [['po', 'ask the Product Owner to plan it'], ['backlog', 'add to BACKLOG (plan later)'], ['ready', 'start now (READY)'], ['steer', 'steer a running card']]) action.append(new Option(label, v));
     action.value = H.form.action;
     action.addEventListener('change', () => { H.form.action = action.value; render(); });
     f.append(ta);
@@ -371,6 +389,18 @@
     row.append(target, action);
     f.append(row);
     let cardSel = null;
+    let askFirst = null;
+    if (H.form.action === 'po') {
+      // "Ask me first": the product owner answers with a todo of questions and its
+      // orientation instead of cards; your answers then go back to it.
+      const lab = el('label', 'home-check');
+      askFirst = el('input');
+      askFirst.type = 'checkbox';
+      askFirst.checked = !!H.form.askFirst;
+      askFirst.addEventListener('change', () => { H.form.askFirst = askFirst.checked; });
+      lab.append(askFirst, el('span', '', 'Ask me questions first (a todo for me with questions and orientation)'));
+      f.append(lab);
+    }
     if (H.form.action === 'steer') {
       cardSel = el('select');
       cardSel.setAttribute('aria-label', 'Running card');
@@ -400,6 +430,7 @@
         const [c, pr] = (target.value || '').split('/');
         if (!pr) return say('Choose a project.', true) || render();
         body = { text, action: H.form.action, customer: c, project: pr };
+        if (H.form.action === 'po') body.mode = askFirst && askFirst.checked ? 'questions' : 'auto';
       }
       H.form.text = '';
       act(() => post('/api/instructions', body), (o) => o.result.result || 'Sent');
@@ -611,6 +642,11 @@
       row.append(el('span', `pill ${tone}`, it.status.toUpperCase()), el('span', 'home-hist-src', it.source.toUpperCase()));
       const body = el('div', 'home-note-body');
       body.append(el('span', '', it.text.split('\n')[0].slice(0, 120)));
+      if (it.action === 'po' && it.po) {
+        const st = { queued: 'PO: QUEUED', waiting: 'PO: WAITING', thinking: 'PO: THINKING', done: 'PO: REPLIED', failed: 'PO: FAILED' }[it.po.status] || 'PO';
+        row.append(el('span', `pill ${it.po.status === 'done' ? 'p-ok' : it.po.status === 'failed' ? 'p-err' : 'p-gold'}`, st));
+        if (it.po.reply) body.append(el('span', 'home-po-reply', `Product Owner: ${it.po.reply}`));
+      }
       body.append(el('span', 'board-hint', [it.result, it.delivery && it.delivery.status !== 'pending' ? `run: ${it.delivery.status}${it.delivery.note ? ` (${it.delivery.note})` : ''}` : it.delivery ? 'waiting for the runner' : null, rel(it.ts)].filter(Boolean).join('  ·  ')));
       row.append(body);
       p.append(row);
@@ -661,7 +697,7 @@
     // Typing an answer or editing settings must not be wiped by a background refresh.
     timer = setTimeout(async () => {
       timer = null;
-      if (H.answering || H.settingsOpen || document.activeElement?.closest?.('#view-home form')) return;
+      if (H.answering || H.settingsOpen || document.activeElement?.closest?.('#view-home form, #view-home .todo') || (window.AlbertTodo && window.AlbertTodo.typing())) return;
       await load();
       render();
     }, 600);

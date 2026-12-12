@@ -327,7 +327,26 @@ export function detect({ now = Date.now(), config = mailConfigFromEnv() } = {}) 
     const board = W.readBoard(p.customer, p.id);
     for (const card of board.cards || []) {
       const ref = { customer: p.customer, project: p.id, card: card.id, run: card.active_run_id || null };
-      if (card.column === "needs_you") {
+      if (card.column === "needs_you" && W.isQuestions(card)) {
+        // A todo from the product owner: the questions themselves, answerable by reply.
+        out.push({
+          kind: "needs_you",
+          key: `needs_you:${p.customer}/${p.id}/${card.id}:${shortHash(card.ask || "")}`,
+          title: `Questions for you: ${card.title}`,
+          ref,
+          text: [
+            `The Product Owner has questions for you before it plans ${where}.`,
+            "",
+            ...(card.orientation ? ["Its orientation:", card.orientation, ""] : []),
+            W.questionsText(card),
+            "",
+            "Reply to this email with numbered answers (1. ..., 2. ...). Reply \"go with your suggestions\"",
+            "to take its suggestions for every question you leave out. When none is left open, your",
+            `answers go back to the Product Owner, who then writes the backlog. Keep the [${BRAND.tag} ...] reference in the subject.`,
+            `Console: ${cardLink(config, p.customer, p.id)}`,
+          ].join("\n"),
+        });
+      } else if (card.column === "needs_you") {
         out.push({
           kind: "needs_you",
           key: `needs_you:${p.customer}/${p.id}/${card.id}:${shortHash(card.ask || "")}`,

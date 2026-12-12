@@ -38,9 +38,14 @@ var input: LineEdit = null
 ## The card open in the popover ({} for none), and the lane pages: lane -> first card shown.
 var selected: Dictionary = {}
 var _pages: Dictionary = {}
-## Who the next message goes to: kind team | agent | answer | steer | reopen; role or card.
-var target: Dictionary = {"kind": "team"}
+## Who the next message goes to: kind po | team | agent | answer | steer | reopen; role or card.
+## The product owner by default: it plans what you write, or asks you first.
+var target: Dictionary = {"kind": "po"}
 var start_now: bool = false
+## For the product owner: reply with a todo of questions and an orientation, not cards.
+var ask_first: bool = false
+## A card to open when the room's data arrives (--card= or ?card=, a link to one card).
+var pending_card: String = ""
 var _feed_scroll: int = 0
 
 var _t: float = 0.0
@@ -75,8 +80,9 @@ func open(cust: String, proj: String) -> void:
 		selected = {}
 		_pages = {}
 		_feed_scroll = 0
-		target = {"kind": "team"}
+		target = {"kind": "po"}
 		start_now = false
+		ask_first = false
 		if input != null:
 			input.text = ""
 	customer = cust
@@ -107,8 +113,16 @@ func refresh() -> void:
 	_loading = false
 	if d is Dictionary:
 		detail = d
+		if pending_card != "":
+			selected = card_by_id(pending_card)
+			if String(selected.get("column", "")) == "needs_you":
+				target = {"kind": "answer", "card": pending_card}
+			pending_card = ""
+		# an answer aimed at a card that no longer waits for you goes back to the product owner
+		if String(target.get("kind", "")) == "answer" and String(card_by_id(String(target.get("card", ""))).get("column", "")) != "needs_you":
+			target = {"kind": "po"}
 		# keep the open card current: it may have moved since
-		if not selected.is_empty():
+		if pending_card == "" and not selected.is_empty():
 			var again := card_by_id(String(selected.get("id", "")))
 			selected = again
 
@@ -188,11 +202,59 @@ func _act(a: Dictionary) -> void:
 			input.grab_focus()
 		"start":
 			start_now = not start_now
+		"askfirst":
+			ask_first = not ask_first
+		"finish":
+			_answer_card(String(a["id"]), "Go with your suggestions.", true)
+		"dismiss":
+			_dismiss(String(a["id"]))
 		"send":
 			send()
 		"new":
 			target = {"kind": "team"}
 			input.grab_focus()
+
+
+## The first question still open on a todo card, or {}.
+func _next_question(c: Dictionary) -> Dictionary:
+	for q in c.get("questions", []):
+		if (q as Dictionary).get("answer") == null:
+			return q
+	return {}
+
+
+func _open_questions(c: Dictionary) -> int:
+	var n := 0
+	for q in c.get("questions", []):
+		if (q as Dictionary).get("answer") == null:
+			n += 1
+	return n
+
+
+func _answer_card(id: String, text: String, finish: bool) -> void:
+	var res: Array = await world.get("api").post_json("/api/instructions", {"text": text, "customer": customer, "project": project, "action": "answer", "card": id, "finish": finish})
+	if int(res[0]) == 200:
+		var out: Variant = res[1].get("result", {}) if res[1] is Dictionary else {}
+		_say(String((out as Dictionary).get("result", "answers sent")) if out is Dictionary else "answers sent", true)
+		selected = {}
+		if String(target.get("card", "")) == id:
+			target = {"kind": "po"}
+		sent.emit("loop-product-owner")
+	else:
+		_say(_error_of(res), false)
+	await refresh()
+
+
+func _dismiss(id: String) -> void:
+	var res: Array = await world.get("api").post_json(_base() + "/cards/%s/dismiss" % id.uri_encode(), {"note": "dismissed in the office"})
+	if int(res[0]) == 200:
+		_say("%s dismissed" % id, true)
+		selected = {}
+		if String(target.get("card", "")) == id:
+			target = {"kind": "po"}
+	else:
+		_say(_error_of(res), false)
+	await refresh()
 
 
 func _page(lane: String, step: int) -> void:
@@ -263,7 +325,9 @@ func send() -> void:
 	var m := RegEx.create_from_string("^@([a-z0-9-]+)\\s+").search(text)
 	if m != null:
 		var r := m.get_string(1).trim_prefix("loop-")
-		if r in ["team", "po", "pm"]:
+		if r in ["po", "product-owner"]:
+			tgt = {"kind": "po"}
+		elif r in ["team", "pm"]:
 			tgt = {"kind": "team"}
 		else:
 			tgt = {"kind": "agent", "role": r}
@@ -273,7 +337,12 @@ func send() -> void:
 	var api: Node = world.get("api")
 	var res: Array = [0, null]
 	var to_agent := ""
+	var keep_target := false
 	match String(tgt.get("kind", "team")):
+		"po":
+			res = await api.post_json("/api/instructions", {"text": text, "customer": customer, "project": project, "action": "po", "mode": "questions" if ask_first else "auto"})
+			to_agent = "loop-product-owner"
+			keep_target = true
 		"team":
 			res = await api.post_json("/api/instructions", {"text": text, "customer": customer, "project": project, "action": "ready" if start_now else "backlog"})
 			to_agent = "loop-product-owner"
@@ -288,6 +357,11 @@ func send() -> void:
 			res = await api.post_json("/api/instructions", {"text": text, "customer": customer, "project": project, "action": String(tgt["kind"]), "card": String(tgt.get("card", ""))})
 			var c := card_by_id(String(tgt.get("card", "")))
 			to_agent = "loop-" + String(c.get("role", "")) if c.get("role") != null else ""
+			if String(c.get("kind", "")) == "questions":
+				# one answer per message, to the first open question; stay on the card while
+				# questions are left, so the next message answers the next one
+				to_agent = "loop-product-owner"
+				keep_target = _open_questions(c) > 1
 		"reopen":
 			res = await api.post_json(_base() + "/cards/%s/move" % String(tgt.get("card", "")).uri_encode(), {"to": "backlog", "note": text})
 	var code := int(res[0])
@@ -299,8 +373,8 @@ func send() -> void:
 		var feed: Array = detail.get("feed", [])
 		feed.append({"ts": Time.get_datetime_string_from_system(true), "kind": "you", "who": "you", "text": text, "pending": true})
 		detail["feed"] = feed
-		if String(tgt.get("kind", "")) in ["answer", "steer", "reopen"]:
-			target = {"kind": "team"}
+		if String(tgt.get("kind", "")) in ["answer", "steer", "reopen"] and not keep_target:
+			target = {"kind": "po"}
 		sent.emit(to_agent)
 		refresh()
 	else:
@@ -309,9 +383,13 @@ func send() -> void:
 
 func _sent_text(tgt: Dictionary) -> String:
 	match String(tgt.get("kind", "team")):
+		"po":
+			return "sent to the product owner; it replies here" + (" with questions for you" if ask_first else "")
 		"agent":
 			return "a card for %s is on %s" % [String(tgt.get("role", "")), "READY: the dispatcher starts it" if start_now else "the backlog"]
 		"answer":
+			if String(card_by_id(String(tgt.get("card", ""))).get("kind", "")) == "questions":
+				return "answer saved on %s" % String(tgt.get("card", ""))
 			return "answer sent to %s; its run picks it up on the next tick" % String(tgt.get("card", ""))
 		"steer":
 			return "steer queued for %s" % String(tgt.get("card", ""))
@@ -448,7 +526,15 @@ func _draw_card(font: Font, cr: Rect2, c: Dictionary, lane_col: Color) -> void:
 	var lines := _wrap(font, String(c.get("title", "")), cr.size.x - 10, 9, 2)
 	for k in lines.size():
 		draw_string(font, cr.position + Vector2(5, 26 + k * 11), lines[k], HORIZONTAL_ALIGNMENT_LEFT, cr.size.x - 10, 9, ink)
-	if role != "" and cr.size.y > 44:
+	if String(c.get("kind", "")) == "questions" and cr.size.y > 44:
+		# a todo for you from the product owner: its colour, and how many questions are open
+		var po_col: Color = world.call("class_color", world.call("_class_of", "loop-product-owner", "guest"))
+		var n := _open_questions(c)
+		draw_circle(cr.position + Vector2(9, cr.size.y - 7), 4.5, po_col)
+		draw_string(font, cr.position + Vector2(6.5, cr.size.y - 4), "?", HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color.WHITE)
+		var label := "for you: %d question%s" % [n, "" if n == 1 else "s"] if n > 0 else "answered"
+		draw_string(font, cr.position + Vector2(17, cr.size.y - 4), label, HORIZONTAL_ALIGNMENT_LEFT, cr.size.x - 20, 8, WorldPalette.ink(WorldPalette.gold()) if n > 0 else Color(ink, 0.7))
+	elif role != "" and cr.size.y > 44:
 		draw_circle(cr.position + Vector2(9, cr.size.y - 7), 3.5, role_col)
 		draw_string(font, cr.position + Vector2(16, cr.size.y - 4), role, HORIZONTAL_ALIGNMENT_LEFT, cr.size.x - 20, 8, Color(ink, 0.75))
 	_hits.append([cr, {"do": "card", "id": id}])
@@ -463,7 +549,25 @@ func _draw_popover(font: Font) -> void:
 	var ask_lines := _wrap(font, "? " + String(c["ask"]), POPOVER.size.x - 28, 11, 3) if c.get("ask") != null else PackedStringArray()
 	var goal_lines := _wrap(font, String(c["goal"]), POPOVER.size.x - 28, 11, 5) if c.get("goal") != null else PackedStringArray()
 	var hist: Array = c.get("history", [])
+	var todo := String(c.get("kind", "")) == "questions"
+	var qblock := []
+	if todo:
+		# a todo for you: the orientation and every question, instead of the goal and history
+		ask_lines = PackedStringArray()
+		goal_lines = _wrap(font, "Orientation: " + String(c["orientation"]), POPOVER.size.x - 28, 10, 4) if c.get("orientation") != null else PackedStringArray()
+		hist = []
+		for q in c.get("questions", []):
+			var qd: Dictionary = q
+			var qt := _wrap(font, "%s. %s" % [String(qd.get("id", "")).trim_prefix("Q"), String(qd.get("q", ""))], POPOVER.size.x - 28, 10, 2)
+			var sub := ""
+			if qd.get("answer") != null:
+				sub = ("went with: " if qd.get("assumed", false) else "you: ") + String(qd["answer"])
+			elif qd.get("suggested") != null:
+				sub = "suggested: " + String(qd["suggested"])
+			qblock.append([qt, sub, qd.get("answer") != null])
 	var need := 46.0 + title_lines.size() * 18 + 20 + ask_lines.size() * 15 + goal_lines.size() * 15 + 4 + hist.size() * 13 + 50
+	for qb in qblock:
+		need += (qb[0] as PackedStringArray).size() * 13 + (13 if String(qb[1]) != "" else 0) + 4
 	var r := Rect2(POPOVER.position, Vector2(POPOVER.size.x, clampf(need, 150.0, 400.0)))
 	_pop = r
 	var lane_col: Color = WorldPalette.NAMED["slate"]
@@ -496,11 +600,22 @@ func _draw_popover(font: Font) -> void:
 		for line in ask_lines:
 			draw_string(font, r.position + Vector2(14, y), line, HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 28, 11, WorldPalette.gold())
 			y += 15
-	if c.get("goal") != null:
+	if c.get("goal") != null or todo:
 		for line in goal_lines:
-			draw_string(font, r.position + Vector2(14, y), line, HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 28, 11, Color(ink, 0.85))
-			y += 15
+			draw_string(font, r.position + Vector2(14, y), line, HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 28, 10 if todo else 11, WorldPalette.ink(WorldPalette.gold()) if todo else Color(ink, 0.85))
+			y += 14 if todo else 15
 	y += 4
+	for qb in qblock:
+		if y > r.size.y - 50:
+			draw_string(font, r.position + Vector2(14, y), "more on Home or the board", HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 28, 9, dim)
+			break
+		for line in qb[0]:
+			draw_string(font, r.position + Vector2(14, y), line, HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 28, 10, Color(ink, 0.6) if qb[2] else ink)
+			y += 13
+		if String(qb[1]) != "":
+			draw_string(font, r.position + Vector2(26, y), String(qb[1]), HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 40, 9, WorldPalette.green() if qb[2] else dim)
+			y += 13
+		y += 4
 	for h in c.get("history", []):
 		if y > r.size.y - 56:
 			break
@@ -523,10 +638,14 @@ func _draw_popover(font: Font) -> void:
 			acts = [["UNBLOCK", {"do": "move", "id": id, "to": "backlog"}, dim], ["START", {"do": "move", "id": id, "to": "ready"}, WorldPalette.green()]]
 		"needs_you":
 			acts = [["ANSWER", {"do": "target", "target": {"kind": "answer", "card": id}}, WorldPalette.gold()]]
+			if todo:
+				acts.append(["GO WITH SUGGESTIONS", {"do": "finish", "id": id}, WorldPalette.green()])
+				acts.append(["DISMISS", {"do": "dismiss", "id": id}, dim])
 		"in_progress", "review":
 			acts = [["STEER", {"do": "target", "target": {"kind": "steer", "card": id}}, WorldPalette.accent()]]
 		"done":
-			acts = [["REOPEN", {"do": "target", "target": {"kind": "reopen", "card": id}}, dim]]
+			# a todo for you is finished once answered: nothing to reopen
+			acts = [] if todo else [["REOPEN", {"do": "target", "target": {"kind": "reopen", "card": id}}, dim]]
 	if col_key in ["backlog", "ready", "blocked"]:
 		acts.append(["ROLE >", {"do": "role", "id": id, "step": 1}, WorldPalette.violet()])
 		var p := int(c.get("priority")) if c.get("priority") != null else 3
@@ -605,14 +724,14 @@ func _draw_chat(font: Font) -> void:
 	# targets: the team, each member, and what the board asks of you right now
 	var cy := r.end.y - 72
 	var cx := r.position.x + 10
-	var chips: Array = [["TEAM", {"kind": "team"}]]
+	var chips: Array = [["PRODUCT OWNER", {"kind": "po"}], ["CARD", {"kind": "team"}]]
 	for m in room.get("team", []):
 		var role := String((m as Dictionary).get("role", ""))
 		if role != "" and role != "product-owner" and role != "project-manager":
 			chips.append(["@" + role, {"kind": "agent", "role": role}])
 	var lanes: Dictionary = detail.get("lanes", {})
 	for c in lanes.get("needs_you", []):
-		chips.insert(1, ["ANSWER " + String(c["id"]), {"kind": "answer", "card": String(c["id"])}])
+		chips.insert(1, [("ANSWER %s ?" if String(c.get("kind", "")) == "questions" else "ANSWER %s") % String(c["id"]), {"kind": "answer", "card": String(c["id"])}])
 	if String(target.get("kind", "")) in ["steer", "reopen"]:
 		chips.insert(1, ["%s %s" % [String(target["kind"]).to_upper(), String(target.get("card", ""))], target])
 	for ch in chips:
@@ -621,7 +740,7 @@ func _draw_chat(font: Font) -> void:
 			break
 		var t: Dictionary = ch[1]
 		var on := String(t.get("kind")) == String(target.get("kind")) and String(t.get("role", "")) == String(target.get("role", "")) and String(t.get("card", "")) == String(target.get("card", ""))
-		var col := WorldPalette.gold() if String(t.get("kind")) == "answer" else (acc if String(t.get("kind")) == "team" else _who_color("loop-" + String(t.get("role", ""))))
+		var col := WorldPalette.gold() if String(t.get("kind")) == "answer" else (acc if String(t.get("kind")) == "team" else _who_color("loop-product-owner" if String(t.get("kind")) == "po" else "loop-" + String(t.get("role", ""))))
 		var cr := Rect2(cx, cy, w, 18)
 		draw_rect(cr, Color(col, 0.3 if on else 0.06))
 		draw_rect(cr, Color(col, 0.9 if on else 0.4), false, 1.0)
@@ -634,18 +753,28 @@ func _draw_chat(font: Font) -> void:
 	var shown_target := target
 	if typed != null:
 		var tr := typed.get_string(1).trim_prefix("loop-")
-		shown_target = {"kind": "team"} if tr in ["team", "po", "pm"] else {"kind": "agent", "role": tr}
-	if kind == "team" or kind == "agent":
+		shown_target = {"kind": "po"} if tr in ["po", "product-owner"] else ({"kind": "team"} if tr in ["team", "pm"] else {"kind": "agent", "role": tr})
+	var shown_kind := String(shown_target.get("kind", "team"))
+	if shown_kind == "po":
+		_button(font, Rect2(r.end.x - 86, cy, 76, 18), "ASK ME FIRST" if ask_first else "PLAN IT", WorldPalette.gold() if ask_first else dim, {"do": "askfirst"}, ask_first)
+	elif shown_kind == "team" or shown_kind == "agent":
 		_button(font, Rect2(r.end.x - 86, cy, 76, 18), "START NOW" if start_now else "BACKLOG", WorldPalette.green() if start_now else dim, {"do": "start"}, start_now)
 	# the box and SEND; the hint line says where the message will land
 	var hint := ""
 	match String(shown_target.get("kind", "team")):
+		"po":
+			hint = "To the Product Owner: it replies with a todo of questions for you." if ask_first else "To the Product Owner: it plans the backlog, or asks you first if it must."
 		"team":
-			hint = "To the product team: a new card on %s." % ("READY" if start_now else "the backlog")
+			hint = "A plain card for the team on %s." % ("READY" if start_now else "the backlog")
 		"agent":
 			hint = "A card for %s on %s." % [String(shown_target.get("role", "")), "READY" if start_now else "the backlog"]
 		"answer":
-			hint = "Your answer to %s; a run paused for you resumes." % String(target.get("card", ""))
+			var tc := card_by_id(String(target.get("card", "")))
+			var nq := _next_question(tc)
+			if not nq.is_empty():
+				hint = "%s/%d %s%s" % [String(nq.get("id", "")), (tc.get("questions", []) as Array).size(), String(nq.get("q", "")), "  suggested: %s" % String(nq["suggested"]) if nq.get("suggested") != null else ""]
+			else:
+				hint = "Your answer to %s; a run paused for you resumes." % String(target.get("card", ""))
 		"steer":
 			hint = "A steer for the run on %s." % String(target.get("card", ""))
 		"reopen":
@@ -653,7 +782,11 @@ func _draw_chat(font: Font) -> void:
 	if _status != "" and _t < _status_until:
 		hint = _status
 	draw_string(font, r.position + Vector2(12, r.end.y - r.position.y - 42), hint, HORIZONTAL_ALIGNMENT_LEFT, r.size.x - 24, 9, (WorldPalette.green() if _status_ok else WorldPalette.red()) if (_status != "" and _t < _status_until) else dim)
-	input.placeholder_text = "Message %s   (@role to pick an agent)" % ("the team" if kind == "team" else (String(target.get("role", "")) if kind == "agent" else String(target.get("card", ""))))
+	var tq := card_by_id(String(target.get("card", ""))) if kind == "answer" else {}
+	if String(tq.get("kind", "")) == "questions":
+		input.placeholder_text = "Answer %s, or type: go with your suggestions" % String(_next_question(tq).get("id", "it"))
+	else:
+		input.placeholder_text = "Message %s   (@role to pick an agent)" % ("the Product Owner" if kind == "po" else ("the team" if kind == "team" else (String(target.get("role", "")) if kind == "agent" else String(target.get("card", "")))))
 	_button(font, Rect2(r.end.x - 70, r.end.y - 36, 60, 26), "SEND", acc, {"do": "send"})
 
 

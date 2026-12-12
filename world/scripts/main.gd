@@ -137,8 +137,11 @@ func _start_mode() -> void:
 	var cust := ""
 	var proj := ""
 	var named_run := ""
+	var card := ""
 	for arg in OS.get_cmdline_user_args():
-		if arg.begins_with("--customer="):
+		if arg.begins_with("--card="):
+			card = arg.substr(7)
+		elif arg.begins_with("--customer="):
 			cust = arg.substr(11)
 		elif arg.begins_with("--project="):
 			proj = arg.substr(10)
@@ -151,8 +154,12 @@ func _start_mode() -> void:
 		proj = _url_param("project")
 	if named_run == "":
 		named_run = _url_param("run")
+	if card == "":
+		card = _url_param("card")
 	await overview.call("refresh")
 	if cust != "" and proj != "":
+		# a link to one card (Home, an email): open the room on it, ready to answer it
+		desk.set("pending_card", card)
 		await open_team(cust, proj)
 		return
 	if named_run != "":

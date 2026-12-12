@@ -126,6 +126,18 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 
 ![HOME: needs you, working now, customers and projects, instructions, attention and notifications](previews/home-dark.png)
 
+### New in 2.8
+
+- **The Product Owner asks before it guesses.** Write to it from Home, the office's team chat
+  (PRODUCT OWNER, `@po`), email or the chat. It plans the backlog, or, when the request is
+  vague or you tick **Ask me questions first**, it gives you a **todo**: its orientation
+  (what it would do and why) and its questions, each with options and a suggestion. Answer
+  on Home, the board, the office (one question per message), by email (numbered replies) or
+  say "go with your suggestions"; your answers go back to it and it writes the backlog.
+  The runner answers these messages headless, with read-only tools, one at a time.
+
+![A todo from the Product Owner on Home](previews/home-todo-dark.png)
+
 ### New in 2.7
 
 - **Work with a team from its room.** The office's team view now has the project's board on

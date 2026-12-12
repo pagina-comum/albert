@@ -39,7 +39,7 @@ const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_W
 // The installed copy in the store wins, but only when it is the current set: a store installed
 // by 2.0 has _workspace.mjs without _looks.mjs, and mixing its modules with this console's
 // expectations would fail at the first looks or floor request.
-const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
+const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs', '_product.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
 const RUNTIME_DIR = path.resolve(argValue('--runtime', STORE_RUNTIME_OK ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
 const BOARD_WRITES = args.includes('--allow-board-writes');
 // Host header allowlist. Published from Docker the console listens on 0.0.0.0, and a hostile
@@ -678,6 +678,13 @@ async function handleBoardWrite(req, res, cust, proj, rest) {
       broadcast('board', { customer: cust, project: proj });
       return sendJson(res, 200, { integrations });
     }
+    const dismiss = rest.match(/^cards\/([A-Za-z0-9._@:-]+)\/dismiss$/);
+    if (dismiss) {
+      const card = W.dismissQuestions(cust, proj, dismiss[1], { by: 'console', note: body.note ? String(body.note).slice(0, 300) : undefined });
+      broadcast('board', { customer: cust, project: proj });
+      broadcast('home', { kind: 'dismiss' });
+      return sendJson(res, 200, { card });
+    }
     const move = rest.match(/^cards\/([A-Za-z0-9._@:-]+)\/move$/);
     if (move) {
       const card = W.moveCard(cust, proj, move[1], String(body.to || ''), { by: 'console', note: body.note ? String(body.note).slice(0, 2000) : undefined });
@@ -740,7 +747,13 @@ async function handleHomeWrite(req, res, kind, id = null) {
   try {
     let out;
     if (kind === 'instruction') {
-      out = I.submitInstruction({ text: body.text, action: body.action, source: 'console', from: 'console', target }, { by: 'console' });
+      // Answers to a todo from the product owner come as { Q1: "..." } from a form; the
+      // instruction keeps a readable text of them too, for Home's list and the team feed.
+      const answers = body.answers && typeof body.answers === 'object' && !Array.isArray(body.answers) ? body.answers : undefined;
+      let text = body.text;
+      if (!text && answers) text = Object.entries(answers).filter(([, v]) => String(v ?? '').trim()).map(([k, v]) => `${k.replace(/^Q/, '')}. ${v}`).join('\n');
+      if (!text && body.finish) text = 'Go with your suggestions.';
+      out = I.submitInstruction({ text, action: body.action, mode: body.mode, answers, finish: body.finish === true, source: 'console', from: 'console', target }, { by: 'console' });
     } else if (kind === 'accept') {
       out = I.applyInstruction(id, { by: 'console', override: { ...target, action: body.action || undefined } });
     } else if (kind === 'reject') {

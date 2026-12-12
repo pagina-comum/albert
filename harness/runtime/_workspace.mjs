@@ -648,6 +648,7 @@ export function moveCard(cust, proj, id, to, { by = "user", note, ask, patch } =
     const card = board.cards.find((c) => c.id === id);
     if (!card) throw new Error(`no such card ${id}`);
     const from = card.column;
+    if (isQuestions(card) && by !== "dispatcher") throw new Error(`${id} is a todo for you: answer its questions or dismiss it`);
     if (by !== "dispatcher") {
       const reopen = from === "done" && to === "ready";
       if (!reopen && (!HUMAN_COLUMNS.has(to) || !HUMAN_COLUMNS.has(from))) {
@@ -692,6 +693,211 @@ export function addCardNote(cust, proj, id, text, { by = "user" } = {}) {
     return board;
   });
   return out;
+}
+
+// --- questions for you ---------------------------------------------------------------------
+// A todo for you, not for an agent: the product owner's questions about a request and its
+// orientation (what it would do and why), as a card in NEEDS YOU. It has no role and no run,
+// so the dispatcher never starts it; it leaves NEEDS YOU when every question has an answer
+// (or you tell the product owner to go with its suggestions), and the answers go back to the
+// product owner, who then writes the backlog. Kept on the board so it shows wherever cards
+// show: the board, Home, the office and the needs-you email.
+
+export const MAX_QUESTIONS = 8;
+
+function cleanQuestion(raw, i) {
+  const q = typeof raw === "string" ? { q: raw } : raw && typeof raw === "object" ? raw : {};
+  const text = String(q.q || q.question || "").trim().replace(/\s+/g, " ").slice(0, 400);
+  if (!text) return null;
+  const options = (Array.isArray(q.options) ? q.options : []).map((o) => String(o).trim().slice(0, 120)).filter(Boolean).slice(0, 5);
+  return {
+    id: `Q${i + 1}`,
+    q: text,
+    why: q.why ? String(q.why).trim().slice(0, 300) : null,
+    options,
+    suggested: q.suggested ? String(q.suggested).trim().slice(0, 300) : null,
+    answer: null,
+    assumed: false,
+    answered_at: null,
+    answered_by: null,
+  };
+}
+
+export function isQuestions(card) {
+  return !!card && card.kind === "questions";
+}
+
+/** The product owner asks you something: a questions card in NEEDS YOU. */
+export function askOwner(cust, proj, input = {}, { by = "product-owner" } = {}) {
+  if (!getProject(cust, proj)) throw new Error(`no such project: ${cust}/${proj}`);
+  const questions = (Array.isArray(input.questions) ? input.questions : []).map(cleanQuestion).filter(Boolean).slice(0, MAX_QUESTIONS)
+    .map((q, i) => ({ ...q, id: `Q${i + 1}` }));
+  if (!questions.length) throw new Error("a todo for you needs at least one question");
+  const title = String(input.title || "Questions from the Product Owner").trim().replace(/\s+/g, " ").slice(0, 120);
+  const about = cardIdList(input.about);
+  let card;
+  updateBoard(cust, proj, (board) => {
+    const id = `C-${board.next_seq}`;
+    board.next_seq += 1;
+    const now = new Date().toISOString();
+    card = {
+      id,
+      kind: "questions",
+      for: "you",
+      title,
+      goal: String(input.request || title).slice(0, 4000),
+      success_criteria: "",
+      role: null,
+      model: null,
+      priority: Math.min(5, Math.max(1, Number(input.priority) || 2)),
+      telemetry: null,
+      policy: { merge_policy: "none", allow_deploy: false, stop_after: "none" },
+      recurring: false,
+      ends_when_met: true,
+      labels: ["questions"],
+      depends_on: [],
+      column: "needs_you",
+      initiator: "human",
+      schedule_id: null,
+      trigger_id: null,
+      parent_card: null,
+      external: null,
+      orientation: input.orientation ? String(input.orientation).trim().slice(0, 1500) : null,
+      request: input.request ? String(input.request).slice(0, 4000) : null,
+      about: about.filter((x) => board.cards.some((c) => c.id === x)),
+      instruction: input.instruction ? String(input.instruction).slice(0, 60) : null,
+      questions,
+      ask: questionAsk(questions, authorOf(by)),
+      notes: [],
+      run_ids: [],
+      active_run_id: null,
+      attempts: 0,
+      created: now,
+      updated: now,
+      history: [historyEntry(null, "needs_you", authorOf(by), `${questions.length} question(s) for you`)],
+    };
+    board.cards.push(card);
+    return board;
+  });
+  return card;
+}
+
+function questionAsk(questions, by = "product-owner") {
+  const open = questions.filter((q) => q.answer == null);
+  const who = by === "project-manager" ? "Project Manager" : "Product Owner";
+  if (!open.length) return null;
+  return `${open.length} of ${questions.length} question(s) from the ${who}: ${open[0].q}`.slice(0, 300);
+}
+
+/**
+ * Split free text into answers: "1. yes", "Q2: blue", "3) later" lines each answer that
+ * question (a line without a number continues the one before); text with no numbers answers
+ * the first question still open. Returns { Q1: "...", ... }.
+ */
+export function parseAnswers(card, text, { numberedOnly = false } = {}) {
+  const qs = card?.questions || [];
+  const body = String(text || "").replace(/\r/g, "").trim();
+  if (!body) return {};
+  const out = {};
+  let cur = null;
+  for (const line of body.split("\n")) {
+    const m = line.match(/^\s*(?:q\s*)?(\d{1,2})\s*[.):\-]\s*(.*)$/i);
+    if (m && Number(m[1]) >= 1 && Number(m[1]) <= qs.length) {
+      cur = `Q${Number(m[1])}`;
+      out[cur] = m[2].trim();
+    } else if (cur) {
+      out[cur] = `${out[cur]}\n${line}`.trim();
+    }
+  }
+  if (Object.keys(out).length || numberedOnly) return out;
+  const next = qs.find((q) => q.answer == null);
+  return next ? { [next.id]: body } : {};
+}
+
+/**
+ * Record answers on a questions card. `answers` is { Q1: "..." } (or free text, parsed with
+ * parseAnswers). With `finish`, every question still open takes the product owner's own
+ * suggestion, marked assumed. When nothing is left open the card moves to DONE and
+ * `complete` is true: the caller hands the answers back to the product owner.
+ */
+export function answerQuestions(cust, proj, id, answers, { by = "user", finish = false } = {}) {
+  let out;
+  let complete = false;
+  updateBoard(cust, proj, (board) => {
+    const card = board.cards.find((c) => c.id === id);
+    if (!card) throw new Error(`no such card ${id}`);
+    if (!isQuestions(card)) throw new Error(`${id} is not a questions card`);
+    if (card.column !== "needs_you") throw new Error(`${id} is already answered`);
+    // With finish, free text is "go with your suggestions", not an answer to the next question.
+    const map = typeof answers === "string" ? parseAnswers(card, answers, { numberedOnly: finish }) : answers && typeof answers === "object" ? answers : {};
+    const now = new Date().toISOString();
+    let changed = 0;
+    if (finish && typeof answers === "string" && answers.trim() && !Object.keys(map).length) {
+      card.notes = [...(card.notes || []), { ts: now, by: authorOf(by), text: answers.trim().slice(0, 2000) }].slice(-50);
+    }
+    for (const [k, v] of Object.entries(map)) {
+      const q = card.questions.find((x) => x.id === k);
+      const text = String(v ?? "").trim().slice(0, 2000);
+      if (!q || !text) continue;
+      Object.assign(q, { answer: text, assumed: false, answered_at: now, answered_by: authorOf(by) });
+      changed += 1;
+    }
+    if (finish) {
+      for (const q of card.questions) {
+        if (q.answer != null) continue;
+        Object.assign(q, { answer: q.suggested || "No preference: your call.", assumed: true, answered_at: now, answered_by: authorOf(by) });
+        changed += 1;
+      }
+    }
+    if (!changed) throw new Error("no answer given: write an answer, or go with the product owner's suggestions");
+    card.updated = now;
+    if (card.questions.every((q) => q.answer != null)) {
+      complete = true;
+      card.history.push(historyEntry("needs_you", "done", authorOf(by), finish ? "answered; the rest go with the suggestions" : "all questions answered"));
+      card.column = "done";
+      card.ask = null;
+    } else {
+      card.ask = questionAsk(card.questions);
+    }
+    out = card;
+    return board;
+  });
+  return { card: out, complete };
+}
+
+/** Put a questions card away without answering it (the request was dropped). */
+export function dismissQuestions(cust, proj, id, { by = "user", note } = {}) {
+  let out;
+  updateBoard(cust, proj, (board) => {
+    const card = board.cards.find((c) => c.id === id);
+    if (!card) throw new Error(`no such card ${id}`);
+    if (!isQuestions(card)) throw new Error(`${id} is not a questions card`);
+    if (card.column !== "needs_you") throw new Error(`${id} is already ${card.column}`);
+    const now = new Date().toISOString();
+    const text = note ? String(note).slice(0, 300) : "dismissed without answers";
+    card.history.push(historyEntry("needs_you", "done", authorOf(by), text));
+    card.notes.push({ ts: now, by: authorOf(by), text });
+    card.column = "done";
+    card.ask = null;
+    card.dismissed = true;
+    card.updated = now;
+    out = card;
+    return board;
+  });
+  return out;
+}
+
+/** The questions and their answers as text, for the product owner and for emails. */
+export function questionsText(card, { answers = true } = {}) {
+  const lines = [];
+  for (const [i, q] of (card.questions || []).entries()) {
+    lines.push(`${i + 1}. ${q.q}`);
+    if (q.why) lines.push(`   Why it matters: ${q.why}`);
+    if (q.options?.length) lines.push(`   Options: ${q.options.join(" | ")}`);
+    if (q.suggested) lines.push(`   Suggested: ${q.suggested}`);
+    if (answers && q.answer != null) lines.push(`   Answer${q.assumed ? " (went with the suggestion)" : ""}: ${q.answer}`);
+  }
+  return lines.join("\n");
 }
 
 // --- schedules and triggers -------------------------------------------------------------
@@ -866,6 +1072,11 @@ const HELP = `usage: node _workspace.mjs <command> ...
   card update <cust> <proj> <card-id> --json '{"role":"worker","priority":2,"depends_on":["C-3"]}' [--note N] [--by B]
            planning fields only, and only in backlog, ready or blocked; "role": null unassigns
   card move <cust> <proj> <card-id> <column> [--note N] [--by user|chat|product-owner|project-manager]
+  card ask <cust> <proj> --json '{"title":..,"orientation":..,"questions":[{"q":..,"why":..,"options":[..],"suggested":..}]}'
+                                           a todo for you: questions in NEEDS YOU (product owner)
+  card answer <cust> <proj> <card-id> (--json '{"Q1":".."}' | --text "1. .. 2. ..") [--finish]
+                                           answer a questions card; --finish takes the suggestions
+  card dismiss <cust> <proj> <card-id> [--note N]
   card reopen <cust> <proj> <card-id> --note N
   card get <cust> <proj> <card-id>
   card list <cust> <proj> [--column C]
@@ -944,6 +1155,9 @@ export function cli(argv, out = (o) => process.stdout.write((typeof o === "strin
     case "card update": need(3); return out(updateCard(pos[0], pos[1], pos[2], JSON.parse(flags.json || "{}"), { by: cliAuthor(flags.by), note: flags.note }));
     case "card move": need(4); return out(moveCard(pos[0], pos[1], pos[2], pos[3], { by: cliAuthor(flags.by), note: flags.note }));
     case "card reopen": need(3); return out(moveCard(pos[0], pos[1], pos[2], "ready", { by: cliAuthor(flags.by), note: flags.note }));
+    case "card ask": need(2); return out(askOwner(pos[0], pos[1], JSON.parse(flags.json || "{}"), { by: cliAuthor(flags.by || "product-owner") }));
+    case "card answer": need(3); return out(answerQuestions(pos[0], pos[1], pos[2], flags.json ? JSON.parse(flags.json) : String(flags.text || ""), { by: cliAuthor(flags.by), finish: flags.finish === "true" }));
+    case "card dismiss": need(3); return out(dismissQuestions(pos[0], pos[1], pos[2], { by: cliAuthor(flags.by), note: flags.note }));
     case "card get": need(3); return out(getCard(pos[0], pos[1], pos[2]) || {});
     case "card list": need(2); return out(readBoard(pos[0], pos[1]).cards.filter((c) => !flags.column || c.column === flags.column));
     case "card goal": {

@@ -77,7 +77,10 @@ export function buildHome({ now = Date.now(), dispatcher = null } = {}) {
         const base = { customer: p.customer, customer_name: full.name || c.id, project: p.id, project_name: p.name || p.id, card: card.id, title: card.title, role: card.role || null, model: card.model || null, priority: card.priority || 3 };
         if (card.column === "needs_you") {
           const since = [...(card.history || [])].reverse().find((h) => h.to === "needs_you");
-          needsYou.push({ ...base, ask: card.ask || null, run_id: card.active_run_id || null, run_status: card.last_run_status || null, since: since?.ts || card.updated || null });
+          const todo = W.isQuestions(card)
+            ? { kind: "questions", orientation: card.orientation || null, request: card.request || null, questions: card.questions || [], about: card.about || [] }
+            : {};
+          needsYou.push({ ...base, ask: card.ask || null, run_id: card.active_run_id || null, run_status: card.last_run_status || null, since: since?.ts || card.updated || null, ...todo });
         }
         if (card.column === "ready" || card.column === "backlog") todo.push({ ...base, column: card.column, ask: card.ask || null, updated: card.updated, external: card.external?.source || null });
         if (card.active_run_id && !seenRuns.has(card.active_run_id)) {
