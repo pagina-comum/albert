@@ -123,6 +123,10 @@ header with 421 (DNS-rebinding guard).
    policy, per-run limits, spend and floor), **Integrations** (GitHub and ClickUp, sync status,
    SYNC NOW) and **Email** (notifications, events, digest, inbound mail, SEND TEST EMAIL).
    Tokens never appear here: they stay in `.env`. Edits need `--allow-board-writes`.
+   **Goals & rules** sets each customer's and project's goals, rules (optionally checked on
+   every task) and delivery (base branch, pull requests only, protected branches, who merges),
+   with a preview of what every run of the project gets. Email also chooses which projects
+   and agents email you. See `docs/workspace.md`.
 10. **Looks** - every agent's look (body, eyes, accessory, style, color) and every customer's
    and project's floor, edited in place, and a MOODS strip that shows any agent in every mood.
    It lives in the CONFIG menu. See `docs/workspace.md`.
@@ -197,6 +201,9 @@ counts Bash calls by tool name, not what they ran).
   projects root, `base_branch`, `platform`, `roles`: `allowed_roles`, `model_cap`,
   `telemetry`, `relax_for_schedule`, `wip_in_progress` 1 to 10, `budget`). Roles are checked
   before anything is written. Both need `--allow-board-writes` and the board header.
+- `GET /api/customers/:c/goals` and `GET /api/customers/:c/projects/:p/goals` (stored, plus
+  `effective` for a project); `POST` either with `{"goals", "rules", "delivery"}` to replace
+  them. Same guard as the board writes.
 - `GET /api/home` - the HOME overview (`harness/runtime/_home.mjs`)
 - `GET /api/office` - the OFFICE view: every project as a room with its team and each member's mood (`harness/runtime/_office.mjs`)
 - `GET /api/office/:customer/:project` - one room up close: the board in lanes, the roles a

@@ -383,3 +383,19 @@ test("agent audit: JSON, Markdown download and name guard", async () => {
   assert.match(md.headers.get("content-disposition"), /attachment/);
   assert.equal((await get("/api/agents/..%2Fetc/audit")).status, 400);
 });
+
+test("goals: read with the effective view, write behind the board guard, validation errors", async () => {
+  const g = (await get("/api/customers/acme/projects/store/goals")).body;
+  assert.equal(g.effective.delivery.base_branch, "develop");
+  assert.ok(g.effective.delivery.protected_branches.includes("develop"), "pull requests only: the base branch is protected");
+  const url = base + "/api/customers/acme/projects/store/goals";
+  assert.equal((await fetch(url, { method: "POST", body: JSON.stringify({ goals: ["x"] }) })).status, 403);
+  const bad = await fetch(url, { method: "POST", headers: { "X-Albert-Board": "1" }, body: JSON.stringify({ delivery: { merge: "yolo" } }) });
+  assert.equal(bad.status, 400);
+  const ok = await (await fetch(url, { method: "POST", headers: { "X-Albert-Board": "1" }, body: JSON.stringify({ goals: [{ text: "Fast checkout", target: "300 ms" }], rules: [{ text: "Contract tests", check: true }], delivery: { merge: "human" } }) })).json();
+  assert.equal(ok.effective.goals.at(-1).text, "Fast checkout");
+  const setup = (await get("/api/setup")).body;
+  assert.equal(setup.projects.find((p) => p.id === "store").effective_goals.delivery.merge, "human");
+  assert.ok(setup.customers.find((c) => c.id === "acme").goals.rules.length >= 1);
+  assert.equal((await get("/api/customers/..%2Fx/goals")).status, 400);
+});

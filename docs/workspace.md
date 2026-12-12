@@ -110,6 +110,58 @@ open.bot, a role grants nothing by itself; these fields do:
 | `wip.in_progress` | How many of this project's cards may run at once. |
 | `budget` | Per-run caps written into goal.md: iterations, tokens, wall hours. |
 
+## Goals, rules and delivery
+
+Standing direction every card follows, set once per customer (for all its projects) and per
+project (adding to the customer's). Open **CONFIG > GOALS & RULES**, or use the command line.
+
+- **Goals** say what the work is for, each with an optional target ("One-page checkout live",
+  target "by 31 March"). The Product Owner plans toward them and every run reads them.
+- **Rules** say how the work must be done ("Conventional commits", "No new runtime
+  dependencies without a note"). They are hard constraints: a diff that breaks one fails
+  review. Tick **check on every task** to give a rule its own review on every task (one extra
+  review per task, so use it for the rules that matter most).
+- **Delivery** says where code goes:
+
+| Setting | Effect |
+|---|---|
+| Base branch | The pull request target. A project's own base branch (CONFIG > Projects) wins; otherwise the customer's. |
+| Pull requests only | Default yes: code reaches the base branch only through a pull request, so the base branch is protected. |
+| Other protected branches | Branches runs may never push to, for example `main`. |
+| Who merges | `card` (default: each card decides, and cards leave the pull request open), `human` (the run never merges, whatever the card says), `auto_on_signoff` (merge when code review and QA sign off). Scheduled and event runs still never merge unless the project sets `relax_for_schedule`. |
+
+**Example: all code is pull requested to development, and people merge.** On the customer (or
+the project): base branch `development`, pull requests only yes, who merges "people merge",
+protected `main`. Or:
+
+```bash
+node _workspace.mjs goals set acme --base-branch development --merge human --protect main \
+  --rule "Conventional commits" --check-rule "No new runtime dependencies without a note"
+node _workspace.mjs goals set acme store --goal "One-page checkout live"
+node _workspace.mjs goals get acme store --effective     # what every run of acme/store gets
+node _workspace.mjs card goal acme store C-1             # the goal.md a card would run with
+```
+
+**How it is enforced.** Every run's goal.md gets `base_branch`, `require_pr`,
+`protected_branches`, the merge policy, a `## Goals` and a `## Rules` section, and checked
+rules as `extra_gates`; the orchestrator opens every pull request with `--base <base_branch>`
+and hands the rules to every producer and reviewer. For runs the dispatcher starts, the
+delivery rules are also enforced mechanically (`harness/runtime/_guard.mjs`):
+
+- a git **pre-push hook** refuses any push to a protected branch. It is installed only for
+  that run's process (through `GIT_CONFIG_*` variables pointing `core.hooksPath` at a folder in
+  the run store); the project's repository is not changed, and its own hooks (husky and the
+  like) still run, because every hook in that folder calls the project's hook of the same name;
+- Claude Code's `--disallowedTools` refuses `git push` to those branches and, when people
+  merge, `gh pr merge`.
+
+A merge made on GitHub's side cannot be stopped from the runner, so also turn on **branch
+protection** for the base branch on GitHub (require a pull request and a review). Runs you
+start yourself with `/albert` in your own Claude Code session follow the same goal.md, but
+without the hook.
+
+Files: `customers/<c>/goals.json` and `customers/<c>/projects/<p>/goals.json`.
+
 ## Planning a card
 
 ```bash
@@ -393,11 +445,25 @@ node _notify.mjs send-test-now      # in the runner: sends at once and prints th
 | `needs_you` | A card moves to NEEDS YOU, or its question changes. Replyable. |
 | `card_done` | The dispatcher moves a card to DONE. |
 | `card_blocked` | The dispatcher moves a card to BLOCKED. Replyable. |
+| `pr_opened` | A run opened a pull request (to the project's base branch). |
+| `agent_fail` | An agent reported a failure: a FAIL verdict from a critic or gate, or a task that ended failed (off by default; runs retry and escalate on their own). |
 | `sleeping` | A run sleeps on a usage limit (off by default). |
 | `budget` | A card waits because a customer or project budget is reached (once a week). |
 | `sync_error` | A GitHub or ClickUp sync fails. |
 | `instruction` | An emailed instruction is waiting for your approval. |
 | `digest` | Once a day at the digest hour: counts, what needs you, spend. |
+
+**Which projects and which agents.** By default every project emails you. In CONFIG > Email,
+tick projects under ONLY THESE PROJECTS to hear about just those, and list agents under ONLY
+THESE AGENTS (for example `loop-qa, code-reviewer`) to get `pr_opened` and `agent_fail` only
+for them. Card events (needs you, done, blocked) are not filtered by agent. The same from the
+command line:
+
+```bash
+node _notify.mjs settings --email on --to you@example.com --events needs_you,card_done,pr_opened,agent_fail,digest \
+  --projects acme/store --agents code-reviewer,loop-qa
+node _notify.mjs settings --projects "" --agents ""     # back to every project and agent
+```
 
 Every notification also lands in the HOME feed, emailed or not, so nothing depends on mail
 working. Notifications already true when email is first set up are recorded as a baseline

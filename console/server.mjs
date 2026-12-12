@@ -39,7 +39,7 @@ const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_W
 // The installed copy in the store wins, but only when it is the current set: a store installed
 // by 2.0 has _workspace.mjs without _looks.mjs, and mixing its modules with this console's
 // expectations would fail at the first looks or floor request.
-const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs', '_product.mjs', '_audit.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
+const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs', '_product.mjs', '_audit.mjs', '_guard.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
 const RUNTIME_DIR = path.resolve(argValue('--runtime', STORE_RUNTIME_OK ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
 const BOARD_WRITES = args.includes('--allow-board-writes');
 // Host header allowlist. Published from Docker the console listens on 0.0.0.0, and a hostile
@@ -414,6 +414,7 @@ function buildSetup() {
         week_token_budget: full.week_token_budget ?? null, week_cost_budget: full.week_cost_budget ?? null,
         paused: !!full.paused, paused_reason: full.paused_reason || null,
         background: full.background || null, created: full.created || null,
+        goals: W.readGoals ? W.readGoals(c.id) : null,
       };
     }),
     projects: (ws.projects || []).map((p) => {
@@ -428,9 +429,31 @@ function buildSetup() {
           paused: !!roles.paused, paused_reason: roles.paused_reason || null,
         },
         integrations: W.readIntegrations(p.customer, p.id),
+        goals: W.readGoals ? W.readGoals(p.customer, p.id) : null,
+        effective_goals: W.effectiveGoals ? W.effectiveGoals(p.customer, p.id) : null,
       };
     }),
   };
+}
+
+// Goals, rules and delivery for a customer (proj null) or a project. The body replaces the
+// stored document; _workspace.mjs validates it.
+async function handleGoalsWrite(req, res, cust, proj) {
+  if (writeGuard(req, res)) return;
+  if (!W || !W.setGoals) return sendJson(res, 503, { error: 'workspace module unavailable' });
+  let body;
+  try {
+    body = await readBody(req, 32 * 1024);
+  } catch (e) {
+    return sendJson(res, e.status || 400, { error: e.message });
+  }
+  try {
+    const goals = W.setGoals(cust, proj, { goals: body.goals, rules: body.rules, delivery: body.delivery });
+    broadcast('workspace', { customer: cust, project: proj || undefined });
+    return sendJson(res, 200, { goals, effective: proj ? W.effectiveGoals(cust, proj) : null });
+  } catch (e) {
+    return sendJson(res, /no such/.test(e.message) ? 404 : 400, { error: e.message });
+  }
 }
 
 const PROJECT_LIMITS = ['max_iterations_per_run', 'max_tokens_per_run', 'wall_hours_per_run'];
@@ -1338,6 +1361,15 @@ const server = http.createServer(async (req, res) => {
       if (W && !W.getCustomer(cust)) return sendJson(res, 404, { error: `no such customer: ${cust}` });
       return await handleSettingsWrite(req, res, cust, null);
     }
+    const custGoals = pathname.match(/^\/api\/customers\/([^/]+)\/goals$/);
+    if (custGoals) {
+      if (isUnsafeSegment(custGoals[1])) return sendJson(res, 400, { error: 'invalid path' });
+      if (!W || !W.readGoals) return sendJson(res, 503, { error: 'workspace module unavailable' });
+      const cust = decodeURIComponent(custGoals[1]);
+      if (!W.getCustomer(cust)) return sendJson(res, 404, { error: `no such customer: ${cust}` });
+      if (req.method === 'POST') return await handleGoalsWrite(req, res, cust, null);
+      return sendJson(res, 200, { goals: W.readGoals(cust) });
+    }
     if (pathname === '/api/looks') {
       if (!W || !L) return sendJson(res, 503, { error: 'looks module unavailable' });
       return sendJson(res, 200, buildLooks());
@@ -1457,6 +1489,12 @@ const server = http.createServer(async (req, res) => {
       const proj = decodeURIComponent(rawP);
       if (req.method === 'POST' && rest === 'background') return await handleBackgroundWrite(req, res, cust, proj);
       if (req.method === 'POST' && rest === 'settings') return await handleSettingsWrite(req, res, cust, proj);
+      if (rest === 'goals') {
+        if (!W || !W.readGoals) return sendJson(res, 503, { error: 'workspace module unavailable' });
+        if (!W.getProject(cust, proj)) return sendJson(res, 404, { error: 'no such project' });
+        if (req.method === 'POST') return await handleGoalsWrite(req, res, cust, proj);
+        return sendJson(res, 200, { goals: W.readGoals(cust, proj), effective: W.effectiveGoals(cust, proj) });
+      }
       if (req.method === 'POST') return await handleBoardWrite(req, res, cust, proj, rest);
       if (rest !== 'board') return sendJson(res, 404, { error: 'not found' });
       const board = buildBoard(cust, proj);

@@ -809,7 +809,7 @@ button.home-todo:hover .home-todo-title { color: var(--cyan-hi); }
 .cfg-row > .cfg-field { flex: 1 1 180px; }
 .cfg-field { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
 .cfg-label { font-size: var(--fs-xs); letter-spacing: .06em; color: var(--dim); }
-.cfg-field input, .cfg-field select, .cfg-field textarea {
+.cfg-field input, .cfg-field select, .cfg-field textarea, .cfg-item-row input[type="text"] {
   font: inherit; font-size: var(--fs-sm); color: var(--text); background: var(--bg-panel-2);
   border: 1px solid var(--cyan-25); border-radius: var(--radius); padding: 6px 8px; min-width: 0;
 }
@@ -874,3 +874,17 @@ button.home-todo:hover .home-todo-title { color: var(--cyan-hi); }
 .aud-thoughts { margin: 0; padding-left: 16px; font-size: 12px; line-height: 1.5; }
 .aud-privacy { font-size: 11px; color: var(--dim); border-left: 2px solid var(--gold-45); padding-left: 10px; }
 .aud-btn { display: inline-block; margin-top: 8px; }
+
+/* CONFIG > Goals & rules */
+.cfg-item-child { margin-left: 14px; }
+.cfg-items { display: flex; flex-direction: column; gap: 6px; }
+.cfg-item-row { display: flex; gap: 8px; align-items: center; }
+.cfg-item-row .cfg-item-text { flex: 1 1 auto; min-width: 0; }
+.cfg-item-row .cfg-item-extra { flex: 0 0 190px; }
+.cfg-item-row .cfg-check { flex: 0 0 auto; white-space: nowrap; }
+.cfg-item-add { align-self: flex-start; }
+.cfg-preview { border: 1px solid var(--cyan-25); padding: var(--s3); }
+.cfg-preview-list { margin: 6px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; font-size: var(--fs-sm); }
+.cfg-preview-list .is-key { color: var(--cyan-hi); }
+.cfg-preview-list .is-warn { color: var(--gold); }
+.cfg-preview-list .is-dim { color: var(--dim); }

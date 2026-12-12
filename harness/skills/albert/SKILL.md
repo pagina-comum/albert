@@ -153,7 +153,8 @@ every status transition; never hand-edit one of those files without the other ag
    "merge if QA and code review sign off" sets `merge_policy: auto_on_signoff`.
    See "Git-flow and review checkpoints" below).
 5. Spawn `Task(loop-planner)` to decompose the goal into `tasks.json` (roles + per-task verify,
-   all `passes:false`). Pass it goal.md's `## Roles` section: the planner may only use roles in
+   all `passes:false`). Pass it goal.md's `## Goals` and `## Rules` sections too: tasks serve
+   the goals and never break a rule. Pass it goal.md's `## Roles` section: the planner may only use roles in
    `allowed_roles`, never a model tier above `model_cap`, and adds `extra_gates` to every task. For a research goal, have the planner write the pre-registration (nulls,
    holdout, stopping rule) into the LOG before any out-of-sample run.
 6. Write the idempotent env bootstrap for this project: `init.ps1` on Windows, `init.sh` on
@@ -163,7 +164,10 @@ every status transition; never hand-edit one of those files without the other ag
 7. Git-flow: if `base_branch` is set (or the repo uses a develop/main workflow), create the run
    branch off it: `git -C <git_root> checkout -b harness/<run-id> <base_branch>`. All work lands
    on this branch, never directly on `base_branch`. Then the first commit: `harness: scaffold
-   <run-id>` (skip the commit if no repo).
+   <run-id>` (skip the commit if no repo). If goal.md has `require_pr: true` or
+   `protected_branches`, those branches are reached only by a pull request: never push to
+   them, never commit on them, never merge into them locally. Under the dispatcher a git
+   hook refuses such a push; treat that refusal as a rule, not an obstacle to work around.
 8. Fall through to the LOOP branch.
 
 ### LOOP branch (one wake = advance the current chunk, in parallel)
@@ -398,5 +402,10 @@ from one run.
 - A task flips to `passes:true` only on captured, independent evidence. No premature victory.
 - Never weaken a gate, delete a task, or reverse a rejection to make progress.
 - Deploys and irreversible actions stop-and-notify unless `goal.md.allow_deploy` is true.
+- goal.md's `## Rules` are hard constraints for every task: hand them to every producer brief
+  and to the final code review; a diff that breaks one is a FAIL. Rules marked
+  `[checked on every task]` are also in `extra_gates`, so each task gets its own review for them.
+- Pull requests go to `base_branch` (`gh pr create --base <base_branch>`), never to another
+  branch, and are merged only as `merge_policy` allows.
 - On resume, orient from `progress.json` + `git log`, never from memory of a prior session.
 - No em or en dashes in anything written. No Claude/Anthropic attribution in commits.

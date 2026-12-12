@@ -22,6 +22,7 @@
   const SECTIONS = [
     ['customers', 'CUSTOMERS'],
     ['projects', 'PROJECTS'],
+    ['goals', 'GOALS & RULES'],
     ['integrations', 'INTEGRATIONS'],
     ['email', 'EMAIL'],
   ];
@@ -60,6 +61,7 @@
     if (C.section === 'email') {
       try { C.notify = await fetchJSON('/api/notifications/settings'); } catch (e) { C.notify = null; }
       try { const h = await fetchJSON('/api/home'); C.mail = h.dispatcher && h.dispatcher.mail; } catch (e) { C.mail = null; }
+      try { C.agentNames = (await fetchJSON('/api/audit/agents')).agents || []; } catch (e) { C.agentNames = []; }
     }
     const cs = C.data.customers;
     if (C.sel.customer !== 'new' && !cs.some((c) => c.id === C.sel.customer)) C.sel.customer = cs[0] ? cs[0].id : 'new';
@@ -439,6 +441,139 @@
     return wrap;
   }
 
+  /* ---------------- goals and rules ---------------- */
+
+  // An editable list: one row per item, a text box, optional extras, and a remove button.
+  function itemList(items, { placeholder, extra, addLabel }) {
+    const box = el('div', 'cfg-items');
+    const rows = [];
+    const addRow = (it) => {
+      const r = el('div', 'cfg-item-row');
+      const t = input(it.text || '', placeholder);
+      t.className = 'cfg-item-text';
+      const ex = extra ? extra(it) : null;
+      const rm = el('button', 'board-chip board-chip-btn cfg-item-rm', 'REMOVE');
+      rm.type = 'button';
+      rm.title = 'Remove this line';
+      const rec = { t, ex };
+      rm.addEventListener('click', () => { r.remove(); rows.splice(rows.indexOf(rec), 1); });
+      r.append(t);
+      if (ex) r.append(ex.node);
+      r.append(rm);
+      rows.push(rec);
+      box.insertBefore(r, addBtn);
+      return rec;
+    };
+    const addBtn = el('button', 'board-chip board-chip-btn cfg-item-add', addLabel);
+    addBtn.type = 'button';
+    addBtn.addEventListener('click', () => { addRow({}).t.focus(); });
+    box.append(addBtn);
+    for (const it of items) addRow(it);
+    box.values = () => rows.map(({ t, ex }) => ({ text: t.value.trim(), ...(ex ? ex.value() : {}) })).filter((x) => x.text);
+    return box;
+  }
+
+  const MERGE_LABELS = [['card', 'each card decides (default: leave the pull request open)'], ['human', 'people merge: the run never merges'], ['auto_on_signoff', 'merge when code review and QA sign off']];
+
+  function goalsEditor() {
+    const wrap = el('div', 'cfg-editor');
+    const key = C.sel.goals || (C.data.projects[0] ? `${C.data.projects[0].customer}/${C.data.projects[0].id}` : C.data.customers[0] && C.data.customers[0].id);
+    if (!key) {
+      wrap.append(el('p', 'cfg-hint', 'Add a customer first.'));
+      return wrap;
+    }
+    const [cust, proj] = key.split('/');
+    const customer = C.data.customers.find((c) => c.id === cust);
+    const project = proj ? C.data.projects.find((p) => p.customer === cust && p.id === proj) : null;
+    const stored = (project ? project.goals : customer && customer.goals) || { goals: [], rules: [], delivery: {} };
+    if (!customer || (proj && !project) || !customer.goals) {
+      wrap.append(el('p', 'cfg-hint', 'Goals are not available (the workspace module is older than this console).'));
+      return wrap;
+    }
+    const who = project ? `${customer.name} / ${project.name}` : `${customer.name} (all its projects)`;
+    wrap.append(el('h3', 'cfg-title', `Goals and rules: ${who}`),
+      el('p', 'cfg-hint', project
+        ? 'These add to the customer\'s goals and rules. Delivery settings here override the customer\'s.'
+        : 'These apply to every project of this customer. A project can add its own and override the delivery settings.'));
+    const f = el('form', 'cfg-form');
+    const goals = itemList(stored.goals, {
+      placeholder: 'What the work is for, e.g. One-page checkout live',
+      addLabel: '+ ADD GOAL',
+      extra: (it) => { const t = input(it.target || '', 'target, e.g. by 31 March'); t.className = 'cfg-item-extra'; return { node: t, value: () => (t.value.trim() ? { target: t.value.trim() } : {}) }; },
+    });
+    const rules = itemList(stored.rules, {
+      placeholder: 'How it must be done, e.g. No new runtime dependencies without a note',
+      addLabel: '+ ADD RULE',
+      extra: (it) => { const c = check('check on every task', it.check); c.title = 'A reviewer checks every task against this rule. Costs one review per task.'; return { node: c, value: () => (c.input.checked ? { check: true } : {}) }; },
+    });
+    const d = stored.delivery || {};
+    const base = input(project ? project.base_branch || '' : d.base_branch || '', project ? 'set in PROJECTS' : 'e.g. development');
+    if (project) { base.disabled = true; base.title = 'A project\'s base branch is set in CONFIG > Projects'; }
+    const merge = select([['', project ? 'as the customer says' : 'each card decides'], ...MERGE_LABELS], d.merge || '');
+    const reqPr = select([['', project ? 'as the customer says' : 'yes (default)'], ['true', 'yes: code reaches the base branch only through a pull request'], ['false', 'no']], d.require_pr === undefined ? '' : String(d.require_pr));
+    const prot = input((d.protected_branches || []).join(', '), 'e.g. main, release');
+    f.append(sub('GOALS'), el('p', 'cfg-hint', 'What the work is for. The Product Owner plans toward them, and every run reads them.'), goals,
+      sub('RULES'), el('p', 'cfg-hint', 'Hard constraints on every card. A diff that breaks one fails review. Tick "check on every task" for a dedicated review per task.'), rules,
+      sub('DELIVERY: WHERE CODE GOES'),
+      row(field('Base branch (pull request target)', base), field('Who merges', merge)),
+      row(field('Pull requests only', reqPr), field('Other protected branches', prot, 'Runs can never push to these, nor to the base branch.')),
+      row(saveBtn('SAVE GOALS AND RULES')));
+    f.addEventListener('submit', (e) => {
+      e.preventDefault();
+      const delivery = {};
+      if (!project) delivery.base_branch = base.value.trim() || null;
+      if (merge.value) delivery.merge = merge.value;
+      if (reqPr.value) delivery.require_pr = reqPr.value === 'true';
+      delivery.protected_branches = prot.value;
+      const url = project ? `/api/customers/${enc(cust)}/projects/${enc(proj)}/goals` : `/api/customers/${enc(cust)}/goals`;
+      act(() => post(url, { goals: goals.values(), rules: rules.values(), delivery }), 'Goals and rules saved: every new run gets them');
+    });
+    wrap.append(f);
+    if (project && project.effective_goals) wrap.append(goalsPreview(project.effective_goals, project));
+    return wrap;
+  }
+
+  // What a run of this project receives, after the customer and project are combined.
+  function goalsPreview(g, project) {
+    const p = el('div', 'cfg-preview');
+    p.append(sub('WHAT EVERY RUN OF THIS PROJECT GETS'));
+    const d = g.delivery || {};
+    const lines = el('ul', 'cfg-preview-list');
+    const li = (t, cls) => lines.append(el('li', cls || '', t));
+    if (d.base_branch) li(d.require_pr ? `Pull requests against ${d.base_branch}; never a direct push.` : `Base branch ${d.base_branch}; direct pushes allowed.`, 'is-key');
+    else li('No base branch: set one in CONFIG > Projects (for example development).', 'is-warn');
+    if ((d.protected_branches || []).length) li(`Protected (pushes refused by a git hook in dispatcher runs): ${d.protected_branches.join(', ')}`);
+    li(({ card: 'Merging: each card decides; by default the pull request stays open for you.', human: 'Merging: people only. gh pr merge is blocked in dispatcher runs.', auto_on_signoff: 'Merging: automatic when code review and QA sign off.' })[d.merge || 'card']);
+    for (const x of g.goals || []) li(`Goal (${x.scope}): ${x.text}${x.target ? `, target ${x.target}` : ''}`);
+    for (const x of g.rules || []) li(`Rule (${x.scope}): ${x.text}${x.check ? ' [checked on every task]' : ''}`);
+    if (!(g.goals || []).length && !(g.rules || []).length) li('No goals or rules yet.', 'is-dim');
+    p.append(lines);
+    return p;
+  }
+
+  function goalsList() {
+    const list = el('div', 'cfg-list');
+    const cur = C.sel.goals || (C.data.projects[0] ? `${C.data.projects[0].customer}/${C.data.projects[0].id}` : C.data.customers[0] && C.data.customers[0].id);
+    for (const c of C.data.customers) {
+      const b = el('button', `cfg-item${cur === c.id ? ' is-sel' : ''}`);
+      b.type = 'button';
+      const n = c.goals ? c.goals.goals.length + c.goals.rules.length : 0;
+      b.append(el('span', 'cfg-item-name', c.name), el('span', 'cfg-item-sub', `all projects · ${n} goal${n === 1 ? '' : 's'} and rules`));
+      b.addEventListener('click', () => { C.sel.goals = c.id; render(); });
+      list.append(b);
+      for (const p of C.data.projects.filter((x) => x.customer === c.id)) {
+        const k = `${p.customer}/${p.id}`;
+        const pb = el('button', `cfg-item cfg-item-child${cur === k ? ' is-sel' : ''}`);
+        pb.type = 'button';
+        const base = p.effective_goals && p.effective_goals.delivery.base_branch;
+        pb.append(el('span', 'cfg-item-name', p.name), el('span', 'cfg-item-sub', base ? `PRs to ${base}` : 'no base branch'));
+        pb.addEventListener('click', () => { C.sel.goals = k; render(); });
+        list.append(pb);
+      }
+    }
+    return list;
+  }
+
   /* ---------------- email ---------------- */
 
   function emailEditor() {
@@ -460,13 +595,26 @@
     const f = el('form', 'cfg-form');
     const on = check('Email me notifications', s.email.enabled);
     const to = input((s.email.to || []).join(', '), 'you@example.com, team@example.com');
-    const names = { needs_you: 'needs you', card_done: 'card done', card_blocked: 'card blocked', sleeping: 'usage limit', budget: 'budget reached', sync_error: 'sync failing', instruction: 'email instruction waiting', digest: 'daily digest' };
+    const names = { needs_you: 'needs you', card_done: 'card done', card_blocked: 'card blocked', pr_opened: 'pull request opened', agent_fail: 'an agent reported a failure', sleeping: 'usage limit', budget: 'budget reached', sync_error: 'sync failing', instruction: 'email instruction waiting', digest: 'daily digest' };
     const evs = el('div', 'cfg-roles');
     const evChecks = Object.entries(names).map(([k, label]) => {
       const ch = check(label, s.email.events && s.email.events[k]);
       evs.append(ch);
       return [k, ch];
     });
+    // Scope: which projects and which agents email you (empty: all of them)
+    const scopeP = el('div', 'cfg-roles');
+    const pChecks = C.data.projects.map((p) => {
+      const k = `${p.customer}/${p.id}`;
+      const ch = check(k, (s.email.projects || []).includes(k));
+      scopeP.append(ch);
+      return [k, ch];
+    });
+    const agents = input((s.email.agents || []).join(', '), 'empty: every agent, e.g. loop-qa, code-reviewer');
+    agents.setAttribute('list', 'cfg-agent-names');
+    const dl = el('datalist');
+    dl.id = 'cfg-agent-names';
+    for (const a of C.agentNames || []) { const o = el('option'); o.value = a; dl.append(o); }
     const hour = input(s.email.digest_hour ?? 8, '8', 'number');
     const tz = input(s.email.timezone || '', 'Europe/Lisbon');
     const inb = check('Read the mailbox for instructions and replies', s.inbound && s.inbound.enabled);
@@ -475,12 +623,16 @@
     test.type = 'button';
     test.disabled = !writable() || C.busy;
     test.addEventListener('click', () => act(() => post('/api/notifications/test', {}), 'Test email queued: the runner sends it on its next tick (about a minute).'));
-    f.append(sub('NOTIFICATIONS'), on, field('Send to', to), sub('WHAT TO SEND'), evs, row(field('Digest hour', hour), field('Time zone', tz)),
+    f.append(sub('NOTIFICATIONS'), on, field('Send to', to), sub('WHAT TO SEND'), evs,
+      sub('ONLY THESE PROJECTS'), el('p', 'cfg-hint', 'Tick none to hear about every project.'), scopeP,
+      field('Only these agents', agents, 'For "pull request opened" and "an agent reported a failure". Empty: every agent.'), dl,
+      row(field('Digest hour', hour), field('Time zone', tz)),
       sub('INSTRUCTIONS BY EMAIL'), inb, field('Accept email from', allow), row(saveBtn('SAVE EMAIL'), test));
     f.addEventListener('submit', (e) => {
       e.preventDefault();
       const events = Object.fromEntries(evChecks.map(([k, ch]) => [k, ch.input.checked]));
-      const body = { email: { ...s.email, enabled: on.input.checked, to: to.value, events, digest_hour: Number(hour.value), timezone: tz.value.trim() }, inbound: { ...(s.inbound || {}), enabled: inb.input.checked, allow_from: allow.value } };
+      const projects = pChecks.filter(([, ch]) => ch.input.checked).map(([k]) => k);
+      const body = { email: { ...s.email, enabled: on.input.checked, to: to.value, events, projects, agents: agents.value, digest_hour: Number(hour.value), timezone: tz.value.trim() }, inbound: { ...(s.inbound || {}), enabled: inb.input.checked, allow_from: allow.value } };
       act(() => post('/api/notifications/settings', body), 'Email settings saved');
     });
     wrap.append(f);
@@ -528,6 +680,7 @@
     const body = el('div', 'cfg-body');
     if (C.section === 'customers') body.append(customerList(), customerEditor());
     else if (C.section === 'projects') body.append(projectList(), projectEditor());
+    else if (C.section === 'goals') body.append(goalsList(), goalsEditor());
     else if (C.section === 'integrations') {
       const list = projectList();
       list.firstChild.remove(); // no "new project" here

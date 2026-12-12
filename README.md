@@ -126,6 +126,19 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 
 ![HOME: needs you, working now, customers and projects, instructions, attention and notifications](previews/home-dark.png)
 
+### New in 2.12
+
+- **Goals, rules and delivery.** CONFIG > GOALS & RULES sets, per customer and per project,
+  what the work is for (goals with targets), how it must be done (rules, optionally reviewed
+  on every task) and where code goes: "all code is pull requested to development, people
+  merge" is three settings. Every run's goal.md carries them, the Product Owner plans toward
+  the goals, and for dispatcher runs a git hook refuses pushes to protected branches and
+  `gh pr merge` is blocked when people merge. See `docs/workspace.md`.
+- **Email about agents.** Two new email events, *pull request opened* and *an agent reported
+  a failure*, and filters for which projects and which agents email you (CONFIG > Email).
+
+![CONFIG > GOALS & RULES: goals, rules, delivery and what every run gets](previews/goals-project-dark.png)
+
 ### New in 2.11
 
 - **Audit any agent.** OPS > AUDIT (or AUDIT on a Fleet card, or under a span in TRACE)

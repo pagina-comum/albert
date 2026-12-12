@@ -284,6 +284,122 @@ export function updateProject(cust, proj, patch = {}) {
   return out;
 }
 
+// --- goals and rules --------------------------------------------------------------------------
+//
+// Standing direction for every card: goals say what the work is for (the product owner plans
+// toward them), rules say how it must be done, and delivery says where code goes. A customer's
+// goals.json applies to all its projects; a project's adds to it, and its delivery settings
+// override the customer's. Rules marked `check` become a review gate on every task; delivery
+// is enforced by the dispatcher (_guard.mjs), not just asked for.
+
+export const MERGE_MODES = ["card", "human", "auto_on_signoff"];
+export const MAX_GOALS = 12;
+export const MAX_RULES = 20;
+export const DEFAULT_DELIVERY = { base_branch: null, merge: "card", require_pr: true, protected_branches: [] };
+
+const BRANCH_RE = /^[A-Za-z0-9._/-]+$/;
+const goalsFile = (cust, proj) => join(proj ? projectDir(cust, proj) : customerDir(cust), "goals.json");
+
+function cleanText(v, what, max) {
+  const t = String(v == null ? "" : v).replace(/\s+/g, " ").trim();
+  if (!t) return null;
+  if (t.length > max) throw new Error(`${what} is longer than ${max} characters`);
+  return t;
+}
+
+function cleanBranch(b, what) {
+  const t = String(b || "").trim();
+  if (!t) return null;
+  if (!BRANCH_RE.test(t) || t.startsWith("-") || t.includes("..")) throw new Error(`${what} must be a plain branch name`);
+  return t;
+}
+
+/** Validate a goals document: { goals: [{text, target?}], rules: [{text, check?}], delivery: {...} }. */
+export function validateGoals(input = {}) {
+  if (!input || typeof input !== "object" || Array.isArray(input)) throw new Error("goals must be an object");
+  const known = ["goals", "rules", "delivery"];
+  for (const k of Object.keys(input)) if (!known.includes(k)) throw new Error(`unknown goals field ${k}; known: ${known.join(", ")}`);
+  const asItems = (v) => (Array.isArray(v) ? v : typeof v === "string" ? v.split(/\r?\n/) : []);
+  const goals = [];
+  for (const g of asItems(input.goals)) {
+    const o = typeof g === "string" ? { text: g } : g || {};
+    const text = cleanText(o.text, "a goal", 300);
+    if (!text) continue;
+    const target = cleanText(o.target, "a goal's target", 120);
+    goals.push(target ? { text, target } : { text });
+  }
+  if (goals.length > MAX_GOALS) throw new Error(`at most ${MAX_GOALS} goals`);
+  const rules = [];
+  for (const r of asItems(input.rules)) {
+    const o = typeof r === "string" ? { text: r } : r || {};
+    const text = cleanText(o.text, "a rule", 300);
+    if (!text) continue;
+    rules.push(o.check === true || o.check === "true" ? { text, check: true } : { text });
+  }
+  if (rules.length > MAX_RULES) throw new Error(`at most ${MAX_RULES} rules`);
+  const d = input.delivery || {};
+  if (typeof d !== "object" || Array.isArray(d)) throw new Error("delivery must be an object");
+  const dk = ["base_branch", "merge", "require_pr", "protected_branches"];
+  for (const k of Object.keys(d)) if (!dk.includes(k)) throw new Error(`unknown delivery field ${k}; known: ${dk.join(", ")}`);
+  const delivery = {};
+  if (d.base_branch !== undefined) delivery.base_branch = cleanBranch(d.base_branch, "base_branch");
+  if (d.merge !== undefined && d.merge !== null && d.merge !== "") {
+    if (!MERGE_MODES.includes(d.merge)) throw new Error(`merge must be one of ${MERGE_MODES.join(", ")}`);
+    delivery.merge = d.merge;
+  }
+  if (d.require_pr !== undefined && d.require_pr !== null && d.require_pr !== "") delivery.require_pr = d.require_pr === true || d.require_pr === "true";
+  if (d.protected_branches !== undefined) {
+    const list = (Array.isArray(d.protected_branches) ? d.protected_branches : String(d.protected_branches || "").split(/[,\s]+/)).map((b) => cleanBranch(b, "a protected branch")).filter(Boolean);
+    if (list.length > 10) throw new Error("at most 10 protected branches");
+    delivery.protected_branches = [...new Set(list)];
+  }
+  return { goals, rules, delivery };
+}
+
+/** The goals document of a customer (proj omitted) or a project, as stored. */
+export function readGoals(cust, proj = null) {
+  if (proj ? !getProject(cust, proj) : !getCustomer(cust)) throw new Error(proj ? `no such project: ${cust}/${proj}` : `no such customer: ${cust}`);
+  const raw = readJsonOr(goalsFile(cust, proj), null);
+  try {
+    return raw ? validateGoals({ goals: raw.goals, rules: raw.rules, delivery: raw.delivery }) : { goals: [], rules: [], delivery: {} };
+  } catch {
+    // a hand-edited file with a mistake reads as empty rather than stopping every run
+    return { goals: [], rules: [], delivery: {} };
+  }
+}
+
+/** Replace a customer's or project's goals document (validated first). */
+export function setGoals(cust, proj, input) {
+  readGoals(cust, proj);
+  const doc = validateGoals(input);
+  writeJsonAtomic(goalsFile(cust, proj), { ...doc, updated: new Date().toISOString() });
+  return doc;
+}
+
+/**
+ * What applies to one project: the customer's goals and rules, then the project's, and
+ * delivery with project over customer over defaults. The base branch is the project's own
+ * base_branch when it has one. With require_pr, the base branch is always protected: work
+ * reaches it only through a pull request.
+ */
+export function effectiveGoals(cust, proj) {
+  const project = getProject(cust, proj);
+  if (!project) throw new Error(`no such project: ${cust}/${proj}`);
+  const c = readGoals(cust);
+  const p = readGoals(cust, proj);
+  const tag = (scope) => (x) => ({ ...x, scope });
+  const delivery = { ...DEFAULT_DELIVERY, ...c.delivery, ...p.delivery };
+  delivery.base_branch = project.base_branch || p.delivery.base_branch || c.delivery.base_branch || null;
+  const prot = [...(c.delivery.protected_branches || []), ...(p.delivery.protected_branches || [])];
+  if (delivery.require_pr && delivery.base_branch) prot.unshift(delivery.base_branch);
+  delivery.protected_branches = [...new Set(prot)];
+  return {
+    goals: [...c.goals.map(tag("customer")), ...p.goals.map(tag("project"))],
+    rules: [...c.rules.map(tag("customer")), ...p.rules.map(tag("project"))],
+    delivery,
+  };
+}
+
 // --- spend controls -------------------------------------------------------------------------
 //
 // Pause switches and weekly budgets the dispatcher checks before it starts a card
@@ -586,6 +702,7 @@ export function projectBrief(cust, proj) {
     customer: { id: cust, name: customer.name || cust, timezone: customer.timezone || null, allowed_hours: customer.allowed_hours || null, week_token_budget: customer.week_token_budget || null, conventions: customer.conventions || null },
     project: { id: proj, name: project.name || proj, path: project.path || null, base_branch: project.base_branch || null },
     roles: { allowed_roles: roles.allowed_roles, model_cap: roles.model_cap, wip: roles.wip },
+    goals: effectiveGoals(cust, proj),
     counts,
     cards: board.cards.map((c) => ({
       id: c.id, title: c.title, column: c.column, role: c.role || null, model: c.model || null, priority: c.priority,
@@ -1029,17 +1146,32 @@ export function addTrigger(cust, proj, input) {
  * then the card, then the initiator rule: a run nobody typed (schedule or event) never merges
  * or deploys unless the project explicitly relaxes that (open.bot's `initiator` in policy).
  */
-export function renderGoalMd(card, { customer, project, roles, now = new Date() }) {
+/**
+ * The policy a card's run gets: the card's own, then the project's merge mode (humans merge,
+ * merge on sign-off, or leave it to the card), then the initiator rule.
+ */
+export function cardPolicy(card, { roles, goals } = {}) {
   const r = roles || DEFAULT_ROLES;
   const policy = { ...card.policy };
+  const dlv = goals?.delivery || DEFAULT_DELIVERY;
+  if (dlv.merge === "human") policy.merge_policy = "none";
+  else if (dlv.merge === "auto_on_signoff") policy.merge_policy = "auto_on_signoff";
   const unattended = card.initiator && card.initiator !== "human";
   if (unattended && !r.relax_for_schedule) {
     policy.merge_policy = "none";
     policy.allow_deploy = false;
   }
+  return policy;
+}
+
+export function renderGoalMd(card, { customer, project, roles, goals = null, now = new Date() }) {
+  const r = roles || DEFAULT_ROLES;
+  const g = goals || { goals: [], rules: [], delivery: { ...DEFAULT_DELIVERY } };
+  const dlv = g.delivery || DEFAULT_DELIVERY;
+  const policy = cardPolicy(card, { roles: r, goals: g });
   const wallHours = Number(r.budget?.wall_hours_per_run) || 24;
   const telemetry = card.telemetry || r.telemetry || "summaries";
-  const baseBranch = policy.base_branch || project?.base_branch || null;
+  const baseBranch = (dlv.require_pr && dlv.base_branch) || policy.base_branch || project?.base_branch || dlv.base_branch || null;
   const lines = [
     `# Goal: ${card.title}`,
     "",
@@ -1055,6 +1187,8 @@ export function renderGoalMd(card, { customer, project, roles, now = new Date() 
     `stop_after: ${policy.stop_after || "none"}`,
   ];
   if (baseBranch) lines.push(`base_branch: ${baseBranch}`);
+  if (dlv.require_pr) lines.push("require_pr: true");
+  if ((dlv.protected_branches || []).length) lines.push(`protected_branches: ${dlv.protected_branches.join(", ")}`);
   lines.push(
     `telemetry: ${telemetry}`,
     `initiator: ${card.initiator || "human"}`,
@@ -1071,8 +1205,21 @@ export function renderGoalMd(card, { customer, project, roles, now = new Date() 
   if (card.model) lines.push(`preferred_model: ${card.model}`);
   if (card.role) lines.push(`preferred_role: ${card.role}`);
   if ((card.depends_on || []).length) lines.push(`builds_on: ${card.depends_on.join(", ")} (done cards on this board; their merged work is the starting point)`);
-  if ((r.extra_gates || []).length) lines.push(`extra_gates: ${r.extra_gates.join(", ")}`);
+  // rules marked `check` are reviewed on every task, as explicit criteria (commas would split them)
+  const ruleGates = (g.rules || []).filter((x) => x.check).map((x) => x.text.replace(/,/g, ";"));
+  const gates = [...(r.extra_gates || []), ...ruleGates];
+  if (gates.length) lines.push(`extra_gates: ${gates.join(", ")}`);
   if ((r.tool_denylist || []).length) lines.push(`tool_denylist: ${r.tool_denylist.join(", ")}`);
+  if ((g.goals || []).length) {
+    lines.push("", "## Goals", "What this work is for. Prefer the approach that serves them; never trade a rule for a goal.");
+    for (const x of g.goals) lines.push(`- ${x.text}${x.target ? ` (target: ${x.target})` : ""}`);
+  }
+  if ((g.rules || []).length || dlv.require_pr) {
+    lines.push("", "## Rules", "Hard constraints on every task. A diff that breaks one is a FAIL, whatever else it does.");
+    if (dlv.require_pr && baseBranch) lines.push(`- All code reaches ${baseBranch} through a pull request against ${baseBranch}; never push to ${(dlv.protected_branches || [baseBranch]).join(", ")} directly.`);
+    if (policy.merge_policy === "none" && dlv.merge === "human") lines.push("- Pull requests are merged by a person, never by the run.");
+    for (const x of g.rules || []) lines.push(`- ${x.text}${x.check ? " [checked on every task]" : ""}`);
+  }
   if (customer?.conventions) lines.push("", "## Customer conventions", customer.conventions);
   lines.push(
     "",
@@ -1147,12 +1294,17 @@ const HELP = `usage: node _workspace.mjs <command> ...
   look get [<agent>]
   look set <agent> [--body B] [--eyes E] [--accessory A] [--color C] [--style soft|flat]    see _looks.mjs
   look reset <agent>
+  goals get <cust> [<proj>]                      stored goals; with a project, also --effective
+  goals set <cust> [<proj>] [--goal TEXT]... [--rule TEXT]... [--check-rule TEXT]... [--base-branch B]
+            [--merge card|human|auto_on_signoff] [--require-pr true|false] [--protect B1,B2] [--clear]
   spend set <cust> [<proj>] [--pause "reason"] [--resume] [--week-tokens N] [--week-cost USD]   budgets and pause; empty value clears
   integration get <cust> <proj>
   integration set <cust> <proj> github [--repository owner/name] [--labels albert] [--enabled true] [--write_back true] [--close_on_done false]
   integration set <cust> <proj> clickup [--list_id ID] [--tags albert] [--enabled true] [--write_back true] [--done_status complete]
   integration sync <cust> <proj>                         ask the runner to sync now (tokens come from its GH_TOKEN, CLICKUP_TOKEN)
   init-demo`;
+
+const REPEATABLE = new Set(["goal", "rule", "check_rule"]);
 
 function parseArgs(argv) {
   const pos = [];
@@ -1162,8 +1314,10 @@ function parseArgs(argv) {
     if (a.startsWith("--")) {
       const key = a.slice(2).replace(/-/g, "_");
       const next = argv[i + 1];
-      if (next === undefined || next.startsWith("--")) flags[key] = "true";
-      else flags[key] = argv[++i];
+      const val = next === undefined || next.startsWith("--") ? "true" : argv[++i];
+      // goals and rules may be given more than once
+      if (REPEATABLE.has(key)) flags[key] = [...(flags[key] || []), val];
+      else flags[key] = val;
     } else pos.push(a);
   }
   return { pos, flags };
@@ -1219,7 +1373,7 @@ export function cli(argv, out = (o) => process.stdout.write((typeof o === "strin
       need(3);
       const card = getCard(pos[0], pos[1], pos[2]);
       if (!card) throw new Error(`no such card ${pos[2]}`);
-      return out(renderGoalMd(card, { customer: getCustomer(pos[0]), project: getProject(pos[0], pos[1]), roles: readRoles(pos[0], pos[1]) }));
+      return out(renderGoalMd(card, { customer: getCustomer(pos[0]), project: getProject(pos[0], pos[1]), roles: readRoles(pos[0], pos[1]), goals: effectiveGoals(pos[0], pos[1]) }));
     }
     case "schedule add": need(2); return out(addSchedule(pos[0], pos[1], cardInput(flags)));
     case "schedule pause": need(3); return out(setScheduleEnabled(pos[0], pos[1], pos[2], false, flags.reason || "paused by user"));
@@ -1236,6 +1390,26 @@ export function cli(argv, out = (o) => process.stdout.write((typeof o === "strin
     case "look get": return out(pos[0] ? readLooks()[pos[0]] || null : readLooks());
     case "look set": need(1); return out(setLook(pos[0], { ...(flags.body ? { body: flags.body } : {}), ...(flags.eyes ? { eyes: flags.eyes } : {}), ...(flags.accessory ? { accessory: flags.accessory } : {}), ...(flags.color ? { color: flags.color } : {}), ...(flags.style ? { style: flags.style } : {}) }));
     case "look reset": need(1); return out(setLook(pos[0], null));
+    case "goals get": {
+      need(1);
+      if (pos[1] && flags.effective) return out(effectiveGoals(pos[0], pos[1]));
+      return out(readGoals(pos[0], pos[1] || null));
+    }
+    case "goals set": {
+      need(1);
+      const cur = flags.clear ? { goals: [], rules: [], delivery: {} } : readGoals(pos[0], pos[1] || null);
+      const many = (v) => (v === undefined ? [] : Array.isArray(v) ? v : [v]);
+      const next = {
+        goals: [...cur.goals, ...many(flags.goal).map((text) => ({ text: String(text) }))],
+        rules: [...cur.rules, ...many(flags.rule).map((text) => ({ text: String(text) })), ...many(flags.check_rule).map((text) => ({ text: String(text), check: true }))],
+        delivery: { ...cur.delivery },
+      };
+      if (flags.base_branch !== undefined) next.delivery.base_branch = flags.base_branch;
+      if (flags.merge !== undefined) next.delivery.merge = flags.merge;
+      if (flags.require_pr !== undefined) next.delivery.require_pr = flags.require_pr;
+      if (flags.protect !== undefined) next.delivery.protected_branches = flags.protect;
+      return out(setGoals(pos[0], pos[1] || null, next));
+    }
     case "spend set": {
       need(1);
       const patch = {};

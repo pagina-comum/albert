@@ -34,7 +34,8 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { readJsonOr, updateJson } from "./_store.mjs";
+import { readJsonOr, runDir, updateJson } from "./_store.mjs";
+import { parseEvents } from "./_trace.mjs";
 import { fetchNew, isAddress, parseMessage, sendMail, stripQuoted } from "./_mail.mjs";
 import * as I from "./_instruct.mjs";
 import * as W from "./_workspace.mjs";
@@ -46,7 +47,9 @@ const BRAND = brandFromEnv();
 // a rename still land on their card.
 const TAGS = tagAlternation(BRAND);
 
-export const EVENT_KINDS = ["needs_you", "card_done", "card_blocked", "sleeping", "budget", "sync_error", "instruction", "digest"];
+export const EVENT_KINDS = ["needs_you", "card_done", "card_blocked", "pr_opened", "agent_fail", "sleeping", "budget", "sync_error", "instruction", "digest"];
+// Kinds that come from what one agent did, so the agent filter applies to them.
+export const AGENT_KINDS = new Set(["agent_fail", "pr_opened"]);
 const FEED_KEEP = 400;
 const SEEN_DAYS = 21;
 const MAX_ATTEMPTS = 3;
@@ -57,7 +60,10 @@ export const DEFAULT_SETTINGS = {
   email: {
     enabled: false,
     to: [],
-    events: { needs_you: true, card_done: true, card_blocked: true, sleeping: false, budget: true, sync_error: true, instruction: true, digest: true },
+    events: { needs_you: true, card_done: true, card_blocked: true, pr_opened: true, agent_fail: false, sleeping: false, budget: true, sync_error: true, instruction: true, digest: true },
+    // empty means every project and every agent; otherwise only these get email
+    projects: [],
+    agents: [],
     digest_hour: 8,
     timezone: "UTC",
   },
@@ -116,6 +122,21 @@ export function setSettings(patch = {}) {
       throw new Error(`unknown time zone ${e.timezone}`);
     }
     cur.email.timezone = String(e.timezone);
+  }
+  if (e.projects !== undefined) {
+    const list = (Array.isArray(e.projects) ? e.projects : String(e.projects || "").split(/[,\s]+/)).map((x) => String(x).trim()).filter(Boolean);
+    for (const x of list) {
+      const [c, pr, extra] = x.split("/");
+      if (!c || !pr || extra !== undefined || !W.getProject(c, pr)) throw new Error(`no such project: ${x} (write customer/project)`);
+    }
+    if (list.length > 50) throw new Error("at most 50 projects");
+    cur.email.projects = [...new Set(list)];
+  }
+  if (e.agents !== undefined) {
+    const list = (Array.isArray(e.agents) ? e.agents : String(e.agents || "").split(/[,\s]+/)).map((x) => canonAgent(String(x).trim())).filter(Boolean);
+    for (const x of list) if (!/^[A-Za-z0-9._-]{1,80}$/.test(x)) throw new Error(`not an agent name: ${x}`);
+    if (list.length > 50) throw new Error("at most 50 agents");
+    cur.email.agents = [...new Set(list)];
   }
   if (n.enabled !== undefined) cur.inbound.enabled = n.enabled === true || n.enabled === "true";
   if (n.allow_from !== undefined) cur.inbound.allow_from = addrList(n.allow_from, 20);
@@ -246,9 +267,19 @@ function saveFeed(fn) {
   return out;
 }
 
-function emailWanted(settings, kind) {
+// The orchestrator writes events as controller or chief; people know it by one name.
+const canonAgent = (a) => (["controller", "chief", "orchestrator"].includes(a) ? "albert" : a);
+
+/** Whether a feed item should also be emailed: the kind is on, and it is in scope. */
+export function emailWanted(settings, kind, ref = null) {
   if (kind === "test") return true;
-  return !!(settings.email.enabled && settings.email.events[kind]);
+  const e = settings.email;
+  if (!(e.enabled && e.events[kind])) return false;
+  const projects = e.projects || [];
+  if (projects.length && ref?.customer && ref?.project && !projects.includes(`${ref.customer}/${ref.project}`)) return false;
+  const agents = e.agents || [];
+  if (agents.length && AGENT_KINDS.has(kind) && ref?.agent && !agents.includes(ref.agent)) return false;
+  return true;
 }
 
 function enqueue(events, settings) {
@@ -264,7 +295,7 @@ function enqueue(events, settings) {
         title: String(ev.title).slice(0, 200),
         text: String(ev.text || "").slice(0, 6000),
         ref: ev.ref || null,
-        email: emailWanted(settings, ev.kind) ? "queued" : "off",
+        email: emailWanted(settings, ev.kind, ev.ref) ? "queued" : "off",
         attempts: 0,
       };
       items.push(item);
@@ -405,6 +436,7 @@ export function detect({ now = Date.now(), config = mailConfigFromEnv() } = {}) 
         });
       }
     }
+    for (const ev of runEvents(p, board, where, now, config)) out.push(ev);
     const integ = W.readIntegrations(p.customer, p.id);
     for (const k of W.INTEGRATIONS) {
       const last = integ.last_sync?.[k];
@@ -427,6 +459,54 @@ export function detect({ now = Date.now(), config = mailConfigFromEnv() } = {}) 
       ref: { instruction: it.id },
       text: `An email from ${it.from} arrived as an instruction and waits for you on the console's Home:\n\n${it.text.slice(0, 1500)}\n\nAccept it there (choose the project) or reject it.\nConsole: ${config.consoleUrl}/`,
     });
+  }
+  return out;
+}
+
+const FAIL_RE = /\bFAIL\b/;
+const RESULT_TYPE = /(\.result|^verdict|\.verdict)$/;
+
+/**
+ * What agents did in this project's recent runs: a pull request opened, and an agent's work
+ * that failed (a FAIL verdict or a span that ended in failure). Only the last runs of each
+ * card are read, and only their recent events.
+ */
+function runEvents(p, board, where, now, config) {
+  const out = [];
+  const runs = new Map();
+  for (const card of board.cards || []) {
+    for (const id of [...(card.run_ids || []).slice(-2), card.active_run_id]) if (id) runs.set(id, card);
+  }
+  for (const [runId, card] of runs) {
+    let text = "";
+    try {
+      text = readFileSync(join(runDir(runId), "events.jsonl"), "utf8");
+    } catch {
+      continue;
+    }
+    for (const e of parseEvents(text)) {
+      const ts = Date.parse(e.ts || "");
+      if (!(now - ts < RECENT_MS)) continue;
+      const agent = canonAgent(String(e.actor || ""));
+      const ref = { customer: p.customer, project: p.id, card: card.id, run: runId, agent };
+      if (e.type === "pr.opened") {
+        out.push({
+          kind: "pr_opened",
+          key: `pr:${runId}:${e.ts}`,
+          title: `Pull request opened: ${card.title}`,
+          ref,
+          text: `${card.id} in ${where} opened a pull request${e.target && e.target !== "run" ? ` against ${e.target}` : ""}.\n\n${e.summary || ""}\n\nCard: ${card.title}\nRun: ${runId}\nConsole: ${cardLink(config, p.customer, p.id)}`,
+        });
+      } else if ((e.phase === "end" && e.span_status === "fail") || (e.phase !== "end" && RESULT_TYPE.test(String(e.type)) && FAIL_RE.test(String(e.summary || "")))) {
+        out.push({
+          kind: "agent_fail",
+          key: `fail:${runId}:${e.span_id || ""}:${e.ts}:${agent}`,
+          title: `${agent} reported a failure: ${card.title}`,
+          ref,
+          text: `${agent} reported a failure in ${card.id} (${where}).\n\n${e.summary || e.type}${e.task_id ? `\nTask: ${e.task_id}` : ""}\n\nThe run retries or escalates on its own; this is for your information. Audit the agent in the console (OPS > AUDIT).\nRun: ${runId}\nConsole: ${cardLink(config, p.customer, p.id)}`,
+        });
+      }
+    }
   }
   return out;
 }
@@ -643,6 +723,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
     else if (cmd === "settings") {
       // settings [--email on|off] [--to a,b] [--events needs_you,digest] [--digest-hour 8]
       //          [--timezone Europe/Lisbon] [--inbound on|off] [--allow-from a,b]
+      //          [--projects acme/store,acme/widgets] [--agents loop-qa,code-reviewer]  (empty: all)
       const f = {};
       for (let i = 3; i < process.argv.length; i++) {
         const k = process.argv[i];
@@ -658,6 +739,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
       }
       if ("digest-hour" in f) email.digest_hour = Number(f["digest-hour"]);
       if ("timezone" in f) email.timezone = f.timezone;
+      if ("projects" in f) email.projects = f.projects === "on" ? [] : f.projects;
+      if ("agents" in f) email.agents = f.agents === "on" ? [] : f.agents;
       if ("inbound" in f) inbound.enabled = on(f.inbound);
       if ("allow-from" in f) inbound.allow_from = f["allow-from"];
       const patch = {};

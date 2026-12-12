@@ -45,7 +45,7 @@
   ];
   const KIND = {
     needs_you: 'NEEDS YOU', card_done: 'DONE', card_blocked: 'BLOCKED', sleeping: 'LIMIT', budget: 'BUDGET',
-    sync_error: 'SYNC', instruction: 'INSTRUCTION', digest: 'DIGEST', test: 'TEST',
+    sync_error: 'SYNC', instruction: 'INSTRUCTION', digest: 'DIGEST', test: 'TEST', pr_opened: 'PR', agent_fail: 'AGENT FAIL',
   };
 
   async function load() {
@@ -552,7 +552,7 @@
     f.append(check('Email me notifications', () => s.email.enabled, (v) => { s.email.enabled = v; }));
     f.append(text('Send to', s.email.to.join(', '), (v) => { s.email.to = v; }, 'you@example.com, team@example.com'));
     const evs = el('div', 'home-events');
-    const names = { needs_you: 'needs you', card_done: 'card done', card_blocked: 'card blocked', sleeping: 'usage limit', budget: 'budget reached', sync_error: 'sync failing', instruction: 'email instruction waiting', digest: 'daily digest' };
+    const names = { needs_you: 'needs you', card_done: 'card done', card_blocked: 'card blocked', pr_opened: 'pull request opened', agent_fail: 'an agent reported a failure', sleeping: 'usage limit', budget: 'budget reached', sync_error: 'sync failing', instruction: 'email instruction waiting', digest: 'daily digest' };
     for (const [k, label] of Object.entries(names)) evs.append(check(label, () => s.email.events[k], (v) => { s.email.events[k] = v; }));
     f.append(evs);
     const row = el('div', 'home-form-row');

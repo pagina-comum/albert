@@ -52,6 +52,7 @@ import { syncDue } from "./_integrations.mjs";
 import { mailTick } from "./_notify.mjs";
 import { createProductDesk } from "./_product.mjs";
 import { pushOtlp } from "./_trace.mjs";
+import { guardFor, prepareGuard } from "./_guard.mjs";
 import * as W from "./_workspace.mjs";
 
 const TERMINAL = new Set(["done", "converged", "stuck", "budget_exhausted", "failed", "stopped"]);
@@ -424,12 +425,15 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
 
   function ctxFor(p, card) {
     const roles = W.readRoles(p.customer, p.id);
+    let goals = null;
+    try { goals = W.effectiveGoals(p.customer, p.id); } catch { /* project gone */ }
     return {
       customer: p.customer,
       project: p.id,
       card: card.id,
       cwd: W.projectPath(p),
       telemetry: card.telemetry || roles.telemetry || "summaries",
+      guard: goals ? guardFor(goals, W.cardPolicy(card, { roles, goals })) : null,
     };
   }
 
@@ -480,7 +484,7 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
     if (!claimed) return;
     const fresh = W.getCard(p.customer, p.id, card.id);
     registerRun(runId, { projectPath: cwd, status: "queued", card: `${p.customer}/${p.id}/${card.id}` });
-    writeTextAtomic(join(runDir(runId), "goal.md"), W.renderGoalMd(fresh, { customer, project: p, roles, now: new Date(now()) }));
+    writeTextAtomic(join(runDir(runId), "goal.md"), W.renderGoalMd(fresh, { customer, project: p, roles, goals: W.effectiveGoals(p.customer, p.id), now: new Date(now()) }));
     writeJsonAtomic(join(runDir(runId), "card.json"), { customer: p.customer, project: p.id, card: fresh });
     appendRunEvent(runId, { type: "run.queued", actor: "dispatcher", target: "run", summary: `card ${card.id}: ${card.title}`.slice(0, 200) });
     Object.assign(runInfo(runId), { customer: p.customer, project: p.id, card: card.id, started_at: new Date(now()).toISOString() });
@@ -674,7 +678,15 @@ function defaultSpawn(ctx, config, log, onStreamEvent) {
   const prompt = ctx.kind === "init"
     ? `/albert --card ${ctx.customer}/${ctx.project}/${ctx.card} --run-id ${ctx.runId} --project ${ctx.cwd} --driver dispatcher`
     : `/albert --resume ${ctx.runId} --driver dispatcher`;
-  const args = ["-p", prompt, "--output-format", "stream-json", "--verbose", "--permission-mode", config.permissionMode, ...config.claudeArgs];
+  // The project's delivery rules (protected branches, people merge) enforced for this process.
+  let guard = null;
+  try {
+    guard = prepareGuard(runDir(ctx.runId), ctx.cwd, ctx.guard);
+  } catch (e) {
+    log(`${ctx.runId}: delivery guard not installed: ${e.message}`);
+  }
+  const deny = guard && guard.disallowed.length ? ["--disallowedTools", ...guard.disallowed] : [];
+  const args = ["-p", prompt, "--output-format", "stream-json", "--verbose", ...deny, "--permission-mode", config.permissionMode, ...config.claudeArgs];
   const dir = join(runDir(ctx.runId), "stream");
   mkdirSync(dir, { recursive: true });
   const out = createWriteStream(join(dir, `wake-${String(ctx.wake).padStart(4, "0")}.jsonl`));
@@ -682,7 +694,7 @@ function defaultSpawn(ctx, config, log, onStreamEvent) {
   let tail = "";
   const proc = nodeSpawn(config.claudeBin, args, {
     cwd: ctx.cwd,
-    env: { ...process.env, ALBERT_DRIVER: "dispatcher", ALBERT_RUN_ID: ctx.runId, ALBERT_TELEMETRY: ctx.telemetry || "summaries" },
+    env: { ...process.env, ...(guard ? guard.env : {}), ALBERT_DRIVER: "dispatcher", ALBERT_RUN_ID: ctx.runId, ALBERT_TELEMETRY: ctx.telemetry || "summaries" },
     stdio: ["ignore", "pipe", "pipe"],
   });
   const keep = (line) => {

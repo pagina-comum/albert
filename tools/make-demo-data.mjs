@@ -727,6 +727,20 @@ function demoBackgroundPng(w, h) {
   // Integrations for the board chip and the imported-card badges: the shop pulls labeled
   // GitHub issues, the Globex site pulls tagged ClickUp tasks. The cards are written the way
   // _integrations.mjs writes them, so the demo needs no network.
+  // Standing direction: Acme wants every change through a pull request to develop, merged
+  // by a person; the store project adds its own goals and a rule checked on every task.
+  if (W.setGoals) {
+    W.setGoals('acme', null, {
+      goals: [{ text: 'Every storefront page passes WCAG AA' }],
+      rules: [{ text: 'Conventional commits' }, { text: 'No new runtime dependencies without a note in the pull request' }],
+      delivery: { base_branch: 'develop', merge: 'human', require_pr: true, protected_branches: ['main'] },
+    });
+    W.setGoals('acme', 'store', {
+      goals: [{ text: 'One-page checkout live', target: 'by 31 March' }, { text: 'Checkout p95 under 300 ms', target: '300 ms' }],
+      rules: [{ text: 'Every API change ships with a contract test', check: true }],
+      delivery: {},
+    });
+  }
   W.setIntegration('acme', 'store', 'github', { enabled: true, repository: 'acme/store', labels: ['albert'], close_on_done: true });
   W.recordSync('acme', 'store', 'github', { ok: true, imported: 2, written: 1 });
   W.addCard('acme', 'store', {

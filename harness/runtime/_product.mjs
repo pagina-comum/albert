@@ -87,6 +87,7 @@ export function poPrompt({ customer, project, text, mode = "auto", brief = W.pro
     "",
     `## Project ${brief.customer.name} / ${brief.project.name} (${customer}/${project})`,
     brief.customer.conventions ? `Customer conventions: ${typeof brief.customer.conventions === "string" ? brief.customer.conventions : JSON.stringify(brief.customer.conventions)}` : "",
+    ...goalLines(brief.goals),
     `Roles on this project: ${(brief.roles.allowed_roles || []).join(", ") || "none listed"}`,
     "Open cards (do not duplicate them):",
     board,
@@ -94,6 +95,23 @@ export function poPrompt({ customer, project, text, mode = "auto", brief = W.pro
     "## The message",
     text,
   ].filter((x) => x !== null).join("\n");
+}
+
+// The project's goals steer what the product owner proposes; its rules bound how.
+function goalLines(g) {
+  if (!g) return [];
+  const out = [];
+  if ((g.goals || []).length) {
+    out.push("Project goals (propose cards that move these forward, and say which in the goal):");
+    for (const x of g.goals) out.push(`- ${x.text}${x.target ? ` (target: ${x.target})` : ""}`);
+  }
+  if ((g.rules || []).length) {
+    out.push("Project rules (every card must respect them; never propose one that breaks a rule):");
+    for (const x of g.rules) out.push(`- ${x.text}`);
+  }
+  const d = g.delivery || {};
+  if (d.base_branch) out.push(`Delivery: code goes to ${d.base_branch}${d.require_pr ? " through pull requests only" : ""}${d.merge === "human" ? "; people merge" : ""}.`);
+  return out;
 }
 
 /** The JSON object in the model's answer: a fenced block, or the outermost braces. */
