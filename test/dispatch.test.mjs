@@ -194,10 +194,22 @@ test("webhook server: 403 without the secret, 202 and a ready card with it", asy
   try {
     setup(sb);
     const { id: trigId, secret } = W.addTrigger("acme", "store", { kind: "webhook", title: "alert" });
-    const port = 40000 + Math.floor(Math.random() * 20000);
-    const d = D.createDispatcher({ config: { ...config, hookPort: port }, spawnRun: stubSpawner([]), log: () => {} });
-    const server = d.startHookServer();
-    await new Promise((r) => server.once("listening", r));
+    // A random high port can fall in a range Windows reserves (Hyper-V, WinNAT), where listen
+    // fails with EACCES; the server only logs that, so wait for either outcome and try again.
+    let server = null;
+    let port = 0;
+    for (let attempt = 0; attempt < 8 && !server; attempt++) {
+      port = 20000 + Math.floor(Math.random() * 20000);
+      const d = D.createDispatcher({ config: { ...config, hookPort: port }, spawnRun: stubSpawner([]), log: () => {} });
+      const s = d.startHookServer();
+      const up = await new Promise((r) => {
+        s.once("listening", () => r(true));
+        s.once("error", () => r(false));
+      });
+      if (up) server = s;
+      else s.close();
+    }
+    assert.ok(server, "no free port for the webhook server");
     const url = `http://127.0.0.1:${port}/hook/acme/store/${trigId}`;
     const bad = await fetch(url, { method: "POST", body: "x", headers: { "X-Albert-Secret": "nope" } });
     assert.equal(bad.status, 403);
