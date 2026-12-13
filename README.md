@@ -18,6 +18,8 @@
   <img src="https://img.shields.io/badge/CSS3-1572B6?logo=css3&logoColor=white" alt="CSS3">
 </p>
 
+**New here?** Jump to [Install and use](#install-and-use): setup, giving the team work, email examples, webhooks and integrations.
+
 **Give Claude Code a goal and walk away. A roster of specialized agents plans it, splits
 the work, builds it in parallel, reviews and QAs its own output, and merges when the
 critics sign off, while a live high tech HUD shows you every agent as it works.**
@@ -457,6 +459,312 @@ To remove everything:
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\uninstall.ps1
 ```
+
+---
+
+## Install and use
+
+A step-by-step guide from an empty machine to a team that takes work by email, webhook,
+GitHub or ClickUp. It uses Docker Desktop, which is the recommended setup on Windows, macOS
+and Linux. Every command below works the same without Docker: replace
+`docker compose exec runner albert` with `node ~/.claude/agent-runs/_cli.mjs`.
+
+### 1. Install
+
+You need **Docker Desktop** (or Docker Engine with Compose), **git**, and a **Claude**
+subscription or API key.
+
+```bash
+git clone https://github.com/Sdraugel/albert.git amalia
+cd amalia
+cp .env.example .env
+```
+
+Edit `.env`. Only the first two lines are required:
+
+| Setting | What to put there |
+|---|---|
+| `ALBERT_PROJECTS_HOST_DIR` | The folder that holds your project checkouts, for example `C:/Users/you/source` (forward slashes on Windows) or `/Users/you/code`. |
+| `CLAUDE_CODE_OAUTH_TOKEN` | Run `claude setup-token` on your machine and paste the token. Recommended on every OS and the only option on macOS. Alternatives: leave it empty to mount your `~/.claude` login, or set `ANTHROPIC_API_KEY` for pay-as-you-go. |
+| `GH_TOKEN` | Optional. A fine-grained GitHub token for the repositories in that folder (Contents, Pull requests, Issues: read and write), so runs can push branches, open pull requests and work with issues. |
+| `CLICKUP_TOKEN` | Optional. A ClickUp personal token (ClickUp, Settings, Apps) for importing tasks and publishing to ClickUp Docs. |
+| `ALBERT_GMAIL_ADDRESS`, `ALBERT_GMAIL_APP_PASSWORD` | Optional. Email in both directions (section 4). |
+
+Start it:
+
+```bash
+docker compose up -d                 # console + runner
+docker compose logs -f runner        # wait for "auth = oauth-token" and "dispatcher up"
+```
+
+Open **http://127.0.0.1:4400**. Optional extras are Compose profiles:
+
+| Command | Adds |
+|---|---|
+| `docker compose --profile demo up -d demo` | The console with sample data on http://127.0.0.1:4499, no login needed. Good for a first look. |
+| `docker compose --profile chat up -d` | Amalia Chat on http://127.0.0.1:4401 (the CHAT button in the console). |
+| `docker compose --profile ollama up -d` | Ollama for the small background jobs (section 8). |
+| `docker compose --profile otel up -d` | Tempo and Grafana on http://127.0.0.1:3000 for traces. |
+
+Every port is published on `127.0.0.1` only. To update later: `git pull` and
+`docker compose up -d --build`.
+
+### 2. Add a customer and a project
+
+In the console open **CONFIG > CUSTOMERS > + NEW CUSTOMER**, then **CONFIG > PROJECTS >
++ NEW PROJECT** and pick the project's folder. Or from the command line:
+
+```bash
+alias albert='docker compose exec runner albert'
+
+albert ws customer add acme --name "Acme Corp" --timezone Europe/Lisbon --allowed-hours 08:00-20:00 --days 1-5
+albert ws project add acme shop --path shop          # = $ALBERT_PROJECTS_HOST_DIR/shop
+albert ws roles set acme shop --json '{"allowed_roles":["worker","designer","documenter"],"model_cap":"sonnet"}'
+```
+
+Allowed hours and days limit when the runner may start work for that customer; leave them
+out for any time. The project's roles decide which agents may work on it.
+
+Then set the goals and rules every run follows (**CONFIG > GOALS & RULES**):
+
+```bash
+albert ws goals set acme shop \
+  --goal "One-page checkout live by 31 March" \
+  --rule "Conventional commits" \
+  --check-rule "Every API change ships with a contract test" \
+  --base-branch develop --merge human --require-pr true --protect main
+```
+
+`--merge human` means pull requests wait for you; `auto_on_signoff` lets the team merge
+once code review and QA pass. Pushes to protected branches are refused in runs the runner
+starts.
+
+### 3. Give the team work
+
+Pick whichever is closest to hand. All of them end up as cards on the project's board.
+
+| Where | How |
+|---|---|
+| **HOME** | Type in INSTRUCT AMALIA, pick the project, and choose "add to BACKLOG", "start now", or "ask the Product Owner to plan it". |
+| **BOARD** | The + at the top of BACKLOG or READY; choose a role, model and priority, or leave them to the Project Manager. |
+| **OFFICE** | Click a team's room and write in the team chat; `@designer ...` goes to one agent, `@po ...` to the Product Owner. |
+| **Chat** | `@po let shoppers save their carts` plans a backlog; `@pm start the cart cards` assigns and starts them. |
+| **Command line** | `albert run "Add a health endpoint with build info" --project shop` |
+| **Email** | See below. |
+| **GitHub, ClickUp, webhooks** | See sections 5 and 6. |
+
+A card moves READY, IN PROGRESS, REVIEW, then DONE or NEEDS YOU. Cards in BACKLOG wait
+until you or the Project Manager move them to READY. Recurring work is a schedule:
+
+```bash
+albert ws schedule add acme shop --cron "30 7 * * 1-5" --title "Morning dependency audit" \
+  --goal "Run the audit and open a PR for safe bumps"
+```
+
+### 4. Email
+
+**Turn it on.** With Gmail you need only your address and an app password:
+
+1. Turn on 2-Step Verification at https://myaccount.google.com/security.
+2. Create an app password at https://myaccount.google.com/apppasswords and put it in `.env`
+   with your address:
+   ```bash
+   ALBERT_GMAIL_ADDRESS=you@gmail.com
+   ALBERT_GMAIL_APP_PASSWORD=abcd efgh ijkl mnop
+   ```
+3. `docker compose up -d runner`, then in **CONFIG > EMAIL** tick "Email me
+   notifications", add your address, choose the events, turn on "Read the mailbox" if you
+   want to send work by email, and press **SEND TEST EMAIL**.
+
+Amalia sends from your address and asks for replies at `you+albert@gmail.com`. It reads only
+mail sent to that `+albert` address, so the rest of your inbox is never touched. Any other
+provider works with the `ALBERT_SMTP_*` and `ALBERT_IMAP_*` settings instead. Only mail from
+your notification recipients (or the "allowed senders" list) is read.
+
+**Send new work.** Email `you+albert@gmail.com` and name the project in the subject:
+
+| Subject | What it becomes |
+|---|---|
+| `[amalia acme/shop] Add a sitemap with every product page` | A BACKLOG card. The subject is its title, the body its goal. |
+| `[amalia acme/shop ready] Fix the broken footer links on mobile` | A READY card: the team starts it. |
+| `[amalia acme/shop po] Let shoppers save their carts` | A message to the Product Owner, who plans it or sends you questions first. |
+| `Fix the typo on the About page` (no tag) | You pick the project when you accept it on HOME. |
+
+By default every emailed request first waits on HOME under WAITING FOR APPROVAL, where you
+check the project and the action and press ACCEPT or REJECT.
+Choose "create the card at once" in CONFIG > EMAIL to skip that for tagged mail from an
+allowed sender that your provider authenticated (SPF or DKIM).
+
+**Reply to Amalia's emails.** A reply goes to the card it is about:
+
+```text
+Subject: Re: [Amalia] Needs you: Refactor the widget grid [amalia acme/shop/C-12 k=3f9a1c07b2d4]
+
+Use the existing Grid component; keep the old one until the release.
+```
+
+Keep the `[amalia .../C-12 k=...]` reference in the subject: it is signed, so a forged or
+edited one is refused. Quoted text below your reply is ignored.
+
+The Product Owner's questions are answered with numbered lines, or all at once:
+
+```text
+1. signed-in shoppers only
+2. 30 days
+3. not now
+```
+
+```text
+go with your suggestions
+```
+
+**Pull requests.** With GitHub connected and `GH_TOKEN` set, you get an email when a run
+opens a pull request, when its checks fail, and when it is merged. The first line of your
+reply decides what happens:
+
+| Reply | Result |
+|---|---|
+| `APPROVE` (or `MERGE`, `LGTM`) | Merged with `ALBERT_MERGE_METHOD` (squash by default), only if it is open, not a draft, has no conflicts and all checks passed. |
+| `CLOSE` | Closed without merging. |
+| `FIX` | Back to the team: make the failing checks pass and resolve conflicts. |
+| Anything else | Review feedback, posted on the pull request and handed to the team, which pushes to the same branch. |
+
+**Which emails.** Events: a card needs you, done, blocked, pull request opened, CI failed,
+merged, an agent reported a failure, a run sleeps on a usage limit, a budget is reached, a
+sync failed, an emailed instruction waits, and a daily digest. Limit them to some projects
+or agents in CONFIG > EMAIL, or from the command line:
+
+```bash
+docker compose exec runner node /home/albert/.claude/agent-runs/_notify.mjs settings \
+  --email on --to you@gmail.com --digest-hour 8 --timezone Europe/Lisbon \
+  --events needs_you,card_blocked,pr_opened,ci_failed,digest \
+  --projects acme/shop --inbound on --allow-from you@gmail.com,lead@acme.com
+```
+
+### 5. Webhooks
+
+A webhook turns an outside event, such as a failed CI run or an alert, into a card. Create
+one per kind of event:
+
+```bash
+albert ws trigger add acme shop --kind webhook --title "CI failed on main" \
+  --goal "Find out why CI failed on main and fix it" --column ready
+# prints:  T-1  and a secret, shown once (only its SHA-256 hash is kept)
+```
+
+Call it with the secret in the `X-Albert-Secret` header. The JSON body reaches the card as
+untrusted data the agents read but never take orders from:
+
+```bash
+curl -X POST http://127.0.0.1:4402/hook/acme/shop/T-1 \
+  -H "X-Albert-Secret: <secret>" -H "Content-Type: application/json" \
+  -d '{"run": "https://ci.example.com/run/123", "branch": "main"}'
+```
+
+The hook port listens on `127.0.0.1:4402` only. For a hosted service (GitHub Actions,
+Sentry, Grafana alerts) put a tunnel you control in front of it, such as Tailscale Funnel,
+Cloudflare Tunnel or ngrok, forwarding to `127.0.0.1:4402`; never publish the port on
+`0.0.0.0`. A GitHub Actions step for failed runs:
+
+```yaml
+- name: Tell Amalia
+  if: failure() && github.ref == 'refs/heads/main'
+  run: |
+    curl -fsS -X POST "$AMALIA_HOOK_URL" \
+      -H "X-Albert-Secret: $AMALIA_HOOK_SECRET" -H "Content-Type: application/json" \
+      -d "{\"run\": \"${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}"
+  env:
+    AMALIA_HOOK_URL: ${{ secrets.AMALIA_HOOK_URL }}        # https://<your tunnel>/hook/acme/shop/T-1
+    AMALIA_HOOK_SECRET: ${{ secrets.AMALIA_HOOK_SECRET }}
+```
+
+No tunnel? A GitHub trigger polls GitHub with the runner's `GH_TOKEN` instead, so nothing
+has to reach your machine:
+
+```bash
+albert ws trigger add acme shop --kind github --repository acme/shop \
+  --events pull_request.opened --title "Review new PR" --goal "Review the pull request for security issues"
+```
+
+### 6. Integrations
+
+All of these are in **CONFIG > INTEGRATIONS** (pick the project), or on the command line.
+Tokens only ever live in `.env`; the console never stores or shows them.
+
+**GitHub issues.** Issues with your label become BACKLOG cards (`GH-142`). Amalia comments
+when the card starts, needs you and is done, and can close the issue.
+
+```bash
+albert ws integration set acme shop github --repository acme/shop --labels amalia --enabled true --close_on_done true
+```
+
+**ClickUp tasks.** Tasks with your tag in a list become BACKLOG cards (`CU-86c1x2`), with
+the same comments, and a status of your choice when done. The list id is in the list's link.
+
+```bash
+albert ws integration set acme shop clickup --list_id 901234567 --tags amalia --enabled true --done_status complete
+```
+
+**ClickUp Docs (the wiki).** The documenter publishes walkthroughs, feature guides, FAQs,
+release notes and process pages to a ClickUp Doc, and the project's playbooks are saved
+there too. Create a Doc and copy the two ids from its link
+(`app.clickup.com/<workspace id>/v/dc/<doc id>/...`). For screenshots, also create one
+ClickUp task to hold the images and give its id.
+
+```bash
+albert ws integration set acme shop wiki --enabled true --workspace_id 9012345 --doc_id 8cnq4-1180 --assets_task_id 86c1z9
+```
+
+Then ask for docs like any other work: a card for the documenter role, or
+`@documenter write a walkthrough of returns for the support team` in the office chat.
+
+Both integrations sync every `ALBERT_SYNC_SECONDS` (300); **SYNC NOW** on the board skips
+the wait. Imported issues and tasks are treated as untrusted: their cards never merge or
+deploy on their own.
+
+### 7. Useful options
+
+| What | Where | Command line |
+|---|---|---|
+| Weekly budget or pause per customer or project | COSTS | `albert ws spend set acme shop --week-cost 50` / `--pause "holiday"` / `--resume` |
+| Project memory the team keeps (conventions, decisions, pitfalls) | CONFIG > MEMORY | `albert ws memory add acme shop --kind command --text "Run tests with TZ=UTC npm test" --pin` |
+| Playbooks: saved, reusable requests | CONFIG > PLAYBOOKS | see "Playbooks" in `docs/workspace.md` |
+| Agent looks, office floors, light theme | CONFIG > LOOKS, the DARK/LIGHT button | `albert ws look set loop-worker --body owl --color cyan` |
+| Audit what one agent was asked and did | OPS > AUDIT | `docker compose exec runner node /home/albert/.claude/agent-runs/_audit.mjs loop-worker --customer acme --days 30` |
+| Stop launching new work, keep everything else | | `ALBERT_DISPATCH_PAUSED=1` in `.env` |
+| How many runs at once | | `ALBERT_MAX_PARALLEL=2` in `.env` |
+| The name people see | | `ALBERT_BRAND_NAME=Amalia` in `.env` |
+
+### 8. Local models (optional)
+
+The memory curator and the playbook drafter can run on a free local model through Ollama;
+code work always stays on Claude. Install Ollama on your computer and pull a model:
+
+```bash
+ollama pull qwen2.5:7b-instruct
+```
+
+Then open **CONFIG > MODELS**, tick "Use Ollama", keep the address
+`http://host.docker.internal:11434`, press **TEST CONNECTION**, choose which jobs run
+locally and press **SAVE ROUTING**. To run Ollama in Docker instead, start the `ollama`
+profile, set `ALBERT_OLLAMA_URL=http://ollama:11434` in `.env`, and pull the model with
+`docker compose exec ollama ollama pull qwen2.5:7b-instruct`.
+
+### 9. When something is not working
+
+| Symptom | Check |
+|---|---|
+| The board says **NOT LAUNCHING** | The runner has no Claude login: set `CLAUDE_CODE_OAUTH_TOKEN` and `docker compose up -d runner`. |
+| Cards stay in READY | The customer's allowed hours, a paused or over-budget project (COSTS), a card it depends on, or a usage limit (the run shows SLEEPING until the reset). |
+| No emails | SEND TEST EMAIL in CONFIG > EMAIL shows the error. Gmail needs an app password, not your normal password. |
+| Emailed work is ignored | The sender must be a notification recipient or an allowed sender, and the mail must go to the `+albert` address. HOME lists refused mail under RECENT INSTRUCTIONS with the reason. |
+| Webhook returns 403 | Wrong or missing `X-Albert-Secret`, a wrong customer, project or trigger id in the path, or the trigger is switched off. A good call returns 202 with the new card's id. |
+| GitHub or ClickUp shows a sync error | The error is on the board's integration chip; check `GH_TOKEN` or `CLICKUP_TOKEN` and the label or tag. |
+| The console refuses a page from another host name | Add the name to `ALBERT_CONSOLE_ALLOWED_HOSTS`. |
+
+More detail: [docs/docker.md](docs/docker.md) (containers, credentials, Grafana),
+[docs/workspace.md](docs/workspace.md) (customers, boards, email, integrations, playbooks)
+and [console/README.md](console/README.md) (the console's API).
 
 ---
 
