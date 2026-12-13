@@ -208,8 +208,25 @@ class ProductTeam(unittest.TestCase):
         # nobody can start a todo
         self.assertTrue(self.call(self.pm, "move_card", customer="globex", project="app", card_id=todo["id"], to="ready", note="").get("is_error"))
 
+    def test_7_pm_lists_and_runs_a_playbook(self):
+        subprocess.run(["node", str(RUNTIME / "_playbooks.mjs"), "starter", "globex", "app", "flaky-tests"], capture_output=True, text=True, check=True)
+        listed = self.text(self.call(self.po, "list_playbooks", customer="globex", project="app"))
+        self.assertIn("PB-1 'Hunt flaky tests': active", listed)
+        self.assertIn("runs*=10", listed)
+        res = self.call(self.pm, "run_playbook", customer="globex", project="app", playbook_id="pb-1", values={"runs": "25"})
+        self.assertNotIn("is_error", res, self.text(res))
+        card = [c for c in ws("card", "list", "globex", "app") if c.get("playbook") == "PB-1"][-1]
+        self.assertEqual((card["column"], card["role"], card["title"]), ("backlog", "worker", "Hunt flaky tests (25 runs)"))
+        self.assertEqual(card["history"][0]["by"], "project-manager")
+        # bad value names, a required value emptied, unknown ids and columns are refused
+        self.assertTrue(self.call(self.pm, "run_playbook", customer="globex", project="app", playbook_id="PB-1", values={"--column": "ready"}).get("is_error"))
+        self.assertTrue(self.call(self.pm, "run_playbook", customer="globex", project="app", playbook_id="PB-1", values={"runs": " "}).get("is_error"))
+        self.assertTrue(self.call(self.pm, "run_playbook", customer="globex", project="app", playbook_id="PB-9").get("is_error"))
+        self.assertTrue(self.call(self.pm, "run_playbook", customer="globex", project="app", playbook_id="PB-1", column="done").get("is_error"))
+
     def test_5_toolsets_keep_voices_apart(self):
-        self.assertEqual(set(albert_tools.TOOLSETS["product-owner"]), {"get_board", "add_backlog", "sync_tracker", "ask_you", "record_answers"})
+        self.assertEqual(set(albert_tools.TOOLSETS["product-owner"]), {"get_board", "add_backlog", "sync_tracker", "ask_you", "record_answers", "list_playbooks"})
+        self.assertNotIn("run_playbook", albert_tools.TOOLSETS["product-owner"])
         self.assertNotIn("move_card", albert_tools.TOOLSETS["product-owner"])
         self.assertNotIn("add_backlog", albert_tools.TOOLSETS["project-manager"])
         self.assertNotIn("create_project", albert_tools.TOOLSETS["concierge"])

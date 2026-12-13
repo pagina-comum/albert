@@ -23,6 +23,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { readJsonOr, storeRoot } from "./_store.mjs";
 import * as W from "./_workspace.mjs";
+import { jobUsage } from "./_llm.mjs";
 
 export const TIERS = ["haiku", "sonnet", "opus"];
 
@@ -279,6 +280,9 @@ export function costReport({ days = 30, now = Date.now() } = {}) {
     daily,
     customers,
     tiers,
+    // Amalia's own small jobs (curator, playbook drafter, Product Owner), local or on Claude;
+    // "saved" prices the local tokens at Haiku's blended rate.
+    background: jobUsage({ days, now, haikuRate: blendedRate(pricing, "haiku") }),
     top_runs: runs
       .map((r) => ({ run_id: r.run_id, status: r.status, customer: r.owner?.customer || null, project: r.owner?.project || null, card: r.owner?.card || null, tokens: r.tokens, cost: round2(r.cost), by_tier: r.by_tier }))
       .sort((a, b) => b.cost - a.cost)

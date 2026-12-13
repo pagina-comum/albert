@@ -8,6 +8,8 @@
 //   background.
 // - MEMORY: what the team learned per customer and project; proposals from runs to keep or
 //   drop, pins, retire and forget, the run budget, and what a run gets.
+// - PLAYBOOKS and MODELS: drawn by automation.js (requests the team can repeat, saved in
+//   ClickUp; which background jobs run on a local model).
 // - INTEGRATIONS: GitHub and ClickUp per project, and a "sync now" request.
 // - EMAIL: notifications and instructions by email (the same settings as Home).
 // - LOOKS lives in its own view; the menu links to it.
@@ -26,6 +28,8 @@
     ['projects', 'PROJECTS'],
     ['goals', 'GOALS & RULES'],
     ['memory', 'MEMORY'],
+    ['playbooks', 'PLAYBOOKS'],
+    ['models', 'MODELS'],
     ['integrations', 'INTEGRATIONS'],
     ['email', 'EMAIL'],
   ];
@@ -64,6 +68,7 @@
     if (C.section === 'memory') {
       try { C.mem = await fetchJSON('/api/memory'); } catch (e) { C.mem = { available: false, kinds: [], customers: [], projects: [], proposals: [] }; }
     }
+    if (window.AlbertConfigX) await window.AlbertConfigX.load(C, fetchJSON);
     if (C.section === 'email') {
       try { C.notify = await fetchJSON('/api/notifications/settings'); } catch (e) { C.notify = null; }
       try { const h = await fetchJSON('/api/home'); C.mail = h.dispatcher && h.dispatcher.mail; } catch (e) { C.mail = null; }
@@ -981,6 +986,9 @@
     else if (C.section === 'memory') {
       if (!C.mem || !C.mem.available) body.append(el('p', 'cfg-hint cfg-wide', 'Project memory is not available to this console.'));
       else body.append(memoryList(), memoryEditor());
+    }
+    else if (C.section === 'playbooks' || C.section === 'models') {
+      if (window.AlbertConfigX) body.append(...window.AlbertConfigX.render({ C, el, field, input, select, check, row, sub, post, act, writable, render }));
     }
     else if (C.section === 'integrations') {
       const list = projectList();

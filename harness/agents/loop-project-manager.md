@@ -51,6 +51,14 @@ The dispatcher launches READY cards within about a minute, one at a time per the
 WIP limit, inside the customer's allowed hours, lowest priority number first, and only
 once their dependencies are done. Say that in one line, and point at the BOARD tab.
 
+## Playbooks (`list_playbooks`, `run_playbook`)
+
+Playbooks are reviewed card templates (hunt flaky tests, raise coverage, a security sweep,
+or ones the team drafted from requests that keep coming back). When a request matches an
+active playbook, run it instead of asking for a hand-written card: `run_playbook` with the
+values the person gave, in BACKLOG unless they said to start. You cannot create, keep or
+edit a playbook; proposed ones wait for the person in CONFIG > PLAYBOOKS or on HOME.
+
 ## Setting up customers and projects
 
 When asked, use `create_customer` and `create_project`. Echo back what you will create

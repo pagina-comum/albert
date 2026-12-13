@@ -18,6 +18,11 @@
 //       node _wiki.mjs pages <cust> <proj>             published pages and their local copies
 //       node _wiki.mjs publish [<cust> <proj>]         publish done cards' pages now
 //       node _wiki.mjs publish-run <cust> <proj> <card-id> [--run <run-id>]
+//       node _wiki.mjs playbooks <cust> <proj>         publish the project's playbook pages now
+//
+// Playbooks: when the wiki is on, each active playbook gets a page under a "Playbooks"
+// section, whose own page lists them and says which background jobs run on local models.
+// Pages change only when the playbook (or the routing) does; Amalia stays the source.
 // Env:  CLICKUP_TOKEN, ALBERT_CLICKUP_API (https://api.clickup.com),
 //       ALBERT_CLICKUP_APP (https://app.clickup.com), for page links
 
@@ -44,6 +49,7 @@ export const SECTION_TITLES = {
   faq: "FAQ",
   "release-notes": "Release notes",
   process: "Process analysis",
+  playbook: "Playbooks",
 };
 
 export function configFromEnv(env = process.env) {
@@ -177,7 +183,7 @@ async function ensureSection(cust, proj, kind, wiki, cfg, fetchImpl) {
     body: {
       name: SECTION_TITLES[kind],
       ...(wiki.parent_page_id ? { parent_page_id: wiki.parent_page_id } : {}),
-      content: `Pages in this section are written and kept up to date by Amalia's documenter.`,
+      content: kind === "playbook" ? "Playbooks for this project, kept up to date by Amalia." : `Pages in this section are written and kept up to date by Amalia's documenter.`,
       content_format: "text/md",
     },
   });
@@ -347,6 +353,159 @@ export function listPages(cust, proj) {
     .sort((a, b) => String(b.published_at).localeCompare(String(a.published_at)));
 }
 
+/* ---------------- playbooks: one page each, plus the section page as their index ---------------- */
+
+const JOB_NAMES = { curator: "Memory curator", playbooks: "Playbook drafter", "product-owner": "Product Owner replies" };
+
+/** The Markdown page for one playbook (what you would read before running it). */
+export function playbookMarkdown(pb) {
+  const vars = (pb.variables || []).length
+    ? (pb.variables || []).map((v) => `| \`{{${v.name}}}\` | ${v.label || v.name} | ${v.default ? `\`${v.default}\`` : ""} | ${v.required ? "yes" : "no"} |`)
+    : null;
+  return [
+    pb.description ? `${pb.description}\n` : "",
+    `**Status:** ${pb.status === "active" ? "Active" : pb.status === "archived" ? "Archived (kept for reference, not run any more)" : pb.status}  `,
+    `**Role:** ${pb.role}${pb.model ? ` on ${pb.model}` : ""}  `,
+    `**Made by:** ${pb.source === "self" ? "the team, from repeated requests" : pb.source === "starter" ? "Amalia's starter list" : "you"}${pb.evidence?.cards?.length ? ` (cards ${pb.evidence.cards.join(", ")})` : ""}  `,
+    `**Schedule:** ${pb.schedule?.enabled ? `\`${pb.schedule.cron}\` (cron)` : "on request"}  `,
+    `**Runs so far:** ${pb.runs || 0}${pb.last_run_at ? `, last on ${String(pb.last_run_at).slice(0, 10)}` : ""}`,
+    "",
+    "## Card title",
+    "",
+    pb.title,
+    "",
+    "## What the team does",
+    "",
+    pb.goal,
+    "",
+    pb.success_criteria ? `## Done when\n\n${pb.success_criteria}\n` : "",
+    vars ? `## Values asked each time\n\n| Variable | Label | Default | Required |\n| --- | --- | --- | --- |\n${vars.join("\n")}\n` : "",
+    `## Run it`,
+    "",
+    `In Amalia: CONFIG > PLAYBOOKS > ${pb.id} > RUN, or on the board with RUN PLAYBOOK, or ask the Project Manager in the chat ("run ${pb.id}").`,
+    "",
+    "---",
+    `_${pb.id}, kept up to date by Amalia. Edit it in Amalia: changes made here are replaced the next time it changes there._`,
+  ].filter((x) => x !== "").join("\n");
+}
+
+/** The section page: the list of playbooks and which background jobs run on local models. */
+export function playbookIndexMarkdown(cust, proj, playbooks, pages, models = W.readModelSettings()) {
+  const active = playbooks.filter((p) => p.status === "active");
+  const archived = playbooks.filter((p) => p.status === "archived");
+  const line = (pb) => `| ${pages[pb.id]?.url ? `[${pb.name}](${pages[pb.id].url})` : pb.name} | ${pb.role} | ${pb.schedule?.enabled ? `\`${pb.schedule.cron}\`` : "on request"} | ${pb.runs || 0} |`;
+  const jobs = W.MODEL_JOBS.map((j) => {
+    const r = models.jobs[j];
+    const local = r.provider === "ollama" && models.ollama.enabled;
+    return `| ${JOB_NAMES[j] || j} | ${local ? `local (${r.model || models.ollama.model})` : "Claude"} |`;
+  });
+  return [
+    `Reusable requests for ${cust}/${proj}. Each playbook makes a card for the team; the team drafts new ones from requests you repeat, and they go live only when you keep them in Amalia.`,
+    "",
+    "## Active",
+    "",
+    active.length ? ["| Playbook | Role | Schedule | Runs |", "| --- | --- | --- | --- |", ...active.map(line)].join("\n") : "_None yet._",
+    archived.length ? `\n## Archived\n\n${["| Playbook | Role | Schedule | Runs |", "| --- | --- | --- | --- |", ...archived.map(line)].join("\n")}` : "",
+    "",
+    "## Where Amalia's small jobs run",
+    "",
+    "| Job | Model |",
+    "| --- | --- |",
+    ...jobs,
+    "",
+    "Code work in runs always uses Claude. Local models run on your own machine through Ollama, so those jobs cost nothing and their text stays on your network.",
+    "",
+    "---",
+    `_Kept up to date by Amalia on ${new Date().toISOString().slice(0, 10)}._`,
+  ].filter((x) => x !== "").join("\n");
+}
+
+const sha = (s) => createHash("sha256").update(s).digest("hex").slice(0, 12);
+
+/** Publish changed playbook pages and the index for one project. Returns what it did. */
+export async function publishPlaybooks(cust, proj, { config = configFromEnv(), fetchImpl = globalThis.fetch } = {}) {
+  const wiki = W.readIntegrations(cust, proj).wiki;
+  if (!wiki.enabled) throw new Error("the wiki is not turned on for this project");
+  if (!wiki.workspace_id || !wiki.doc_id) throw new Error("set the ClickUp workspace id and Doc id under CONFIG > Integrations > Wiki");
+  if (!config.token) throw new Error("CLICKUP_TOKEN is not set in the runner");
+  const all = W.readPlaybooks(cust, proj).playbooks.filter((p) => p.status === "active" || p.status === "archived");
+  const known = W.readWiki(cust, proj).playbooks;
+  const sectionId = await ensureSection(cust, proj, "playbook", wiki, config, fetchImpl);
+  const done = [];
+  for (const pb of all) {
+    const prev = known[pb.id];
+    // An archived playbook that never had a page needs none.
+    if (pb.status === "archived" && !prev?.page_id) continue;
+    const content = playbookMarkdown(pb);
+    const hash = sha(`${pb.name}\n${content}`);
+    if (prev?.hash === hash && prev.page_id) continue;
+    const body = { name: pb.status === "archived" ? `${pb.name} (archived)` : pb.name, sub_title: pb.description || undefined, content, content_format: "text/md" };
+    let id = prev?.page_id || "";
+    let action = "updated";
+    if (id) {
+      try {
+        await call(fetchImpl, config, `${pagesUrl(config, wiki)}/${encodeURIComponent(id)}`, { method: "PUT", body: { ...body, content_edit_mode: "replace" } });
+      } catch (e) {
+        if (e.status !== 404) throw e;
+        id = "";
+      }
+    }
+    if (!id) {
+      const res = await call(fetchImpl, config, pagesUrl(config, wiki), { method: "POST", body: { ...body, parent_page_id: sectionId } });
+      id = pageId(res);
+      if (!id) throw new Error(`ClickUp did not return an id for playbook ${pb.id}`);
+      action = "created";
+    }
+    const url = pageLink(config, wiki, id);
+    W.recordPlaybookPage(cust, proj, pb.id, { page_id: id, url, hash, published_at: new Date().toISOString(), name: pb.name });
+    done.push({ id: pb.id, name: pb.name, action, url });
+  }
+  // The index lists every page, so it changes when any playbook, link or routing changes.
+  const pages = W.readWiki(cust, proj).playbooks;
+  const index = playbookIndexMarkdown(cust, proj, all, pages);
+  const indexHash = sha(index.replace(/_Kept up to date by Amalia on [0-9-]+\._/, ""));
+  const w = W.readWiki(cust, proj);
+  if (w.playbook_index_hash !== indexHash) {
+    await call(fetchImpl, config, `${pagesUrl(config, wiki)}/${encodeURIComponent(sectionId)}`, { method: "PUT", body: { name: SECTION_TITLES.playbook, content: index, content_format: "text/md", content_edit_mode: "replace" } });
+    W.recordWikiState(cust, proj, { playbook_index_hash: indexHash });
+    done.push({ id: "index", name: SECTION_TITLES.playbook, action: "updated", url: pageLink(config, wiki, sectionId) });
+  }
+  return done;
+}
+
+/** Every dispatcher tick: projects whose playbooks (or routing) changed since they were published. */
+export async function publishPlaybooksDue({ config = configFromEnv(), fetchImpl = globalThis.fetch, now = Date.now(), log = () => {} } = {}) {
+  const out = [];
+  if (!config.token) return out;
+  for (const p of W.loadWorkspace().projects) {
+    const integ = W.readIntegrations(p.customer, p.id);
+    if (!integ.wiki.enabled || !integ.wiki.workspace_id || !integ.wiki.doc_id) continue;
+    const w = W.readWiki(p.customer, p.id);
+    const fail = w.playbook_sync && w.playbook_sync.ok === false ? w.playbook_sync : null;
+    const stamp = sha(JSON.stringify(W.readPlaybooks(p.customer, p.id).playbooks.map((x) => [x.id, x.status, x.updated_at, x.runs])) + JSON.stringify(W.readModelSettings().jobs) + W.readModelSettings().ollama.enabled);
+    if (w.playbook_sync?.ok && w.playbook_sync.stamp === stamp) continue;
+    if (fail && fail.stamp === stamp && (fail.attempts >= MAX_ATTEMPTS || now - Date.parse(fail.at) < RETRY_MS)) continue;
+    try {
+      const done = await publishPlaybooks(p.customer, p.id, { config, fetchImpl });
+      W.recordWikiState(p.customer, p.id, { playbook_sync: { ok: true, at: new Date(now).toISOString(), stamp, pages: done.length } });
+      if (done.length) log(`${p.customer}/${p.id}: ${done.length} playbook page(s) published`);
+      out.push({ customer: p.customer, project: p.id, ok: true, pages: done });
+    } catch (e) {
+      const attempts = fail && fail.stamp === stamp ? (fail.attempts || 0) + 1 : 1;
+      W.recordWikiState(p.customer, p.id, { playbook_sync: { ok: false, at: new Date(now).toISOString(), stamp, attempts, error: e.message.slice(0, 300), gave_up: attempts >= MAX_ATTEMPTS } });
+      log(`${p.customer}/${p.id}: playbook pages not published (${attempts}/${MAX_ATTEMPTS}): ${e.message}`);
+      out.push({ customer: p.customer, project: p.id, ok: false, error: e.message });
+    }
+  }
+  return out;
+}
+
+/** PUBLISH AGAIN for playbooks: forget the failure so the next tick tries. */
+export function retryPlaybooks(cust, proj) {
+  W.recordWikiState(cust, proj, { playbook_sync: null });
+  return { project: `${cust}/${proj}`, playbooks: true };
+}
+
 async function main(argv) {
   const [cmd, a, b, c] = argv;
   const flag = (n) => {
@@ -370,6 +529,10 @@ async function main(argv) {
     process.stdout.write(JSON.stringify(res.filter((r) => !a || (r.customer === a && (!b || r.project === b))), null, 2) + "\n");
     return;
   }
+  if (cmd === "playbooks" && a && b) {
+    process.stdout.write(JSON.stringify(await publishPlaybooks(a, b), null, 2) + "\n");
+    return;
+  }
   if (cmd === "publish-run" && a && b && c) {
     const card = W.getCard(a, b, c);
     if (!card) throw new Error(`no such card ${c}`);
@@ -378,7 +541,7 @@ async function main(argv) {
     process.stdout.write(JSON.stringify(await publishRun(a, b, card, runId), null, 2) + "\n");
     return;
   }
-  process.stderr.write("usage: node _wiki.mjs check <run-id> | pages <cust> <proj> | publish [<cust> <proj>] | publish-run <cust> <proj> <card-id> [--run <run-id>]\n");
+  process.stderr.write("usage: node _wiki.mjs check <run-id> | pages <cust> <proj> | publish [<cust> <proj>] | publish-run <cust> <proj> <card-id> [--run <run-id>] | playbooks <cust> <proj>\n");
   process.exitCode = 2;
 }
 

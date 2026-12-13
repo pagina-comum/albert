@@ -46,6 +46,7 @@ def _runtime_module(name):
 
 WORKSPACE_MJS = _runtime_module("_workspace.mjs")
 DISPATCH_MJS = _runtime_module("_dispatch.mjs")
+PLAYBOOKS_MJS = _runtime_module("_playbooks.mjs")
 DISPATCH_MODE = os.environ.get("ALBERT_DISPATCH_MODE") or (
     "cards" if (WORKSPACE_ROOT / "workspace.json").exists() else "window"
 )

@@ -417,6 +417,15 @@
       ib.addEventListener('click', () => { B.integOpen = !B.integOpen; render(); });
       chips.append(ib);
     }
+    // Requests the team can repeat: run one from CONFIG > PLAYBOOKS for this project.
+    const pbBtn = el('button', 'board-chip board-chip-btn', 'run a playbook ›');
+    pbBtn.type = 'button';
+    pbBtn.title = 'Playbooks: requests you make again and again, saved as card templates';
+    pbBtn.addEventListener('click', () => {
+      try { localStorage.setItem('hc.config.playbook', `${B.sel}/`); } catch (e) { /* storage unavailable */ }
+      A.setView('config', 'playbooks');
+    });
+    chips.append(pbBtn);
     head.append(chips);
     if (integ && B.integOpen) head.append(renderIntegrations(integ));
     // The team this project may staff, as they look in the world.
@@ -517,7 +526,8 @@
     k.append(el('div', 'board-card-title', card.title));
     if (card.labels && card.labels.length) {
       const labels = el('div', 'board-labels');
-      for (const l of card.labels) labels.append(el('span', 'board-label', l));
+      for (const l of card.labels) if (!(card.playbook && l === 'playbook')) labels.append(el('span', 'board-label', l));
+      if (card.playbook) labels.prepend(el('span', 'board-label board-label-pb', card.playbook));
       k.append(labels);
     }
     const deps = card.depends_on || [];

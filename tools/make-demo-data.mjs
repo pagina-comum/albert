@@ -815,6 +815,45 @@ function demoBackgroundPng(w, h) {
       goal: 'Release notes for the support team from the cards done this week.\n\nWiki pages to write or update: release-notes. Audience: business users. Published to the project\'s wiki when this card is done.',
     });
   }
+  // Local models and playbooks: Ollama on for the small jobs; one starter in use (published to
+  // the ClickUp Doc), and a playbook the team drafted from three similar requests, waiting.
+  if (W.setModelSettings) {
+    W.setModelSettings({ ollama: { enabled: true, url: 'http://host.docker.internal:11434', model: 'qwen2.5:7b-instruct' }, jobs: { curator: { provider: 'ollama' }, playbooks: { provider: 'ollama' }, 'product-owner': { provider: 'claude' } } });
+    writeJson(join(RUNS_ROOT, '_ollama.json'), { at: agoIso(120), url: 'http://host.docker.internal:11434', ok: true, models: [{ name: 'qwen2.5:7b-instruct', size: 4683087332 }, { name: 'llama3.1:8b', size: 4920753328 }] });
+    const usage = [];
+    for (let d = 0; d < 14; d++) {
+      usage.push({ at: agoIso(86400 * d + 3600), job: 'curator', provider: 'ollama', model: 'qwen2.5:7b-instruct', customer: 'acme', project: 'store', ok: true, input_tokens: 2400 + d * 37, output_tokens: 310, cost_usd: 0 });
+      if (d % 3 === 0) usage.push({ at: agoIso(86400 * d + 7200), job: 'playbooks', provider: 'ollama', model: 'qwen2.5:7b-instruct', customer: 'acme', project: 'store', ok: true, input_tokens: 1800, output_tokens: 240, cost_usd: 0 });
+      if (d % 4 === 1) usage.push({ at: agoIso(86400 * d + 5400), job: 'product-owner', provider: 'claude', model: 'sonnet', customer: 'acme', project: 'store', ok: true, input_tokens: 9100, output_tokens: 1400, cost_usd: 0.048 });
+    }
+    usage.push({ at: agoIso(86400 * 9), job: 'curator', provider: 'claude', model: 'haiku', customer: 'globex', project: 'site', ok: true, input_tokens: 2600, output_tokens: 300, cost_usd: 0.004 });
+    writeJsonl(join(RUNS_ROOT, '_jobs-usage.jsonl'), usage);
+  }
+  if (W.adoptStarter) {
+    const flaky = W.adoptStarter('acme', 'store', 'flaky-tests');
+    W.updatePlaybook('acme', 'store', flaky.id, { schedule: { cron: '41 2 * * 0', enabled: true } });
+    W.adoptStarter('acme', 'store', 'security-sweep');
+    const ids = [];
+    for (const [t, ago] of [['Size guide for shoes', 86400 * 20], ['Size guides for jackets', 86400 * 11], ['Size guide for the shirts', 86400 * 3]]) {
+      const c = W.addCard('acme', 'store', { title: t, goal: `${t}, sizes from the catalogue API`, role: 'worker', model: 'haiku', priority: 4, column: 'ready', labels: ['catalogue'] });
+      W.updateBoard('acme', 'store', (b) => {
+        const x = b.cards.find((y) => y.id === c.id);
+        x.column = 'done';
+        x.history = [...(x.history || []), { ts: agoIso(ago + 3600), by: 'dispatcher', from: 'ready', to: 'in_progress' }, { ts: agoIso(ago), by: 'dispatcher', from: 'in_progress', to: 'done' }];
+        return b;
+      });
+      ids.push(c.id);
+    }
+    W.addPlaybook('acme', 'store', {
+      name: 'Product page size guide', description: 'Add a size guide table to every product page in one category.', role: 'worker', model: 'haiku',
+      title: 'Size guide for {{category}}', goal: 'Add a size guide to every product page in {{category}}, with sizes from the catalogue API and the {{unit}} measurements the brand uses.',
+      success_criteria: 'Every {{category}} product page shows the size table; the e2e test opens one.', labels: ['catalogue'],
+      variables: [{ name: 'category', label: 'Which category', required: true }, { name: 'unit', label: 'Units', default: 'cm' }],
+    }, { status: 'proposed', source: 'self', by: 'dispatcher', evidence: { cards: ids, reason: '3 similar cards done in the last 90 days', drafted_by: 'local model qwen2.5:7b-instruct' } });
+    W.recordPlaybookPage('acme', 'store', flaky.id, { page_id: '41flk1', url: 'https://app.clickup.com/9012345/v/dc/8cnq4-1180/41flk1', hash: 'demo', published_at: agoIso(7200), name: 'Hunt flaky tests' });
+    W.recordWikiSection('acme', 'store', 'playbook', '9pbidx');
+    W.recordWikiState('acme', 'store', { playbook_sync: { ok: true, at: agoIso(7200), stamp: 'demo', pages: 2 } });
+  }
   W.setIntegration('globex', 'site', 'clickup', { enabled: true, list_id: '901234567', tags: ['albert'], done_status: 'complete' });
   W.recordSync('globex', 'site', 'clickup', { ok: true, imported: 1, written: 0 });
   W.addCard('globex', 'site', {

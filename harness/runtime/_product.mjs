@@ -37,6 +37,7 @@ import { spendBlock } from "./_costs.mjs";
 import { openPoMessages, patchPo, readInstructions } from "./_instruct.mjs";
 import { detectLimit, readLimitRecord, writeLimitRecord } from "./_limits.mjs";
 import * as W from "./_workspace.mjs";
+import { routed } from "./_llm.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const MAX_CARDS = 10;
@@ -270,7 +271,9 @@ export function readClaudeJson(stdout) {
  * The product desk the dispatcher ticks. One message at a time: a person waits for it, and
  * the product owner is cheap next to a run, so queueing them keeps the order you sent them in.
  */
-export function createProductDesk({ config = {}, now = () => Date.now(), run = defaultRun, log = () => {} } = {}) {
+export function createProductDesk({ config = {}, now = () => Date.now(), run = defaultRun, log = () => {}, fetchImpl } = {}) {
+  // CONFIG > MODELS can send the Product Owner to a local model (it then cannot read the code).
+  const ask = routed("product-owner", run, { now, ...(fetchImpl ? { fetchImpl } : {}) });
   const cfg = {
     claudeBin: config.claudeBin || process.env.ALBERT_CLAUDE_BIN || "claude",
     poModel: config.poModel || process.env.ALBERT_PO_MODEL || "sonnet",
@@ -296,7 +299,12 @@ export function createProductDesk({ config = {}, now = () => Date.now(), run = d
     const prompt = poPrompt({ customer, project, text: it.text, mode: it.po?.mode || it.mode || "auto" });
     const path = W.projectPath(p);
     const cwd = path && existsSync(path) ? path : W.root();
-    const res = await run({ prompt, cwd, config: cfg, instruction: it });
+    const res = await ask({ prompt, cwd, config: cfg, instruction: it, customer, project });
+    if (res.deferred) {
+      patchPo(it.id, { status: "queued", reason: "waiting for the local model" }, "waiting for the local model");
+      log(`${it.id}: ${res.stderr}`);
+      return;
+    }
     const got = readClaudeJson(res.stdout);
     // Only a failed answer is read for a usage limit: a good one may well plan "rate limiting".
     const failed = res.code !== 0 || got.is_error || !extractJson(got.text);
@@ -308,7 +316,7 @@ export function createProductDesk({ config = {}, now = () => Date.now(), run = d
       return;
     }
     try {
-      if (res.code !== 0 || got.is_error) throw new Error(`claude exited ${res.code}: ${(res.stderr || got.text).split("\n").filter(Boolean).pop() || "no output"}`.slice(0, 240));
+      if (res.code !== 0 || got.is_error) throw new Error(`${res.provider === "ollama" ? "local model" : `claude exited ${res.code}`}: ${(res.stderr || got.text).split("\n").filter(Boolean).pop() || "no output"}`.slice(0, 240));
       const out = parsePoOutput(got.text, it.po?.mode || it.mode || "auto");
       const applied = applyPoOutput(it, out);
       patchPo(it.id, {

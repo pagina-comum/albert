@@ -67,8 +67,11 @@ agent's desk.
       roles.json                          which roles and models this project may use
       board.json                          the cards
       schedules.json                      recurring cards and event triggers
-      wiki.json                           the wiki pages the documenter has published, by slug
+      wiki.json                           the wiki pages the documenter has published, by slug,
+                                          and the playbook pages
+      playbooks.json                      saved card templates (PB-<n>), proposed or kept
       wiki/<slug>.md                      the last published text of each page
+  models.json                             Ollama settings and which background job runs where
   looks.json                              per-agent look overrides (body, eyes, accessory, color)
   backgrounds/                            floor images: png, jpg, jpeg or webp
 ```
@@ -440,6 +443,84 @@ node _wiki.mjs publish [acme store]        # publish whatever is due now
 ```
 
 `ALBERT_CLICKUP_API` points the publisher at another API base, such as a mock in tests.
+
+## Local models (Ollama)
+
+Amalia's small background jobs can run on a model on your own machine through
+[Ollama](https://ollama.com): they cost nothing and their text stays on your network. Code
+work in runs always uses Claude; only these jobs can move:
+
+| Job | What it does | Default route |
+|---|---|---|
+| `curator` | proposes what the team should remember after a card is done | local |
+| `playbooks` | drafts a playbook from requests that keep coming back | local |
+| `product-owner` | answers your messages to the Product Owner | Claude |
+
+The Product Owner stays on Claude by default because it reads the project's code; a local
+model only sees the text it is given.
+
+**Setup.** Install Ollama and pull a model (`ollama pull qwen2.5:7b-instruct`; any instruct
+model that answers in JSON works). Then open CONFIG > MODELS, tick "Use Ollama", set the
+address and press TEST CONNECTION, which lists the installed models. Pick a route and a
+model per job and press SAVE ROUTING. Nothing moves to Ollama until it is turned on.
+
+- **Address.** Only this machine or your local network is accepted: `localhost`, a private
+  IP, `*.local`, a Docker service name or `host.docker.internal`. Public addresses are
+  refused, so prompts with project details never leave your network.
+- **Docker.** The runner reaches Ollama on your host at `http://host.docker.internal:11434`
+  (the default, `ALBERT_OLLAMA_URL` in `.env`). To run Ollama in Compose instead, start the
+  `ollama` profile (`docker compose --profile ollama up -d`), set `ALBERT_OLLAMA_URL=
+  http://ollama:11434`, and pull a model with `docker compose exec ollama ollama pull
+  qwen2.5:7b-instruct`. Ollama in Docker Desktop runs on the CPU unless your setup passes
+  a GPU through.
+- **When Ollama is down.** The job uses Claude for that call (default) or waits until Ollama
+  answers ("When Ollama cannot be reached": wait). Ollama is not asked again for five
+  minutes after a failed call. A model that is not installed is reported as an error with
+  the `ollama pull` command to fix it.
+- **Usage.** Every background call, local or Claude, is one line in
+  `<store>/_jobs-usage.jsonl`. CONFIG > MODELS and the COSTS report show calls and tokens
+  per job, what Claude calls cost, and what the local calls would have cost on Haiku.
+
+CLI: `node _llm.mjs status [--check]` and `node _llm.mjs test [job]`.
+
+## Playbooks
+
+A playbook is a request you make again and again, saved as a card template with
+`{{values}}` to fill in: "Size guide for {{category}}". Running one adds a card that goes
+through the same planning, critics, goals and rules as any other card; the card shows a
+PB chip and its goal ends with the playbook it came from.
+
+- **Self-written.** After a card is done, the dispatcher looks at the project's done cards
+  of the last 90 days. When three or more for the same role ask for the same kind of work,
+  the playbook drafter (a local model or Claude Haiku, see "Local models") writes a
+  proposal: name, card title, goal, success criteria and the values that change between
+  runs. It waits on HOME ("Playbooks to review") and in CONFIG > PLAYBOOKS: KEEP, EDIT, or
+  DISMISS. Nothing runs until you keep it, and a dismissed playbook is not proposed again.
+  If the model's answer is unusable, a plain draft built from the cards is proposed
+  instead. Turn the drafter off with `ALBERT_PLAYBOOK_DRAFTER=off`.
+- **Starters.** Three ready-made playbooks to adopt per project: Hunt flaky tests, Raise
+  test coverage and Security sweep. Their schedules start off.
+- **Your own.** + NEW PLAYBOOK in CONFIG > PLAYBOOKS: name, role, model, title, goal,
+  success criteria, labels and up to ten values (a label, a default, required or not).
+  Every `{{value}}` used must be declared, and text or values that look like a secret are
+  refused.
+- **Running.** RUN in CONFIG > PLAYBOOKS (ADD TO BACKLOG or START NOW), "run a playbook" on
+  the board, the Project Manager in the chat (`list_playbooks`, `run_playbook`), or
+  `node _playbooks.mjs run <customer> <project> PB-1 --var-category hats`. The chat can
+  run active playbooks but never create, keep or edit one.
+- **Scheduled.** Tick "Run on a schedule" and give a cron expression. The schedule lives in
+  `schedules.json` as `P-<n>`, uses the default values, follows the project's schedule
+  limits, and is switched off while the playbook is archived or not yet kept.
+- **Saved in ClickUp.** When the project's wiki is on (CONFIG > Integrations > Wiki), every
+  active playbook gets a page under a "Playbooks" section of the project's ClickUp Doc,
+  and the section page lists them all plus the table of which background job runs on
+  which model. Pages are updated in place when a playbook or the routing changes; archived
+  playbooks keep their page, marked archived; proposals stay private until kept. Failures
+  are retried every ten minutes, three times, then shown with PUBLISH AGAIN.
+
+CLI: `node _playbooks.mjs scan | once | list | show | starter | keep | dismiss | archive |
+restore | run | schedule` (run it without arguments for the details) and
+`node _wiki.mjs playbooks <customer> <project>` to publish now.
 
 ## Costs and spend controls
 

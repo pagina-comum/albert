@@ -49,11 +49,12 @@ import {
 } from "./_store.mjs";
 import { runCosts, spendBlock } from "./_costs.mjs";
 import { syncDue } from "./_integrations.mjs";
-import { publishDue } from "./_wiki.mjs";
+import { publishDue, publishPlaybooksDue } from "./_wiki.mjs";
 import { mailTick } from "./_notify.mjs";
 import { processCommands, watchDue } from "./_prs.mjs";
 import { createProductDesk, stopHelpers } from "./_product.mjs";
 import { createCurator } from "./_curator.mjs";
+import { createPlaybookDesk } from "./_playbooks.mjs";
 import { pushOtlp } from "./_trace.mjs";
 import { guardFor, prepareGuard } from "./_guard.mjs";
 import * as W from "./_workspace.mjs";
@@ -179,7 +180,7 @@ function readTail(path, bytes) {
 
 // --- the dispatcher ------------------------------------------------------------------------
 
-export function createDispatcher({ config = configFromEnv(), now = () => Date.now(), spawnRun, productDesk: productDeskOpt, curator: curatorOpt, log = defaultLog } = {}) {
+export function createDispatcher({ config = configFromEnv(), now = () => Date.now(), spawnRun, productDesk: productDeskOpt, curator: curatorOpt, playbookDesk: playbookOpt, log = defaultLog } = {}) {
   const children = new Map(); // runId -> { proc, startedAt, kind }
   const statePath = () => join(storeRoot(), "_dispatcher.json");
   const state = readJsonOr(statePath(), null) || { runs: {}, github: {} };
@@ -194,6 +195,8 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
   // After a card is done: proposals for the project memory (one cheap read-only call per card).
   // Tests that build a dispatcher without one get a curator that does nothing.
   const curator = curatorOpt || (spawnRun ? { tick: () => null, busy: false } : createCurator({ config: { paused: config.paused }, now, log }));
+  // Drafts playbooks from requests you repeat; like the curator, a no-op in tests without one.
+  const playbookDesk = playbookOpt || (spawnRun ? { tick: () => null, busy: false } : createPlaybookDesk({ config: { paused: config.paused }, now, log }));
 
   function saveState() {
     state.updated_at = new Date(now()).toISOString();
@@ -599,9 +602,12 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
         await syncDue({ now: now(), log }).catch((e) => log(`integration sync: ${e.message}`));
         // The documenter's pages of cards that just finished, into the project's wiki.
         await publishDue({ now: now(), log }).catch((e) => log(`wiki publish: ${e.message}`));
+        // Playbooks (and which jobs run on local models) into the same Doc, when they changed.
+        await publishPlaybooksDue({ now: now(), log }).catch((e) => log(`playbook pages: ${e.message}`));
         // Answers and steers into run inboxes, email instructions in, notifications out.
         productDesk.tick();
         curator.tick();
+        playbookDesk.tick();
         // Pull requests the runs opened (checks, merged), and APPROVE/CLOSE/FIX/feedback replies.
         state.prs = await watchDue({ now: now(), state: state.prs || {}, log }).catch((e) => ({ ...(state.prs || {}), last_error: e.message }));
         await processCommands({ log }).catch((e) => log(`email commands: ${e.message}`));
@@ -656,6 +662,7 @@ export function createDispatcher({ config = configFromEnv(), now = () => Date.no
     state,
     productDesk,
     curator,
+    playbookDesk,
     startHookServer,
     fireTrigger,
     resume(runId) {
@@ -783,7 +790,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] || "").href) {
       // them and cut their stream capture), then ticks again so the board shows how they ended.
       (async () => {
         await d.tick();
-        while (d.children.size || d.productDesk.busy || d.curator.busy) await new Promise((r) => setTimeout(r, 500));
+        while (d.children.size || d.productDesk.busy || d.curator.busy || d.playbookDesk.busy) await new Promise((r) => setTimeout(r, 500));
         await d.tick({ launch: false });
         process.exit(0);
       })();

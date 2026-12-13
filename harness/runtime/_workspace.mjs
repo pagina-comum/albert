@@ -768,7 +768,7 @@ export const WIKI_SLUG = /^[a-z0-9][a-z0-9-]{0,63}$/;
 
 export function readWiki(cust, proj) {
   const r = readJsonOr(file(cust, proj, "wiki.json"), {});
-  return { pages: r.pages || {}, sections: r.sections || {}, assets: r.assets || {} };
+  return { pages: r.pages || {}, sections: r.sections || {}, assets: r.assets || {}, playbooks: r.playbooks || {}, playbook_index_hash: r.playbook_index_hash || null, playbook_sync: r.playbook_sync || null };
 }
 
 export function wikiCopyPath(cust, proj, slug) {
@@ -813,6 +813,366 @@ export function setCardExternal(cust, proj, id, patch) {
     c.external = { ...c.external, ...patch };
     out = c;
     return board;
+  });
+  return out;
+}
+
+/** Top-level wiki.json fields the publisher keeps (playbook index hash, last playbook sync). */
+export function recordWikiState(cust, proj, patch) {
+  updateJson(file(cust, proj, "wiki.json"), {}, (r) => {
+    const out = { ...r };
+    for (const [k, v] of Object.entries(patch)) {
+      if (!["playbook_index_hash", "playbook_sync"].includes(k)) throw new Error(`unknown wiki state ${k}`);
+      if (v === null) delete out[k];
+      else out[k] = v;
+    }
+    return out;
+  });
+}
+
+export function recordPlaybookPage(cust, proj, id, entry) {
+  if (!PLAYBOOK_ID.test(id)) throw new Error(`bad playbook id: ${id}`);
+  updateJson(file(cust, proj, "wiki.json"), {}, (r) => ({ ...r, playbooks: { ...(r.playbooks || {}), [id]: { ...((r.playbooks || {})[id] || {}), ...entry } } }));
+}
+
+// --- local models: which background jobs run on Ollama instead of Claude ---------------------
+//
+// <workspace>/models.json. Only Amalia's own small jobs can move: the memory curator, the
+// playbook drafter and (not recommended: it cannot read the code) the Product Owner. Code work
+// in runs always stays on Claude. The Ollama address must be on this machine or the local
+// network, because the point is that the text never leaves it.
+
+export const MODEL_JOBS = ["curator", "playbooks", "product-owner"];
+export const MODEL_JOB_INFO = {
+  curator: "Memory curator: proposes what the team should remember after a card is done.",
+  playbooks: "Playbook drafter: turns repeated requests into a reusable playbook for you to approve.",
+  "product-owner": "Product Owner replies: plans the backlog from your messages. Works better on Claude, which can read the code.",
+};
+const DEFAULT_MODELS = {
+  ollama: { enabled: false, url: "", model: "qwen2.5:7b-instruct", num_ctx: 8192, timeout_s: 180 },
+  jobs: { curator: { provider: "ollama", model: "" }, playbooks: { provider: "ollama", model: "" }, "product-owner": { provider: "claude", model: "" } },
+  fallback: "claude",
+};
+const OLLAMA_MODEL = /^[A-Za-z0-9][A-Za-z0-9._:/-]{0,99}$/;
+
+/** True when url is http(s) to this machine, a Docker service name or a private network address. */
+export function ollamaHostAllowed(url) {
+  let u;
+  try {
+    u = new URL(String(url));
+  } catch {
+    return false;
+  }
+  if (!/^https?:$/.test(u.protocol) || u.username || u.password) return false;
+  const h = u.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (h === "localhost" || h === "::1" || h === "host.docker.internal" || h.endsWith(".local") || h.endsWith(".internal")) return true;
+  if (/^[a-z0-9-]{1,63}$/.test(h) && !/^\d+$/.test(h)) return true; // a single-label name: a Docker service such as "ollama"
+  const m = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (!m) return /^f[cd][0-9a-f]{2}:/.test(h); // IPv6 unique local
+  const [a, b] = [Number(m[1]), Number(m[2])];
+  return a === 127 || a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+}
+
+function modelsFile() {
+  return join(root(), "models.json");
+}
+
+/** Saved settings over the defaults; ALBERT_OLLAMA_URL fills an empty address (Docker sets it). */
+export function readModelSettings(env = process.env) {
+  const s = readJsonOr(modelsFile(), {});
+  const ollama = { ...DEFAULT_MODELS.ollama, ...(s.ollama || {}) };
+  if (!ollama.url) ollama.url = env.ALBERT_OLLAMA_URL || "http://127.0.0.1:11434";
+  const jobs = {};
+  for (const j of MODEL_JOBS) jobs[j] = { ...DEFAULT_MODELS.jobs[j], ...((s.jobs || {})[j] || {}) };
+  return { ollama, jobs, fallback: s.fallback === "wait" ? "wait" : "claude", updated_at: s.updated_at || null };
+}
+
+export function setModelSettings(patch = {}) {
+  const cur = readJsonOr(modelsFile(), {});
+  const next = { ollama: { ...(cur.ollama || {}) }, jobs: { ...(cur.jobs || {}) }, fallback: cur.fallback || "claude" };
+  if (patch.ollama) {
+    const o = patch.ollama;
+    if (o.enabled !== undefined) next.ollama.enabled = o.enabled === true || o.enabled === "true";
+    if (o.url !== undefined) {
+      const url = String(o.url).trim().replace(/\/+$/, "");
+      if (url && !ollamaHostAllowed(url)) throw new Error("the Ollama address must be on this machine or your local network (localhost, host.docker.internal, a Docker service name or a private IP)");
+      next.ollama.url = url;
+    }
+    if (o.model !== undefined) {
+      if (!OLLAMA_MODEL.test(String(o.model))) throw new Error("the default local model must be an Ollama model name such as qwen2.5:7b-instruct");
+      next.ollama.model = String(o.model);
+    }
+    if (o.num_ctx !== undefined) next.ollama.num_ctx = Math.min(131072, Math.max(2048, Number(o.num_ctx) || 8192));
+    if (o.timeout_s !== undefined) next.ollama.timeout_s = Math.min(1800, Math.max(10, Number(o.timeout_s) || 180));
+  }
+  for (const [job, j] of Object.entries(patch.jobs || {})) {
+    if (!MODEL_JOBS.includes(job)) throw new Error(`unknown job ${job}; jobs are ${MODEL_JOBS.join(", ")}`);
+    const cur2 = { ...(next.jobs[job] || {}) };
+    if (j.provider !== undefined) {
+      if (!["ollama", "claude"].includes(j.provider)) throw new Error("provider must be ollama or claude");
+      cur2.provider = j.provider;
+    }
+    if (j.model !== undefined) {
+      if (j.model !== "" && !OLLAMA_MODEL.test(String(j.model))) throw new Error(`model for ${job} must be an Ollama model name, or empty for the default`);
+      cur2.model = String(j.model);
+    }
+    next.jobs[job] = cur2;
+  }
+  if (patch.fallback !== undefined) {
+    if (!["claude", "wait"].includes(patch.fallback)) throw new Error("fallback must be claude or wait");
+    next.fallback = patch.fallback;
+  }
+  next.updated_at = new Date().toISOString();
+  writeJsonAtomic(modelsFile(), next);
+  return readModelSettings();
+}
+
+// --- playbooks: reusable card recipes the team writes from your repeated requests ------------
+//
+// playbooks.json per project: { next, playbooks: [ { id: "PB-1", name, description, role,
+// model, title, goal, success_criteria, labels, priority, variables: [{ name, label,
+// default, required }], schedule: { cron, enabled } | null, status, source, evidence, ... } ] }.
+// status: proposed (the drafter wrote it; waits for you) | active | dismissed | archived.
+// source: self (drafted from repeated cards) | starter (from the built-in list) | you.
+// A playbook is only a card template: running it adds a card, which then goes through the
+// same planner, critics and policies as any other. Nothing in it runs as code.
+
+export const PLAYBOOK_ID = /^PB-\d{1,6}$/;
+export const PLAYBOOK_STATUSES = ["proposed", "active", "dismissed", "archived"];
+const PLAYBOOK_VAR = /^[a-z][a-z0-9_]{0,30}$/;
+const TEMPLATE_REF = /\{\{\s*([a-z][a-z0-9_]{0,30})\s*\}\}/g;
+
+export const STARTER_PLAYBOOKS = {
+  "flaky-tests": {
+    name: "Hunt flaky tests",
+    description: "Run the test suite several times, find tests that pass and fail without code changes, and fix the cause of each.",
+    role: "worker",
+    title: "Hunt flaky tests ({{runs}} runs)",
+    goal: "Run the project's test suite {{runs}} times in a row on the base branch without changing code. List every test that both passed and failed. For each one, find the cause (timing, order, shared state, network, randomness) and fix it so it passes every time. Do not skip, disable or retry-wrap a test to make it pass.",
+    success_criteria: "The suite passes {{runs}} times in a row. Each fixed test names its cause in the pull request description.",
+    labels: ["playbook", "tests"],
+    variables: [{ name: "runs", label: "How many runs", default: "10", required: true }],
+    schedule: { cron: "41 2 * * 0", enabled: false },
+  },
+  coverage: {
+    name: "Raise test coverage",
+    description: "Add tests to the least-tested files changed recently, without changing behaviour.",
+    role: "worker",
+    title: "Raise coverage on recent changes (last {{days}} days)",
+    goal: "Measure test coverage. Among files changed in the last {{days}} days, pick the least covered ones and add meaningful tests (behaviour, edge cases, errors), aiming for {{target}}% line coverage on each. Change no production behaviour; if a test exposes a bug, write it down in the pull request instead of fixing it here.",
+    success_criteria: "Coverage of the chosen files is at or above {{target}}%, or the pull request explains why not. All tests pass.",
+    labels: ["playbook", "tests"],
+    variables: [{ name: "days", label: "Look back (days)", default: "30", required: true }, { name: "target", label: "Target line coverage %", default: "80", required: true }],
+    schedule: { cron: "47 3 * * 0", enabled: false },
+  },
+  "security-sweep": {
+    name: "Security sweep",
+    description: "Audit dependencies for known vulnerabilities and the code for committed secrets; fix what is safe to fix.",
+    role: "worker",
+    title: "Security sweep",
+    goal: "Run the dependency audit for each package manager in the project and look for committed secrets (keys, tokens, passwords) in the code and history. Upgrade vulnerable dependencies within their compatible range and run the tests. For each secret, report only the file and line, never the value, and open a card for rotating it. Do not change anything else.",
+    success_criteria: "No high or critical vulnerabilities remain that a compatible upgrade fixes; the rest are listed with the reason. No secret value appears in any output.",
+    labels: ["playbook", "security"],
+    variables: [],
+    schedule: { cron: "53 1 * * 1", enabled: false },
+  },
+};
+
+export function readPlaybooks(cust, proj) {
+  const r = readJsonOr(file(cust, proj, "playbooks.json"), {});
+  return { next: Number(r.next) || 1, playbooks: Array.isArray(r.playbooks) ? r.playbooks : [] };
+}
+
+export function getPlaybook(cust, proj, id) {
+  return readPlaybooks(cust, proj).playbooks.find((p) => p.id === id) || null;
+}
+
+function cleanPlaybook(input, prev = {}) {
+  const pick = (k, d) => (input[k] !== undefined ? input[k] : prev[k] !== undefined ? prev[k] : d);
+  const name = String(pick("name", "")).trim().slice(0, 80);
+  if (!name) throw new Error("a playbook needs a name");
+  const role = pick("role", "worker") || "worker";
+  if (!ROLES.includes(role)) throw new Error(`role must be one of ${ROLES.join(", ")}`);
+  const model = pick("model", null) || null;
+  if (model && !TIERS.includes(model)) throw new Error(`model must be one of ${TIERS.join(", ")}`);
+  const title = String(pick("title", name)).trim().slice(0, 160) || name;
+  const goal = String(pick("goal", "")).trim().slice(0, 6000);
+  if (!goal) throw new Error("a playbook needs a goal: what the team should do each time");
+  const vars = (Array.isArray(pick("variables", [])) ? pick("variables", []) : []).slice(0, 10).map((v) => {
+    const n = String(v?.name || "").trim();
+    if (!PLAYBOOK_VAR.test(n)) throw new Error(`variable name ${n || "(empty)"} must be lowercase letters, digits and _`);
+    return { name: n, label: String(v.label || n).slice(0, 60), default: String(v.default ?? "").slice(0, 300), required: v.required !== false };
+  });
+  if (new Set(vars.map((v) => v.name)).size !== vars.length) throw new Error("variable names must be unique");
+  const out = {
+    name,
+    description: String(pick("description", "")).trim().slice(0, 400),
+    role,
+    model,
+    title,
+    goal,
+    success_criteria: String(pick("success_criteria", "")).trim().slice(0, 2000),
+    labels: [...new Set((Array.isArray(pick("labels", [])) ? pick("labels", []) : String(pick("labels", "")).split(",")).map((s) => String(s).trim()).filter(Boolean).slice(0, 8))],
+    priority: Math.min(5, Math.max(1, Number(pick("priority", 3)) || 3)),
+    variables: vars,
+  };
+  const known = new Set(vars.map((v) => v.name));
+  for (const text of [out.title, out.goal, out.success_criteria]) {
+    for (const m of text.matchAll(TEMPLATE_REF)) if (!known.has(m[1])) throw new Error(`{{${m[1]}}} is used but not a variable of this playbook`);
+  }
+  const secrets = scanText([out.name, out.description, out.title, out.goal, out.success_criteria, ...vars.map((v) => v.default)].join("\n"));
+  if (secrets.length) throw new Error(`a playbook never stores credentials (${describe(secrets)})`);
+  const sch = pick("schedule", null);
+  if (sch && sch.cron) {
+    parseCron(String(sch.cron));
+    out.schedule = { cron: String(sch.cron).trim(), enabled: sch.enabled === true || sch.enabled === "true" };
+  } else out.schedule = null;
+  return out;
+}
+
+export function addPlaybook(cust, proj, input = {}, { status = "active", source = "you", by = "user", evidence = null } = {}) {
+  if (!getProject(cust, proj)) throw new Error(`no such project: ${cust}/${proj}`);
+  if (!PLAYBOOK_STATUSES.includes(status)) throw new Error(`status must be one of ${PLAYBOOK_STATUSES.join(", ")}`);
+  const clean = cleanPlaybook(input);
+  let created;
+  updateJson(file(cust, proj, "playbooks.json"), {}, (r) => {
+    const cur = { next: Number(r.next) || 1, playbooks: Array.isArray(r.playbooks) ? r.playbooks : [] };
+    const dup = cur.playbooks.find((p) => p.status !== "dismissed" && p.name.toLowerCase() === clean.name.toLowerCase());
+    if (dup) throw new Error(`a playbook named "${clean.name}" already exists (${dup.id})`);
+    const now = new Date().toISOString();
+    created = { id: `PB-${cur.next}`, ...clean, status, source, by: authorOf(by), evidence, runs: 0, last_run_at: null, created_at: now, updated_at: now };
+    if (input.starter) created.starter = String(input.starter);
+    cur.playbooks.push(created);
+    cur.next += 1;
+    return cur;
+  });
+  syncPlaybookSchedule(cust, proj, created);
+  return created;
+}
+
+export function updatePlaybook(cust, proj, id, patch = {}, { by = "user" } = {}) {
+  let out;
+  updateJson(file(cust, proj, "playbooks.json"), {}, (r) => {
+    const list = Array.isArray(r.playbooks) ? r.playbooks : [];
+    const pb = list.find((p) => p.id === id);
+    if (!pb) throw new Error(`no such playbook ${id}`);
+    const clean = cleanPlaybook(patch, pb);
+    if (patch.name && list.some((p) => p.id !== id && p.status !== "dismissed" && p.name.toLowerCase() === clean.name.toLowerCase())) throw new Error(`a playbook named "${clean.name}" already exists`);
+    Object.assign(pb, clean, { updated_at: new Date().toISOString(), edited_by: authorOf(by) });
+    out = pb;
+    return { ...r, playbooks: list };
+  });
+  syncPlaybookSchedule(cust, proj, out);
+  return out;
+}
+
+/** keep (proposed -> active), dismiss, archive, restore. */
+export function setPlaybookStatus(cust, proj, id, action, { by = "user", reason = null } = {}) {
+  const to = { keep: "active", activate: "active", restore: "active", dismiss: "dismissed", archive: "archived" }[action];
+  if (!to) throw new Error("action must be keep, dismiss, archive or restore");
+  let out;
+  updateJson(file(cust, proj, "playbooks.json"), {}, (r) => {
+    const list = Array.isArray(r.playbooks) ? r.playbooks : [];
+    const pb = list.find((p) => p.id === id);
+    if (!pb) throw new Error(`no such playbook ${id}`);
+    if (action === "keep" && pb.status !== "proposed") throw new Error(`${id} is ${pb.status}, not waiting for you`);
+    pb.status = to;
+    pb.updated_at = new Date().toISOString();
+    pb.decided = { action, by: authorOf(by), at: pb.updated_at, reason };
+    out = pb;
+    return { ...r, playbooks: list };
+  });
+  syncPlaybookSchedule(cust, proj, out);
+  return out;
+}
+
+export function adoptStarter(cust, proj, key, { by = "user" } = {}) {
+  const s = STARTER_PLAYBOOKS[key];
+  if (!s) throw new Error(`no starter playbook ${key}; starters are ${Object.keys(STARTER_PLAYBOOKS).join(", ")}`);
+  return addPlaybook(cust, proj, { ...s, starter: key }, { status: "active", source: "starter", by });
+}
+
+/** The card a playbook makes with these values; throws on a missing required value. */
+export function renderPlaybook(pb, vars = {}) {
+  const values = {};
+  for (const v of pb.variables || []) {
+    const val = String(vars[v.name] ?? v.default ?? "").trim().slice(0, 300);
+    if (!val && v.required) throw new Error(`${pb.id} needs a value for ${v.label || v.name}`);
+    values[v.name] = val;
+  }
+  const secrets = scanText(Object.values(values).join("\n"));
+  if (secrets.length) throw new Error(`a playbook value looks like a credential (${describe(secrets)})`);
+  const fill = (t) => String(t || "").replace(TEMPLATE_REF, (_, n) => values[n] ?? "");
+  return {
+    title: fill(pb.title).slice(0, 200),
+    goal: `${fill(pb.goal)}\n\nFrom playbook ${pb.id} "${pb.name}".`,
+    success_criteria: fill(pb.success_criteria),
+    role: pb.role,
+    model: pb.model || null,
+    priority: pb.priority || 3,
+    labels: [...new Set(["playbook", ...(pb.labels || [])])],
+    playbook: pb.id,
+  };
+}
+
+/** Adds a card from an active playbook. */
+export function runPlaybook(cust, proj, id, { vars = {}, column = "backlog", by = "user", initiator = "human" } = {}) {
+  const pb = getPlaybook(cust, proj, id);
+  if (!pb) throw new Error(`no such playbook ${id}`);
+  if (pb.status !== "active") throw new Error(`${id} is ${pb.status}; only an active playbook can run`);
+  const card = addCard(cust, proj, { ...renderPlaybook(pb, vars), column, initiator }, { by });
+  updateJson(file(cust, proj, "playbooks.json"), {}, (r) => {
+    const list = Array.isArray(r.playbooks) ? r.playbooks : [];
+    const x = list.find((p) => p.id === id);
+    if (x) {
+      x.runs = (x.runs || 0) + 1;
+      x.last_run_at = new Date().toISOString();
+      x.last_card = card.id;
+    }
+    return { ...r, playbooks: list };
+  });
+  return card;
+}
+
+/**
+ * Keeps one schedule per playbook in schedules.json (id P-<n>), enabled only while the
+ * playbook is active and its schedule is on. The card it makes uses the default values.
+ */
+export function syncPlaybookSchedule(cust, proj, pb) {
+  if (!pb) return null;
+  const sid = `P-${pb.id.slice(3)}`;
+  const want = pb.status === "active" && pb.schedule && pb.schedule.enabled;
+  let template = null;
+  if (want) {
+    try {
+      template = cardFields({ ...renderPlaybook(pb, {}), recurring: false });
+    } catch (e) {
+      throw new Error(`${pb.id} cannot be scheduled: ${e.message}`);
+    }
+  }
+  let out = null;
+  updateSchedules(cust, proj, (s) => {
+    const i = s.schedules.findIndex((x) => x.id === sid);
+    if (!want) {
+      if (i >= 0) {
+        s.schedules[i].enabled = false;
+        s.schedules[i].paused_reason = pb.status === "active" ? "playbook schedule turned off" : `playbook ${pb.status}`;
+        out = s.schedules[i];
+      }
+      return s;
+    }
+    const gap = minIntervalMinutes(pb.schedule.cron);
+    if (gap < s.min_interval_minutes) throw new Error(`schedule fires every ${gap} minutes; this project's floor is ${s.min_interval_minutes}`);
+    const enabledOthers = s.schedules.filter((x) => x.enabled && x.id !== sid).length;
+    if (enabledOthers >= s.max_enabled) throw new Error(`this project already has ${enabledOthers} enabled schedules (max ${s.max_enabled})`);
+    const base = i >= 0 ? s.schedules[i] : { id: sid, last_fired_at: null, consecutive_failures: 0, created: new Date().toISOString() };
+    const changed = base.cron !== pb.schedule.cron || !base.enabled;
+    const entry = { ...base, cron: pb.schedule.cron, enabled: true, paused_reason: null, card_template: template, playbook: pb.id };
+    if (changed) entry.next_run_at = new Date(nextRun(pb.schedule.cron)).toISOString();
+    if (i >= 0) s.schedules[i] = entry;
+    else s.schedules.push(entry);
+    out = entry;
+    return s;
   });
   return out;
 }
@@ -939,6 +1299,7 @@ export function cardFields(input = {}) {
     ends_when_met: endsWhenMet,
     labels: Array.isArray(input.labels) ? input.labels : String(input.labels || "").split(",").map((s) => s.trim()).filter(Boolean),
     depends_on: cardIdList(input.depends_on),
+    playbook: input.playbook && PLAYBOOK_ID.test(String(input.playbook)) ? String(input.playbook) : null,
   };
 }
 

@@ -41,7 +41,7 @@ const WORKSPACE_ROOT = path.resolve(argValue('--workspace', process.env.ALBERT_W
 // The installed copy in the store wins, but only when it is the current set: a store installed
 // by 2.0 has _workspace.mjs without _looks.mjs, and mixing its modules with this console's
 // expectations would fail at the first looks or floor request.
-const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs', '_product.mjs', '_audit.mjs', '_guard.mjs', '_prs.mjs', '_secrets.mjs', '_curator.mjs', '_wiki.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
+const STORE_RUNTIME_OK = ['_brand.mjs', '_office.mjs', '_workspace.mjs', '_trace.mjs', '_looks.mjs', '_integrations.mjs', '_costs.mjs', '_home.mjs', '_notify.mjs', '_instruct.mjs', '_mail.mjs', '_product.mjs', '_audit.mjs', '_guard.mjs', '_prs.mjs', '_secrets.mjs', '_curator.mjs', '_wiki.mjs', '_llm.mjs', '_playbooks.mjs'].every((f) => fs.existsSync(path.join(STORE_ROOT, f)));
 const RUNTIME_DIR = path.resolve(argValue('--runtime', STORE_RUNTIME_OK ? STORE_ROOT : path.join(__dirname, '..', 'harness', 'runtime')));
 const BOARD_WRITES = args.includes('--allow-board-writes');
 // Host header allowlist. Published from Docker the console listens on 0.0.0.0, and a hostile
@@ -79,6 +79,7 @@ let N = null; // _notify.mjs
 let I = null; // _instruct.mjs
 let A = null; // _audit.mjs
 let K = null; // _wiki.mjs
+let LL = null; // _llm.mjs
 try {
   W = await import(pathToFileURL(path.join(RUNTIME_DIR, '_workspace.mjs')).href);
   T = await import(pathToFileURL(path.join(RUNTIME_DIR, '_trace.mjs')).href);
@@ -90,6 +91,7 @@ try {
   I = await import(pathToFileURL(path.join(RUNTIME_DIR, '_instruct.mjs')).href);
   A = await import(pathToFileURL(path.join(RUNTIME_DIR, '_audit.mjs')).href);
   K = await import(pathToFileURL(path.join(RUNTIME_DIR, '_wiki.mjs')).href);
+  LL = await import(pathToFileURL(path.join(RUNTIME_DIR, '_llm.mjs')).href);
 } catch (e) {
   console.error(`runtime modules unavailable in ${RUNTIME_DIR} (${e.message}); board and trace endpoints are off`);
 }
@@ -525,6 +527,124 @@ async function handleMemoryWrite(req, res, cust, proj) {
     return sendJson(res, 200, { result, memory: memoryView(cust, proj) });
   } catch (e) {
     return sendJson(res, /no such|no memory entry/.test(e.message) ? 404 : 400, { error: e.message });
+  }
+}
+
+// ---------- local models and playbooks ----------
+function buildModels() {
+  if (!W || !W.readModelSettings || !LL) return { available: false };
+  const settings = W.readModelSettings();
+  let usage = null;
+  try {
+    usage = LL.jobUsage({ days: 30, haikuRate: C && C.blendedRate ? C.blendedRate(C.readPricing(), 'haiku') : null });
+  } catch (e) {
+    usage = null;
+  }
+  return {
+    available: true,
+    writable: BOARD_WRITES,
+    settings,
+    jobs: W.MODEL_JOBS.map((j) => ({ id: j, info: W.MODEL_JOB_INFO[j], route: LL.routeFor(j, settings).provider })),
+    status: LL.ollamaStatus(),
+    usage,
+  };
+}
+
+async function handleModelsWrite(req, res, test) {
+  if (writeGuard(req, res)) return;
+  if (!W || !W.setModelSettings || !LL) return sendJson(res, 503, { error: 'model settings unavailable' });
+  let body;
+  try {
+    body = await readBody(req, 16 * 1024);
+  } catch (e) {
+    return sendJson(res, e.status || 400, { error: e.message });
+  }
+  try {
+    if (test) {
+      // Reach Ollama from here to list its models; the result is not recorded (the store is the runner's).
+      const url = String(body.url || W.readModelSettings().ollama.url).trim().replace(/\/+$/, '');
+      return sendJson(res, 200, { url, ...(await LL.listOllamaModels(url, { record: false })) });
+    }
+    const settings = W.setModelSettings({ ollama: body.ollama, jobs: body.jobs, fallback: body.fallback });
+    broadcast('workspace', { models: true });
+    return sendJson(res, 200, { settings });
+  } catch (e) {
+    return sendJson(res, 400, { error: e.message });
+  }
+}
+
+function playbookView(cust, proj) {
+  const pbs = W.readPlaybooks(cust, proj).playbooks;
+  const wiki = K ? W.readWiki(cust, proj) : { playbooks: {} };
+  const integ = W.readIntegrations(cust, proj);
+  return {
+    playbooks: pbs.map((pb) => ({ ...pb, page: wiki.playbooks[pb.id] ? { url: wiki.playbooks[pb.id].url, published_at: wiki.playbooks[pb.id].published_at } : null })),
+    wiki: { enabled: !!integ.wiki.enabled && !!integ.wiki.doc_id, sync: wiki.playbook_sync || null, index_url: wiki.sections && wiki.sections.playbook && integ.wiki.workspace_id ? `https://app.clickup.com/${integ.wiki.workspace_id}/v/dc/${integ.wiki.doc_id}/${wiki.sections.playbook}` : null },
+  };
+}
+
+function buildPlaybooks() {
+  if (!W || !W.readPlaybooks) return { available: false };
+  const ws = W.loadWorkspace();
+  const projects = ws.projects.map((p) => ({ customer: p.customer, id: p.id, name: p.name || p.id, roles: W.readRoles(p.customer, p.id).allowed_roles, ...playbookView(p.customer, p.id) }));
+  const proposals = [];
+  for (const p of projects) for (const pb of p.playbooks) if (pb.status === 'proposed') proposals.push({ customer: p.customer, project: p.id, playbook: pb });
+  return {
+    available: true,
+    writable: BOARD_WRITES,
+    roles: W.ROLES,
+    tiers: ['haiku', 'sonnet', 'opus'],
+    starters: Object.entries(W.STARTER_PLAYBOOKS).map(([key, s]) => ({ key, name: s.name, description: s.description, schedule: s.schedule })),
+    projects,
+    proposals,
+  };
+}
+
+async function handlePlaybookWrite(req, res, cust, proj) {
+  if (writeGuard(req, res)) return;
+  if (!W || !W.addPlaybook) return sendJson(res, 503, { error: 'workspace module unavailable' });
+  let body;
+  try {
+    body = await readBody(req, 32 * 1024);
+  } catch (e) {
+    return sendJson(res, e.status || 400, { error: e.message });
+  }
+  const id = typeof body.id === 'string' ? body.id : '';
+  const fields = {};
+  for (const k of ['name', 'description', 'role', 'model', 'title', 'goal', 'success_criteria', 'labels', 'priority', 'variables', 'schedule']) if (body.playbook && body.playbook[k] !== undefined) fields[k] = body.playbook[k];
+  try {
+    let result;
+    switch (body.action) {
+      case 'add': result = W.addPlaybook(cust, proj, fields, { status: 'active', source: 'you', by: 'console' }); break;
+      case 'update': result = W.updatePlaybook(cust, proj, id, fields, { by: 'console' }); break;
+      case 'keep': {
+        if (Object.keys(fields).length) W.updatePlaybook(cust, proj, id, fields, { by: 'console' });
+        result = W.setPlaybookStatus(cust, proj, id, 'keep', { by: 'console' });
+        break;
+      }
+      case 'dismiss': case 'archive': case 'restore':
+        result = W.setPlaybookStatus(cust, proj, id, body.action, { by: 'console', reason: body.reason ? String(body.reason).slice(0, 300) : null });
+        break;
+      case 'starter': result = W.adoptStarter(cust, proj, String(body.starter || ''), { by: 'console' }); break;
+      case 'run': {
+        // People add cards to backlog or ready only, as on the board.
+        const column = body.column === 'ready' ? 'ready' : 'backlog';
+        const vars = body.vars && typeof body.vars === 'object' ? body.vars : {};
+        result = W.runPlaybook(cust, proj, id, { vars, column, by: 'console' });
+        broadcast('board', { customer: cust, project: proj });
+        break;
+      }
+      case 'publish': {
+        if (!K) return sendJson(res, 503, { error: 'wiki module unavailable' });
+        result = K.retryPlaybooks(cust, proj);
+        break;
+      }
+      default: return sendJson(res, 400, { error: 'action must be add, update, keep, dismiss, archive, restore, starter, run or publish' });
+    }
+    broadcast('workspace', { customer: cust, project: proj, playbooks: true });
+    return sendJson(res, 200, { result, ...playbookView(cust, proj) });
+  } catch (e) {
+    return sendJson(res, /no such/.test(e.message) ? 404 : 400, { error: e.message });
   }
 }
 
@@ -1450,6 +1570,15 @@ const server = http.createServer(async (req, res) => {
       return await handleSettingsWrite(req, res, cust, null);
     }
     if (pathname === '/api/memory') return sendJson(res, 200, buildMemory());
+    if (pathname === '/api/models') {
+      if (req.method === 'POST') return await handleModelsWrite(req, res, false);
+      return sendJson(res, 200, buildModels());
+    }
+    if (pathname === '/api/models/test') {
+      if (req.method !== 'POST') return sendJson(res, 405, { error: 'POST to test the Ollama address' });
+      return await handleModelsWrite(req, res, true);
+    }
+    if (pathname === '/api/playbooks') return sendJson(res, 200, buildPlaybooks());
     const custMemory = pathname.match(/^\/api\/customers\/([^/]+)\/memory$/);
     if (custMemory) {
       if (isUnsafeSegment(custMemory[1])) return sendJson(res, 400, { error: 'invalid path' });
@@ -1593,6 +1722,12 @@ const server = http.createServer(async (req, res) => {
         if (req.method === 'POST') return await handleMemoryWrite(req, res, cust, proj);
         const b = W.memoryBlock(cust, proj);
         return sendJson(res, 200, { ...memoryView(cust, proj), preview: { text: b.text, hash: b.hash, tokens: b.tokens, budget: b.budget, entries: b.entries, left_out: b.left_out } });
+      }
+      if (rest === 'playbooks') {
+        if (!W || !W.readPlaybooks) return sendJson(res, 503, { error: 'workspace module unavailable' });
+        if (!W.getProject(cust, proj)) return sendJson(res, 404, { error: 'no such project' });
+        if (req.method === 'POST') return await handlePlaybookWrite(req, res, cust, proj);
+        return sendJson(res, 200, playbookView(cust, proj));
       }
       if (rest === 'goals') {
         if (!W || !W.readGoals) return sendJson(res, 503, { error: 'workspace module unavailable' });

@@ -19,6 +19,7 @@ from claude_agent_sdk import create_sdk_mcp_server, tool
 from config import (
     DISPATCH_MJS,
     DISPATCH_MODE,
+    PLAYBOOKS_MJS,
     INBOX_MJS,
     LAUNCH_PS1,
     LAUNCH_SH,
@@ -109,6 +110,18 @@ async def _workspace(*argv: str) -> tuple[bool, str]:
     return True, proc.stdout
 
 
+async def _playbooks(*argv: str) -> tuple[bool, str]:
+    """Run _playbooks.mjs the same way as _workspace (argv entries, never a shell string)."""
+    cmd = ["node", str(PLAYBOOKS_MJS), *argv]
+    try:
+        proc = await asyncio.to_thread(_run, cmd, _runtime_env())
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return False, f"could not run _playbooks.mjs: {e}"
+    if proc.returncode != 0:
+        return False, (proc.stderr.strip() or "failed").splitlines()[0]
+    return True, proc.stdout
+
+
 def _ids_ok(customer: str, project: str) -> bool:
     return _safe_run_id(customer) and _safe_run_id(project)
 
@@ -143,8 +156,11 @@ TOOLSETS = {
         "send_to_albert", "start_albert_run", "add_card", "move_card", "add_schedule",
         "pause_schedule", "resume_run", "get_board", "sync_tracker",
     ],
-    "product-owner": ["get_board", "add_backlog", "sync_tracker", "ask_you", "record_answers"],
-    "project-manager": ["get_board", "update_card", "move_card", "create_customer", "create_project"],
+    "product-owner": ["get_board", "add_backlog", "sync_tracker", "ask_you", "record_answers", "list_playbooks"],
+    "project-manager": [
+        "get_board", "update_card", "move_card", "create_customer", "create_project",
+        "list_playbooks", "run_playbook",
+    ],
 }
 
 # Card history records who planned what; the concierge writes as "chat".
@@ -152,6 +168,8 @@ AUTHOR_OF = {"concierge": "chat", "product-owner": "product-owner", "project-man
 
 ROLE_NAMES = ("worker", "designer", "data-scientist", "researcher", "devops", "documenter")
 MODEL_TIERS = ("haiku", "sonnet", "opus")
+PLAYBOOK_ID_RE = re.compile(r"^PB-\d{1,6}$")
+VAR_NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,30}$")
 HOURS_RE = re.compile(r"^\d{1,2}:\d{2}-\d{1,2}:\d{2}$")
 DAYS_RE = re.compile(r"^[0-7](-[0-7])?(,[0-7](-[0-7])?)*$")
 TZ_RE = re.compile(r"^[A-Za-z_]+(/[A-Za-z0-9_+-]+){0,2}$|^UTC$")
@@ -896,6 +914,94 @@ def make_albert_tools(state: SessionState, persona: str = "concierge") -> list:
                 return _text(f"project created, but its roles were not set: {rout}", is_error=True)
         return _text(f"Project {customer}/{pid} is set up on {rel.as_posix()}. Its board is empty and ready for a backlog.")
 
+
+    # Playbooks are reviewed card templates. The chat may list them and start an active one,
+    # never write one: a template changes what every later card says, so creating, keeping and
+    # editing stay with the person in CONFIG > PLAYBOOKS.
+    @tool(
+        "list_playbooks",
+        "List a project's playbooks (saved card templates): id, name, status (active, proposed, "
+        "dismissed, archived), role, how often it ran and its schedule. Check here before "
+        "writing a card by hand: an active playbook for the same request gives a reviewed card.",
+        {
+            "type": "object",
+            "properties": {"customer": {"type": "string"}, "project": {"type": "string"}},
+            "required": ["customer", "project"],
+        },
+    )
+    async def list_playbooks(args):
+        customer = str(args.get("customer", "")).strip()
+        project = str(args.get("project", "")).strip()
+        if not _ids_ok(customer, project):
+            return _text("customer and project must be plain ids.", is_error=True)
+        ok, out = await _playbooks("list", customer, project)
+        if not ok:
+            return _text(f"could not read the playbooks: {out}", is_error=True)
+        try:
+            items = json.loads(out)
+        except ValueError:
+            return _text("unreadable playbook list.", is_error=True)
+        if not items:
+            return _text(f"{customer}/{project} has no playbooks. Starters and new ones are added in CONFIG > PLAYBOOKS.")
+        lines = []
+        for pb in items:
+            sched = pb.get("schedule") or {}
+            when = f", schedule {sched.get('cron')}" + ("" if sched.get("enabled") else " (off)") if sched.get("cron") else ""
+            lines.append(f"{pb.get('id')} {pb.get('name')!r}: {pb.get('status')}, role {pb.get('role') or 'worker'}, ran {pb.get('runs') or 0}x{when}")
+        ok, detail = True, []
+        for pb in items:
+            if pb.get("status") != "active":
+                continue
+            ok, shown = await _playbooks("show", customer, project, pb["id"])
+            if not ok:
+                continue
+            try:
+                full = json.loads(shown)
+            except ValueError:
+                continue
+            names = [f"{v.get('name')}" + ("*" if v.get("required") else "") + (f"={v.get('default')}" if v.get("default") not in (None, "") else "") for v in full.get("variables") or []]
+            if names:
+                detail.append(f"{pb['id']} values: {', '.join(names)} (* required)")
+        return _text("\n".join(lines + detail))
+
+    @tool(
+        "run_playbook",
+        "Add a card from an active playbook. values fills the playbook's {{variables}}; "
+        "column is backlog (default) or ready. Use ready only when the person said to start. "
+        "Proposed playbooks cannot run until the person keeps them.",
+        {
+            "type": "object",
+            "properties": {
+                "customer": {"type": "string"},
+                "project": {"type": "string"},
+                "playbook_id": {"type": "string"},
+                "values": {"type": "object", "additionalProperties": {"type": "string"}},
+                "column": {"type": "string", "enum": ["backlog", "ready"]},
+            },
+            "required": ["customer", "project", "playbook_id"],
+        },
+    )
+    async def run_playbook(args):
+        customer = str(args.get("customer", "")).strip()
+        project = str(args.get("project", "")).strip()
+        pb_id = str(args.get("playbook_id", "")).strip().upper()
+        if not _ids_ok(customer, project) or not PLAYBOOK_ID_RE.match(pb_id):
+            return _text("customer and project must be plain ids and playbook_id like PB-3.", is_error=True)
+        column = str(args.get("column") or "backlog").strip()
+        if column not in ("backlog", "ready"):
+            return _text("column must be backlog or ready.", is_error=True)
+        argv = ["run", customer, project, pb_id, "--column", column, "--by", author]
+        for name, value in (args.get("values") or {}).items():
+            name = str(name).strip()
+            if not VAR_NAME_RE.match(name):
+                return _text(f"{name!r} is not a playbook value name.", is_error=True)
+            argv += [f"--var-{name}", _arg(str(value))]
+        ok, out = await _playbooks(*argv)
+        if not ok:
+            return _text(f"could not run {pb_id}: {out}", is_error=True)
+        card = json.loads(out)
+        return _text(f"{pb_id} added {card.get('id')} {card.get('title')!r} to {column.upper()} on {customer}/{project} for {card.get('role') or 'worker'}.")
+
     return [
         send_to_albert,
         start_albert_run,
@@ -909,6 +1015,8 @@ def make_albert_tools(state: SessionState, persona: str = "concierge") -> list:
         update_card,
         create_customer,
         create_project,
+        list_playbooks,
+        run_playbook,
         sync_tracker,
         ask_you,
         record_answers,

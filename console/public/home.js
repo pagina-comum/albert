@@ -56,6 +56,7 @@
       H.error = e.message;
     }
     try { H.mem = await fetchJSON('/api/memory'); } catch (e) { H.mem = null; }
+    try { H.pb = await fetchJSON('/api/playbooks'); } catch (e) { H.pb = null; }
   }
 
   async function show() {
@@ -521,6 +522,49 @@
     return p;
   }
 
+  /* ---------------- playbook proposals ---------------- */
+
+  // Playbooks the team drafted from requests you repeated: keep, edit in CONFIG, or dismiss.
+  function playbooksWaiting(d) {
+    const m = H.pb;
+    if (!m || !m.available || !m.proposals.length) return null;
+    const items = m.proposals.slice(0, 4);
+    const more = el('button', 'board-chip board-chip-btn', 'ALL PLAYBOOKS');
+    more.type = 'button';
+    more.addEventListener('click', () => A.setView('config', 'playbooks'));
+    const p = panel('home-playbooks', `// PLAYBOOKS TO REVIEW  (${m.proposals.length})`, more);
+    p.append(el('p', 'board-hint', 'You asked for the same kind of work several times. Keep a playbook to run it again with one click; nothing runs until you do.'));
+    for (const x of items) {
+      const pb = x.playbook;
+      const box = el('div', 'mem-card pb-card');
+      const head = el('div', 'mem-card-head');
+      head.append(el('span', 'mem-kind pb-kind', 'PLAYBOOK'), el('span', 'mem-id', `${x.customer}/${x.project} · ${pb.id} · ${rel(pb.created_at)}`));
+      box.append(head, el('p', 'pb-name', pb.name));
+      if (pb.description) box.append(el('p', 'mem-text', pb.description));
+      box.append(el('p', 'pb-template', pb.title));
+      const ev = pb.evidence || {};
+      box.append(el('p', 'mem-evidence', `${(ev.cards || []).length ? `from ${ev.cards.join(', ')}` : ''}${ev.drafted_by ? ` · drafted by ${ev.drafted_by}` : ''}`));
+      const url = `/api/customers/${encodeURIComponent(x.customer)}/projects/${encodeURIComponent(x.project)}/playbooks`;
+      const acts = el('div', 'mem-acts');
+      const keep = el('button', 'board-chip mem-go', 'KEEP');
+      keep.type = 'button';
+      keep.disabled = !d.writable;
+      keep.addEventListener('click', () => act(() => post(url, { action: 'keep', id: pb.id }), `${pb.id} kept: run it from CONFIG > PLAYBOOKS or the board`));
+      const edit = el('button', 'board-chip', 'EDIT');
+      edit.type = 'button';
+      edit.addEventListener('click', () => { try { localStorage.setItem('hc.config.playbook', `${x.customer}/${x.project}/${pb.id}`); } catch (e) { /* storage unavailable */ } A.setView('config', 'playbooks'); });
+      const drop = el('button', 'board-chip mem-no', 'DISMISS');
+      drop.type = 'button';
+      drop.disabled = !d.writable;
+      drop.addEventListener('click', () => act(() => post(url, { action: 'dismiss', id: pb.id }), `${pb.id} dismissed: the team will not propose it again`));
+      acts.append(keep, edit, drop);
+      box.append(acts);
+      p.append(box);
+    }
+    if (m.proposals.length > items.length) p.append(el('p', 'board-hint', `${m.proposals.length - items.length} more in CONFIG > PLAYBOOKS.`));
+    return p;
+  }
+
   /* ---------------- alerts, next ---------------- */
 
   function alerts(d) {
@@ -733,6 +777,8 @@
     main.append(needsYou(d));
     const mem = memoryWaiting(d);
     if (mem) main.append(mem);
+    const pbw = playbooksWaiting(d);
+    if (pbw) main.append(pbw);
     main.append(working(d), customers(d));
     for (const x of [instruct(d), pending(d), alerts(d), upNext(d), notifications(d), history(d)]) if (x) side.append(x);
     grid.append(main, side);

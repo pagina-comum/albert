@@ -450,3 +450,71 @@ test("wiki: settings behind the board guard and validated, published pages in se
   assert.equal(retry.status, 400);
   assert.match(retry.body.error, /no wiki pages to publish/);
 });
+
+test("models: settings behind the guard, local addresses only, usage for the COSTS view", async () => {
+  const m = (await get("/api/models")).body;
+  assert.equal(m.available, true);
+  assert.equal(m.settings.ollama.enabled, true);
+  assert.deepEqual(m.jobs.map((j) => [j.id, j.route]), [["curator", "ollama"], ["playbooks", "ollama"], ["product-owner", "claude"]]);
+  assert.ok(m.usage.totals.local.calls > 0);
+  assert.equal(m.status.ok, true);
+  assert.equal((await postJson("/api/models", { fallback: "wait" }, {})).status, 403);
+  const pub = await postJson("/api/models", { ollama: { url: "https://ollama.example.com" } });
+  assert.equal(pub.status, 400);
+  assert.match(pub.body.error, /local network/);
+  const ok = await postJson("/api/models", { jobs: { "product-owner": { provider: "ollama", model: "llama3.1:8b" } }, fallback: "wait" });
+  assert.equal(ok.status, 200, JSON.stringify(ok.body));
+  assert.equal(ok.body.settings.jobs["product-owner"].model, "llama3.1:8b");
+  assert.equal(ok.body.settings.fallback, "wait");
+  // the connection test never reaches a public address
+  const t = await postJson("/api/models/test", { url: "http://8.8.8.8:11434" });
+  assert.equal(t.status, 200);
+  assert.equal(t.body.ok, false);
+  assert.match(t.body.error, /not allowed/);
+  assert.equal((await postJson("/api/models/test", { url: "http://127.0.0.1:1" }, {})).status, 403);
+  assert.ok((await get("/api/costs?days=30")).body.background.totals.local.calls > 0);
+});
+
+test("playbooks: proposals for HOME, keep with edits, run into the board, starters and publish", async () => {
+  const all = (await get("/api/playbooks")).body;
+  assert.equal(all.available, true);
+  assert.equal(all.proposals.length, 1);
+  const prop = all.proposals[0].playbook;
+  assert.equal(prop.status, "proposed");
+  assert.equal(prop.evidence.cards.length, 3);
+  const store = all.projects.find((p) => p.customer === "acme" && p.id === "store");
+  const flaky = store.playbooks.find((p) => p.starter === "flaky-tests");
+  assert.match(flaky.page.url, /^https:\/\/app\.clickup\.com\//);
+  assert.match(store.wiki.index_url, /9pbidx$/);
+
+  const url = "/api/customers/acme/projects/store/playbooks";
+  assert.equal((await postJson(url, { action: "keep", id: prop.id }, {})).status, 403);
+  assert.equal((await postJson(url, { action: "run", id: prop.id, vars: { category: "hats" } })).status, 400, "a proposal cannot run");
+  const kept = await postJson(url, { action: "keep", id: prop.id, playbook: { name: "Size guide per category" } });
+  assert.equal(kept.status, 200, JSON.stringify(kept.body));
+  assert.equal(kept.body.result.status, "active");
+  assert.equal(kept.body.result.name, "Size guide per category");
+
+  assert.equal((await postJson(url, { action: "run", id: prop.id })).status, 400, "category is required");
+  const ran = await postJson(url, { action: "run", id: prop.id, vars: { category: "hats" }, column: "in_progress" });
+  assert.equal(ran.status, 200, JSON.stringify(ran.body));
+  assert.equal(ran.body.result.column, "backlog", "people add to backlog or ready only");
+  assert.equal(ran.body.result.title, "Size guide for hats");
+  const card = (await get("/api/customers/acme/projects/store/board")).body.board.cards.find((c) => c.id === ran.body.result.id);
+  assert.equal(card.playbook, prop.id);
+
+  const st = await postJson(url, { action: "starter", starter: "coverage" });
+  assert.equal(st.status, 200);
+  assert.equal(st.body.result.status, "active");
+  assert.equal((await postJson(url, { action: "starter", starter: "coverage" })).status, 400);
+  const added = await postJson(url, { action: "add", playbook: { name: "Bump a dependency", role: "worker", title: "Bump {{pkg}}", goal: "Update {{pkg}} and fix what breaks.", variables: [{ name: "pkg", required: true }] } });
+  assert.equal(added.status, 200, JSON.stringify(added.body));
+  assert.equal(added.body.result.source, "you");
+  assert.equal((await postJson(url, { action: "add", playbook: { name: "Leaky", role: "worker", title: "t", goal: "use ghp_abcdefghijklmnopqrstuvwxyz0123456789" } })).status, 400);
+  assert.equal((await postJson(url, { action: "archive", id: "PB-999" })).status, 404);
+  assert.equal((await postJson(url, { action: "fly" })).status, 400);
+  const pubAgain = await postJson(url, { action: "publish" });
+  assert.equal(pubAgain.status, 200);
+  assert.equal(pubAgain.body.wiki.sync, null);
+});
+

@@ -950,3 +950,41 @@ button.home-todo:hover .home-todo-title { color: var(--cyan-hi); }
 .board-wiki { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; font-size: var(--fs-sm); }
 .board-wiki-link { color: var(--cyan); text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .board-wiki-link:hover { text-decoration: underline; }
+
+/* ---- playbooks (CONFIG > PLAYBOOKS, HOME) ---- */
+.pb-card { --mk: var(--violet); }
+.pb-kind { --mk: var(--violet); }
+.pb-kind.is-new { --mk: var(--gold); color: var(--gold-hi); }
+.pb-card + .pb-card { margin-top: var(--s2); }
+.cfg-editor > .pb-card { margin-top: var(--s2); }
+.home-playbooks .pb-card { margin-top: var(--s2); }
+.pb-name { margin: 0; font-size: var(--fs-md, 0.875rem); font-weight: 600; color: var(--text); }
+.pb-template { margin: 0; font-size: var(--fs-sm); color: var(--cyan); font-family: var(--mono, monospace); overflow-wrap: anywhere; }
+.pb-goal summary { cursor: pointer; font-size: var(--fs-xs); letter-spacing: var(--track-wide); color: var(--dim); }
+.pb-goal[open] summary { margin-bottom: 4px; }
+.pb-vars { display: flex; flex-wrap: wrap; gap: 4px; }
+.pb-var { font-size: var(--fs-xs); font-family: var(--mono, monospace); padding: 1px 6px; color: var(--violet); border: 1px solid var(--cyan-16); border-radius: var(--radius); background: var(--bg-panel); }
+.pb-head { align-items: center; justify-content: space-between; margin-top: var(--s3); }
+.pb-clickup { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px 10px; margin: var(--s2) 0; border: 1px solid var(--cyan-16); border-radius: var(--radius); background: var(--bg-panel-2); }
+.pb-starters { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: var(--s2); }
+.pb-starter { display: flex; flex-direction: column; gap: 4px; align-items: flex-start; padding: 10px 12px; border: 1px dashed var(--cyan-25); border-radius: var(--radius); }
+.pb-archived { margin-top: var(--s3); }
+.pb-archived summary { cursor: pointer; font-size: var(--fs-xs); letter-spacing: var(--track-wide); color: var(--dim); padding: 4px 0; }
+.pb-run, .pb-form { display: flex; flex-direction: column; gap: var(--s2); padding-top: 6px; border-top: 1px dashed var(--cyan-16); }
+.pb-form textarea { width: 100%; }
+.pb-var-row { align-items: center; }
+.pb-var-row input { min-width: 0; flex: 1; }
+
+/* ---- local models (CONFIG > MODELS) ---- */
+.model-job { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--cyan-16); border-left: 4px solid var(--violet); border-radius: var(--radius); background: var(--bg-panel-2); }
+.model-job + .model-job { margin-top: var(--s2); }
+.model-job-name { font-size: var(--fs-xs); letter-spacing: var(--track-wide); color: var(--cyan); }
+.model-job .cfg-row { align-items: flex-end; }
+.model-tiles { display: grid; grid-template-columns: repeat(auto-fill, minmax(120px, 1fr)); gap: var(--s2); }
+.model-tile { padding: 10px 12px; border: 1px solid var(--cyan-16); border-radius: var(--radius); background: var(--bg-panel-2); }
+.model-tile-v { font-size: 1.25rem; color: var(--text); font-variant-numeric: tabular-nums; }
+.model-tile-l { font-size: var(--fs-xs); letter-spacing: var(--track-wide); color: var(--dim); }
+.model-usage { width: 100%; border-collapse: collapse; margin-top: var(--s2); font-size: var(--fs-sm); }
+.model-usage th { text-align: left; font-size: var(--fs-xs); letter-spacing: var(--track-wide); color: var(--dim); font-weight: normal; padding: 4px 8px; border-bottom: 1px solid var(--cyan-16); }
+.model-usage td { padding: 5px 8px; border-bottom: 1px solid var(--cyan-10, rgba(0,0,0,0.05)); color: var(--text); font-variant-numeric: tabular-nums; }
+.board-label-pb { color: var(--violet); border-color: var(--violet); }

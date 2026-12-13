@@ -126,6 +126,19 @@ Everything runs locally. The console is read-only and binds to `127.0.0.1` only.
 
 ![HOME: needs you, working now, customers and projects, instructions, attention and notifications](previews/home-dark.png)
 
+### New in 3.0-alpha: local models and playbooks
+
+- **Local models.** The memory curator, the playbook drafter and, if you choose, the Product
+  Owner can run on a model on your own machine through Ollama: free, and the text stays on
+  your network. Set it up in CONFIG > MODELS; code work in runs always stays on Claude.
+- **Playbooks.** Requests you make again and again become reusable card templates. The team
+  drafts one after three similar cards and it waits for you to keep it; three starters
+  (flaky tests, coverage, security sweep) and your own can run with one click, from the
+  chat, or on a schedule. Kept playbooks, and which job runs on which model, are saved in
+  the project's ClickUp Doc. See `docs/workspace.md`.
+
+![CONFIG > PLAYBOOKS: a playbook drafted from three similar cards, waiting, and the starters in use](previews/config-playbooks-dark.png)
+
 ### New in 3.0-alpha: the documenter
 
 - **Business documentation on request.** A new documenter agent writes screen walkthroughs

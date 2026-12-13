@@ -22,6 +22,7 @@ import { appendRunEvent, readJsonOr, runDir, storeRoot, writeJsonAtomic } from "
 import { detectLimit, readLimitRecord, writeLimitRecord } from "./_limits.mjs";
 import { spendBlock } from "./_costs.mjs";
 import { extractJson, readClaudeJson, runHelper } from "./_product.mjs";
+import { routed } from "./_llm.mjs";
 
 export const MAX_PROPOSALS = 3;
 const stateFile = () => join(storeRoot(), "_curator.json");
@@ -151,8 +152,10 @@ export function pendingRuns(seen) {
   return out;
 }
 
-export function createCurator({ config = {}, now = () => Date.now(), run = defaultRun, log = () => {} } = {}) {
+export function createCurator({ config = {}, now = () => Date.now(), run = defaultRun, log = () => {}, fetchImpl } = {}) {
   const cfg = { ...configFromEnv(), ...config };
+  // CONFIG > MODELS can send this job to a local model; the answer comes back in Claude's shape.
+  const ask = routed("curator", run, { now, ...(fetchImpl ? { fetchImpl } : {}) });
   let busy = null;
 
   function loadState() {
@@ -188,7 +191,12 @@ export function createCurator({ config = {}, now = () => Date.now(), run = defau
     const prompt = curatorPrompt({ customer, project, card, runId, digest: runDigest(runId), memory });
     const path = p && W.projectPath(p);
     const cwd = path && existsSync(path) ? path : W.root();
-    const res = await run({ prompt, cwd, config: cfg, card, runId });
+    const res = await ask({ prompt, cwd, config: cfg, card, runId, customer, project });
+    if (res.deferred) {
+      // not marked seen: tried again once the local model answers
+      log(`curator ${runId}: ${res.stderr}`);
+      return { deferred: true };
+    }
     const got = readClaudeJson(res.stdout);
     const failed = res.code !== 0 || got.is_error || !extractJson(got.text);
     const limit = failed ? detectLimit(`${res.stderr}\n${got.text}`, { eventTime: new Date(now()) }) : null;
@@ -201,7 +209,7 @@ export function createCurator({ config = {}, now = () => Date.now(), run = defau
     let proposed = [];
     const skipped = [];
     try {
-      if (res.code !== 0 || got.is_error) throw new Error(`claude exited ${res.code}`);
+      if (res.code !== 0 || got.is_error) throw new Error(res.provider === "ollama" ? `local model: ${res.stderr}` : `claude exited ${res.code}`);
       for (const e of parseCuratorOutput(got.text)) {
         try {
           const added = W.addMemory(customer, project, e, { by: "curator", run: runId, card: card.id });
@@ -216,7 +224,7 @@ export function createCurator({ config = {}, now = () => Date.now(), run = defau
       log(`curator ${runId}: ${e.message}`);
       return { error: e.message };
     }
-    markSeen(runId, { proposed: proposed.length, usage: got.usage, cost_usd: got.cost_usd });
+    markSeen(runId, { proposed: proposed.length, usage: got.usage, cost_usd: got.cost_usd, provider: res.provider, model: res.model });
     if (proposed.length) {
       const waiting = proposed.filter((e) => e.status === "proposed").length;
       try {

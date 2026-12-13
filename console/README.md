@@ -217,6 +217,17 @@ counts Bash calls by tool name, not what they ran).
   `GET /api/customers/:c/projects/:p/memory` (the project one adds `preview`); `POST` either
   with `{"action": "add|update|keep|drop|retire|restore|forget|settings", ...}`. Same guard
   as the board writes; an entry that looks like a secret is refused with 400.
+- `GET /api/models` - Ollama settings, each background job's route, the last reachability
+  check and 30 days of background usage. `POST /api/models` (`{"ollama", "jobs",
+  "fallback"}`) saves them; addresses off this machine or the local network get 400.
+  `POST /api/models/test` (`{"url"}`) lists the models Ollama has installed. Same guard as
+  the board writes.
+- `GET /api/playbooks` - every project's playbooks with their ClickUp pages, the starters,
+  and the proposals waiting for you. `GET /api/customers/:c/projects/:p/playbooks`, and
+  `POST` with `{"action": "add|update|keep|dismiss|archive|restore|starter|run|publish",
+  "id"?, "playbook"?, "starter"?, "vars"?, "column"?}`. `run` adds to backlog or ready
+  only; `publish` forgets a failed ClickUp publish so the runner tries again. Same guard as
+  the board writes.
 - `GET /api/home` - the HOME overview (`harness/runtime/_home.mjs`)
 - `GET /api/office` - the OFFICE view: every project as a room with its team and each member's mood (`harness/runtime/_office.mjs`)
 - `GET /api/office/:customer/:project` - one room up close: the board in lanes, the roles a

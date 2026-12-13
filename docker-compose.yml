@@ -7,6 +7,8 @@
 #   docker compose --profile chat up -d     the chat concierge on http://127.0.0.1:4401
 #   docker compose --profile otel up -d     Tempo + Grafana on http://127.0.0.1:3000
 #   docker compose --profile demo up -d     a console on sample data, http://127.0.0.1:4499
+#   docker compose --profile ollama up -d   a local Ollama for Amalia's small jobs (set
+#                                           ALBERT_OLLAMA_URL=http://ollama:11434 in .env)
 #
 # Every port is published on 127.0.0.1 only: nothing here is reachable from your network.
 # The run store, workspace and transcripts live in named volumes the runner owns; the console
@@ -37,6 +39,10 @@ services:
       ALBERT_BRAND_EXPANSION: ${ALBERT_BRAND_EXPANSION:-}
       ALBERT_CONSOLE_ALLOWED_HOSTS: ${ALBERT_CONSOLE_ALLOWED_HOSTS:-}
       ALBERT_PROJECTS_DIR: /projects
+      # Where CONFIG > MODELS looks for Ollama by default (TEST CONNECTION lists its models).
+      ALBERT_OLLAMA_URL: ${ALBERT_OLLAMA_URL:-http://host.docker.internal:11434}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - albert-store:/data/agent-runs:ro
       # Writable only for board edits made in the console (cards into backlog/ready/blocked).
@@ -71,6 +77,10 @@ services:
       ALBERT_PO_MODEL: ${ALBERT_PO_MODEL:-sonnet}
       ALBERT_MEMORY_CURATOR: ${ALBERT_MEMORY_CURATOR:-on}
       ALBERT_CURATOR_MODEL: ${ALBERT_CURATOR_MODEL:-haiku}
+      # Local models for the curator, the playbook drafter and (optionally) the Product Owner:
+      # Ollama on your computer (default) or the ollama profile. Turn it on in CONFIG > MODELS.
+      ALBERT_OLLAMA_URL: ${ALBERT_OLLAMA_URL:-http://host.docker.internal:11434}
+      ALBERT_PLAYBOOK_DRAFTER: ${ALBERT_PLAYBOOK_DRAFTER:-on}
       ALBERT_PERMISSION_MODE: acceptEdits
       ALBERT_OTLP_ENDPOINT: ${ALBERT_OTLP_ENDPOINT:-}
       ALBERT_DISPATCH_PAUSED: ${ALBERT_DISPATCH_PAUSED:-}
@@ -105,6 +115,9 @@ services:
       OTEL_TRACES_EXPORTER: ${OTEL_TRACES_EXPORTER:-}
       OTEL_EXPORTER_OTLP_PROTOCOL: ${OTEL_EXPORTER_OTLP_PROTOCOL:-}
       OTEL_EXPORTER_OTLP_ENDPOINT: ${OTEL_EXPORTER_OTLP_ENDPOINT:-}
+    extra_hosts:
+      # Ollama running on your computer, also on Linux hosts (Docker Desktop adds this itself).
+      - "host.docker.internal:host-gateway"
     ports:
       # Webhook triggers (POST /hook/<customer>/<project>/<trigger>). Loopback only: expose it
       # to a CI system through a tunnel you control, never by widening this binding.
@@ -140,6 +153,15 @@ services:
       - ${ALBERT_PROJECTS_HOST_DIR:?set ALBERT_PROJECTS_HOST_DIR in .env}:/projects:ro
     depends_on:
       - runner
+
+  ollama:
+    profiles: ["ollama"]
+    # Pin a version with OLLAMA_VERSION in .env once you have one you like.
+    image: ollama/ollama:${OLLAMA_VERSION:-latest}
+    restart: unless-stopped
+    # No published port: only the runner and console reach it, at http://ollama:11434.
+    volumes:
+      - albert-ollama:/root/.ollama
 
   tempo:
     profiles: ["otel"]
@@ -188,3 +210,4 @@ volumes:
   albert-workspace:
   albert-transcripts:
   albert-tempo:
+  albert-ollama:
