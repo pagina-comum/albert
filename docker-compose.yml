@@ -31,7 +31,7 @@ services:
     image: albert-console:2.0
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${ALBERT_CONSOLE_PORT:-4400}:4400"
+      - "${ALBERT_BIND_ADDRESS:-127.0.0.1}:${ALBERT_CONSOLE_PORT:-4400}:4400"
     environment:
       ALBERT_CONSOLE_POLL_MS: "2000"
       ALBERT_BRAND_NAME: ${ALBERT_BRAND_NAME:-}
@@ -144,8 +144,9 @@ services:
     environment:
       <<: *claude-env
       ALBERT_CHAT_PUBLIC_PORT: "4401"
+      ALBERT_CHAT_ALLOWED_HOSTS: ${ALBERT_CONSOLE_ALLOWED_HOSTS:-}
     ports:
-      - "127.0.0.1:4401:4401"
+      - "${ALBERT_BIND_ADDRESS:-127.0.0.1}:4401:4401"
     volumes:
       - ${CLAUDE_HOST_DIR:-~/.claude}:/host-claude:ro
       # Read-write: the chat queues inbox messages and adds cards. It never edits run state.

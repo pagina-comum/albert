@@ -39,11 +39,16 @@ PUBLIC_PORT = os.environ.get("ALBERT_CHAT_PUBLIC_PORT", PORT)
 # Only this service's own origins. The console embeds the chat in an iframe, and an
 # iframe's requests carry the IFRAME's origin (this service), not the console's, so
 # the console's port does not belong here.
+# Other names the chat is opened under (a phone on your network, a tunnel): the same list
+# the console takes in ALBERT_CONSOLE_ALLOWED_HOSTS, passed here as ALBERT_CHAT_ALLOWED_HOSTS.
+# Both schemes are listed because a tunnel terminates TLS in front of this service.
+EXTRA_HOSTS = [h.strip().lower() for h in os.environ.get("ALBERT_CHAT_ALLOWED_HOSTS", "").split(",") if h.strip()]
 ALLOWED_ORIGINS = frozenset(
     {
         f"http://127.0.0.1:{PUBLIC_PORT}",
         f"http://localhost:{PUBLIC_PORT}",
         f"http://[::1]:{PUBLIC_PORT}",
+        *(f"{scheme}://{h}:{PUBLIC_PORT}" for h in EXTRA_HOSTS for scheme in ("http", "https")),
     }
 )
 

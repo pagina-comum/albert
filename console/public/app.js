@@ -3620,8 +3620,11 @@ function setView(v, section) {
 // nothing here writes through the console server. The dock floats over whatever view is
 // active and only toggles CSS classes, never detaching the iframe: the websocket and the
 // conversation survive closing and reopening it. The src is set lazily on first open, so
-// the console never touches 4401 unless the dock is used.
-const CHAT_URL = 'http://127.0.0.1:4401/';
+// the console never touches 4401 unless the dock is used. The chat is reached on the same
+// host name the console was opened on (a phone on your network, a tunnel), on port 4401.
+const CHAT_URL = `${location.protocol}//${location.hostname}:4401/`;
+for (const a of document.querySelectorAll('.chat-dock-pop')) a.href = CHAT_URL;
+for (const n of document.querySelectorAll('.chat-host')) n.textContent = `${location.hostname}:4401`;
 let chatLoaded = false;
 
 function ensureChat() {
