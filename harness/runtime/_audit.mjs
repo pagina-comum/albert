@@ -28,7 +28,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { isSafeSegment, readJsonOr, stripBom, storeRoot } from "./_store.mjs";
+import { claudeDir, isSafeSegment, readJsonOr, stripBom, storeRoot } from "./_store.mjs";
 import { parseEvents } from "./_trace.mjs";
 import * as W from "./_workspace.mjs";
 
@@ -45,10 +45,10 @@ export function canonActor(a) {
   return ALIASES.has(s) ? ORCHESTRATOR : s;
 }
 
-// Agents and skills sit next to the store once installed (<claude-dir>/agents, /skills,
-// /workflows). Run from the repo, the harness folder beside runtime/ has the same layout.
+// Agents, skills and workflows are installed into Claude Code's config dir (<claude-dir>/agents,
+// /skills, /workflows). Run from the repo, the harness folder beside runtime/ has the same layout.
 function harnessDirs(opts = {}) {
-  const claude = dirname(storeRoot());
+  const claude = claudeDir();
   const pick = (given, installed, repo) => given || (existsSync(installed) ? installed : repo);
   return {
     agents: pick(opts.agentsDir, join(claude, "agents"), join(HERE, "..", "agents")),

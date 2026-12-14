@@ -35,7 +35,13 @@ export function storeRoot() {
   return process.env.ALBERT_STORE_ROOT || INSTALLED_STORE || join(os.homedir(), ".claude", "agent-runs");
 }
 
-/** Workspace root (customers, projects, boards): ALBERT_WORKSPACE_ROOT, else <claude-dir>/albert-workspace. */
+/** Claude Code's config dir, where the skill, agents and workflows are installed. Not the store's
+ * parent: the store lives outside .claude, a protected path Claude Code refuses to write to. */
+export function claudeDir() {
+  return process.env.CLAUDE_CONFIG_DIR || join(os.homedir(), ".claude");
+}
+
+/** Workspace root (customers, projects, boards): ALBERT_WORKSPACE_ROOT, else albert-workspace next to the store. */
 export function workspaceRoot() {
   return process.env.ALBERT_WORKSPACE_ROOT || join(INSTALLED_STORE ? dirname(INSTALLED_STORE) : join(os.homedir(), ".claude"), "albert-workspace");
 }

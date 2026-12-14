@@ -93,7 +93,8 @@ claude-agent-sdk 0.2.126.
 
 ## Configuration (env vars, all optional)
 
-- `ALBERT_STORE_ROOT` - run store root (default `%USERPROFILE%\.claude\agent-runs`). Point it
+- `ALBERT_STORE_ROOT` - run store root (default: the installed `%LOCALAPPDATA%\Albert\agent-runs`,
+  else `%USERPROFILE%\.claude\agent-runs`). Point it
   at demo data (`node tools\make-demo-data.mjs <out>` then `<out>\agent-runs`) to try the UI
   without real runs.
 - `ALBERT_PROJECTS_DIR` - where `start_albert_run` may launch runs (default: the parent

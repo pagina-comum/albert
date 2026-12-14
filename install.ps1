@@ -18,6 +18,15 @@
   The folder your code projects live under (used only as context in the harness prompts).
   Default: the parent folder of this repo.
 
+.PARAMETER StoreDir
+  The run store: the runtime modules, every run's files and the dispatcher state. The
+  workspace (customers, projects, boards) sits next to it as albert-workspace.
+  Default: %LOCALAPPDATA%\Albert\agent-runs. It is kept outside %USERPROFILE%\.claude on
+  purpose: Claude Code treats every .claude folder as a protected path and refuses the Write
+  tool there in unattended modes, and a run has to write its own progress.json. A store and
+  workspace from an earlier install under .claude are moved here (stop the console and the
+  dispatcher first, or the move is skipped with a warning).
+
 .PARAMETER ConsoleDir
   Where the runnable console copy is installed. Default: %LOCALAPPDATA%\AlbertConsole
 
@@ -50,6 +59,7 @@ param(
   [string]$ClaudeDir   = (Join-Path $env:USERPROFILE '.claude'),
   [string]$ProjectsDir = (Split-Path -Parent $PSScriptRoot),
   [string]$ConsoleDir  = (Join-Path $env:LOCALAPPDATA 'AlbertConsole'),
+  [string]$StoreDir    = (Join-Path $env:LOCALAPPDATA 'Albert\agent-runs'),
   [int]$Port           = 4400,
   [switch]$DemoOnly,
   [switch]$NoConsole,
@@ -68,15 +78,16 @@ if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
   throw "Node.js is not on PATH. Install Node 20+ (26 recommended) and re-run."
 }
 
-# Writes $src to $dst with the three path tokens resolved. UTF-8, no BOM, line endings kept.
+# Writes $src to $dst with the path tokens resolved. {{CLAUDE_DIR}}/agent-runs names the run
+# store wherever it lives, so it resolves to StoreDir before the plain {{CLAUDE_DIR}} token. UTF-8, no BOM, line endings kept.
 # Tokens resolve with FORWARD slashes: Windows, Node, git and PowerShell all accept them, they
 # need no escaping inside JavaScript string literals, and the same templates serve the Linux
 # installer and the Docker runner unchanged.
 function Install-File {
   param([string]$Src, [string]$Dst)
   $text = [System.IO.File]::ReadAllText($Src)
-  $claude = $ClaudeDir.Replace('\', '/'); $projects = $ProjectsDir.Replace('\', '/'); $console = $ConsoleDir.Replace('\', '/')
-  $text = $text.Replace('{{CLAUDE_DIR}}', $claude).Replace('{{PROJECTS_DIR}}', $projects).Replace('{{CONSOLE_DIR}}', $console)
+  $claude = $ClaudeDir.Replace('\', '/'); $projects = $ProjectsDir.Replace('\', '/'); $console = $ConsoleDir.Replace('\', '/'); $store = $StoreDir.Replace('\', '/')
+  $text = $text.Replace('{{CLAUDE_DIR}}/agent-runs', $store).Replace('{{STORE_DIR}}', $store).Replace('{{CLAUDE_DIR}}', $claude).Replace('{{PROJECTS_DIR}}', $projects).Replace('{{CONSOLE_DIR}}', $console)
   $dstDir = Split-Path -Parent $Dst
   if (-not (Test-Path $dstDir)) { New-Item -ItemType Directory -Force -Path $dstDir | Out-Null }
   [System.IO.File]::WriteAllText($Dst, $text)
@@ -102,6 +113,29 @@ Write-Host "`nInstalling Albert" -ForegroundColor Cyan
 Write-Host "  ClaudeDir   : $ClaudeDir"
 Write-Host "  ProjectsDir : $ProjectsDir"
 Write-Host "  ConsoleDir  : $ConsoleDir"
+Write-Host "  StoreDir    : $StoreDir"
+
+# --- Store from an earlier install under .claude -------------------------------------------
+# Earlier versions kept the store at <ClaudeDir>\agent-runs and the workspace next to it. Move
+# both so runs keep their history and the boards keep their cards. A folder the console or
+# the dispatcher still holds open cannot be moved: say so and carry on with a fresh store.
+$oldStore = Join-Path $ClaudeDir 'agent-runs'
+$oldWorkspace = Join-Path $ClaudeDir 'albert-workspace'
+$newWorkspace = Join-Path (Split-Path -Parent $StoreDir) 'albert-workspace'
+if ((Test-Path $oldStore) -and ($oldStore -ne $StoreDir) -and -not (Test-Path $StoreDir)) {
+  Step "Moving the run store out of $ClaudeDir"
+  try {
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $StoreDir) | Out-Null
+    Move-Item -Path $oldStore -Destination $StoreDir -ErrorAction Stop
+    Ok "run store moved to $StoreDir"
+    if ((Test-Path $oldWorkspace) -and -not (Test-Path $newWorkspace)) {
+      Move-Item -Path $oldWorkspace -Destination $newWorkspace -ErrorAction Stop
+      Ok "workspace moved to $newWorkspace"
+    }
+  } catch {
+    Warn "could not move $oldStore ($($_.Exception.Message)). Stop the console (console\stop.cmd) and any dispatcher, then re-run the installer; until then the new store starts empty."
+  }
+}
 
 # --- Harness --------------------------------------------------------------------------------
 Step "Installing harness into Claude Code config"
@@ -128,13 +162,13 @@ Ok "workflow: chunk-exec (parallel executor)"
 # Every _*.mjs runtime module (emit, inbox, store, limits, cron, workspace, dispatch, hook). They
 # import each other by relative path, so they must sit together in the store folder.
 foreach ($f in Get-ChildItem (Join-Path $repo 'harness\runtime') -Filter '_*.mjs') {
-  Install-File $f.FullName (Join-Path $ClaudeDir "agent-runs\$($f.Name)")
+  Install-File $f.FullName (Join-Path $StoreDir $f.Name)
 }
-Install-File (Join-Path $repo 'harness\runtime\agent-runs-README.md') (Join-Path $ClaudeDir 'agent-runs\README.md')
-Ok "run store: runtime modules + README (existing run data left untouched)"
+Install-File (Join-Path $repo 'harness\runtime\agent-runs-README.md') (Join-Path $StoreDir 'README.md')
+Ok "run store at ${StoreDir}: runtime modules + README (existing run data left untouched)"
 
 if ($WithHooks) {
-  node (Join-Path $repo 'tools\install-hooks.mjs') add (Join-Path $ClaudeDir 'settings.json') (Join-Path $ClaudeDir 'agent-runs\_hook.mjs')
+  node (Join-Path $repo 'tools\install-hooks.mjs') add (Join-Path $ClaudeDir 'settings.json') (Join-Path $StoreDir '_hook.mjs')
   Ok "tracing hooks added to settings.json (async, never block a session)"
 }
 
@@ -174,5 +208,6 @@ if (-not $NoConsole) {
 Step "Installed."
 Write-Host "  Run a goal from any project:  " -NoNewline; Write-Host '/albert "<your goal>"' -ForegroundColor White
 if (-not $NoConsole -and -not $NoTask) { Write-Host "  Watch it live:                http://localhost:4400" }
+Write-Host "  Run store:                    $StoreDir"
 Write-Host "  Chat UI (optional):           see chat\README.md (requires Python 3.12)"
 Write-Host "  Remove everything:            .\uninstall.ps1`n"

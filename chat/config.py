@@ -1,7 +1,8 @@
 """Shared paths and store helpers for Albert Chat.
 
 Env overrides (all optional, mainly for tests against demo data):
-  ALBERT_STORE_ROOT    run store root (default: %USERPROFILE%\\.claude\\agent-runs)
+  ALBERT_STORE_ROOT    run store root (default: the installer's %LOCALAPPDATA%\\Albert\\agent-runs
+                       when it exists, else the pre-3.1 %USERPROFILE%\\.claude\\agent-runs)
   ALBERT_PROJECTS_DIR  where start_albert_run may launch runs (default: parent of this repo,
                        matching install.ps1's ProjectsDir default)
   ALBERT_INBOX_MJS     path to _inbox.mjs (default: the installed copy in the store dir,
@@ -24,10 +25,20 @@ CHAT_DIR = Path(__file__).resolve().parent
 REPO_ROOT = CHAT_DIR.parent
 
 CLAUDE_DIR = Path.home() / ".claude"
-STORE_ROOT = Path(os.environ.get("ALBERT_STORE_ROOT") or CLAUDE_DIR / "agent-runs")
+
+
+def _default_store_root() -> Path:
+    """The installer keeps the store outside .claude (a protected path for Claude Code)."""
+    local = os.environ.get("LOCALAPPDATA")
+    if os.name == "nt" and local and (Path(local) / "Albert" / "agent-runs").is_dir():
+        return Path(local) / "Albert" / "agent-runs"
+    return CLAUDE_DIR / "agent-runs"
+
+
+STORE_ROOT = Path(os.environ.get("ALBERT_STORE_ROOT") or _default_store_root())
 PROJECTS_DIR = Path(os.environ.get("ALBERT_PROJECTS_DIR") or REPO_ROOT.parent)
 
-INBOX_MJS = Path(os.environ.get("ALBERT_INBOX_MJS") or CLAUDE_DIR / "agent-runs" / "_inbox.mjs")
+INBOX_MJS = Path(os.environ.get("ALBERT_INBOX_MJS") or STORE_ROOT / "_inbox.mjs")
 if not INBOX_MJS.exists():
     _repo_copy = REPO_ROOT / "harness" / "runtime" / "_inbox.mjs"
     if _repo_copy.exists():

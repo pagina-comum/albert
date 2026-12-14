@@ -5,5 +5,5 @@
 ' marks the task complete, and its restart-on-failure settings can never fire.
 ' node is resolved from PATH; the installer must register the task with an environment where node is reachable.
 Dim rc
-rc = CreateObject("WScript.Shell").Run("node ""{{CONSOLE_DIR}}\server.mjs""", 0, True)
+rc = CreateObject("WScript.Shell").Run("node ""{{CONSOLE_DIR}}\server.mjs"" --store ""{{STORE_DIR}}""", 0, True)
 WScript.Quit rc

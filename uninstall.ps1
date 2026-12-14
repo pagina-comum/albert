@@ -11,7 +11,7 @@
   Albert Chat lives in the repo you cloned, so its files are left alone; this only stops it
   and removes its autostart entry.
 
-  It does NOT delete your run history (the data folders under <ClaudeDir>\agent-runs\<run-id>),
+  It does NOT delete your run history (the data folders under <StoreDir>\<run-id>),
   and it does NOT remove the six generic helper agents (code-reviewer, security-reviewer,
   performance-reviewer, doc-writer, refactor-worker, codebase-locator), because you may have
   had your own copies before installing. Both are reported so you can remove them by hand if
@@ -24,6 +24,7 @@
 param(
   [string]$ClaudeDir  = (Join-Path $env:USERPROFILE '.claude'),
   [string]$ConsoleDir = (Join-Path $env:LOCALAPPDATA 'AlbertConsole'),
+  [string]$StoreDir   = (Join-Path $env:LOCALAPPDATA 'Albert\agent-runs'),
   [int]$Port          = 4400,
   [int]$ChatPort      = 4401
 )
@@ -35,7 +36,8 @@ function Warn($m) { Write-Host "  [!] $m"  -ForegroundColor Yellow }
 
 Write-Host "`nRemoving Albert" -ForegroundColor Cyan
 Write-Host "  ClaudeDir  : $ClaudeDir"
-Write-Host "  ConsoleDir : $ConsoleDir`n"
+Write-Host "  ConsoleDir : $ConsoleDir"
+Write-Host "  StoreDir   : $StoreDir`n"
 
 # 1. Scheduled task + port owner ------------------------------------------------------------
 try {
@@ -99,13 +101,15 @@ $loopAgents = @(
   'loop-planner','loop-worker','loop-data-scientist','loop-designer','loop-researcher',
   'loop-devops','loop-verifier-dev','loop-qa','loop-skeptic-research','loop-cleanup','loop-scribe'
 )
+# The runtime modules live in the store: the current one, and the pre-3.1 one under .claude.
+$stores = @($StoreDir, (Join-Path $ClaudeDir 'agent-runs')) | Select-Object -Unique
 $ownedPaths = @(
   (Join-Path $ClaudeDir 'skills\albert'),
-  (Join-Path $ClaudeDir 'workflows\chunk-exec.js'),
-  (Join-Path $ClaudeDir 'agent-runs\_emit.mjs'),
-  (Join-Path $ClaudeDir 'agent-runs\_inbox.mjs')
-) + ($loopAgents | ForEach-Object { Join-Path $ClaudeDir "agents\$_.md" }) `
-  + (@('_store','_limits','_cron','_workspace','_dispatch','_hook','_trace','_cli') | ForEach-Object { Join-Path $ClaudeDir "agent-runs\$_.mjs" })
+  (Join-Path $ClaudeDir 'workflows\chunk-exec.js')
+) + ($loopAgents | ForEach-Object { Join-Path $ClaudeDir "agents\$_.md" })
+foreach ($s in $stores) {
+  if (Test-Path $s) { $ownedPaths += Get-ChildItem $s -Filter '_*.mjs' -File | ForEach-Object { $_.FullName } }
+}
 
 # Tracing hooks (only present if installed with -WithHooks). Removes our entries only.
 $settings = Join-Path $ClaudeDir 'settings.json'
@@ -128,9 +132,10 @@ $leftDeps = $genericDeps | Where-Object { Test-Path (Join-Path $ClaudeDir "agent
 if ($leftDeps) {
   Warn ("left generic helper agents in place (remove by hand if unwanted): " + ($leftDeps -join ', '))
 }
-$runStore = Join-Path $ClaudeDir 'agent-runs'
-if ((Test-Path $runStore) -and (Get-ChildItem $runStore -Directory -ErrorAction SilentlyContinue)) {
-  Warn "left your run history under $runStore (delete manually to erase it)"
+foreach ($runStore in $stores) {
+  if ((Test-Path $runStore) -and (Get-ChildItem $runStore -Directory -ErrorAction SilentlyContinue)) {
+    Warn "left your run history under $runStore (delete manually to erase it)"
+  }
 }
 
 Write-Host "`nDone.`n" -ForegroundColor Cyan

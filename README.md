@@ -420,9 +420,11 @@ powershell -ExecutionPolicy Bypass -File .\install.ps1
 ```
 
 The installer copies the harness (the `/albert` skill, the agent roster, the parallel
-executor, and the event emitter) into your Claude Code config, resolves every machine-path
-template token to your own home directory, and offers to register the console as an
-always-on background task. Nothing personal from the author's machine is shipped or
+executor, and the event emitter) into your Claude Code config, puts the run store at
+`%LOCALAPPDATA%\Albert\agent-runs` (outside `.claude`, which Claude Code protects from
+unattended writes; a store from an earlier install is moved there), resolves every
+machine-path template token to your own home directory, and offers to register the console
+as an always-on background task. Nothing personal from the author's machine is shipped or
 installed; the installer generates everything from your environment.
 
 Then, in any Claude Code session inside a project you want worked on:

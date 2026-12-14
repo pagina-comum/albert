@@ -44,6 +44,7 @@ install_file() {
     node -e 'const fs=require("fs");const [s,d]=process.argv.slice(1);let t=fs.readFileSync(s,"utf8");
 // The store token first: {{CLAUDE_DIR}}/agent-runs names the store wherever it lives.
 t=t.split("{{CLAUDE_DIR}}/agent-runs").join(process.env.STORE_DIR);
+t=t.split("{{STORE_DIR}}").join(process.env.STORE_DIR);
 for (const k of ["CLAUDE_DIR","PROJECTS_DIR","CONSOLE_DIR"]) t=t.split("{{"+k+"}}").join(process.env[k]);
 fs.writeFileSync(d,t);' "$src" "$dst"
 }

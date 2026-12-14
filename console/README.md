@@ -1,6 +1,6 @@
 # Albert Console
 
-A live, Jarvis-style console for the `/albert` harness. It watches the global run store at `%USERPROFILE%\.claude\agent-runs\` and monitors ALL projects' runs from one place. Zero npm dependencies (Node builtins only), binds to 127.0.0.1 only.
+A live, Jarvis-style console for the `/albert` harness. It watches the global run store (`%LOCALAPPDATA%\Albert\agent-runs\` as installed on Windows) and monitors ALL projects' runs from one place. Zero npm dependencies (Node builtins only), binds to 127.0.0.1 only.
 
 **Strictly read-only over the store.** The server never writes to the run store; it only reads and streams what the harness itself produces.
 
@@ -73,10 +73,10 @@ run-forever supervisor, then kills the port owner.
 |------|---------|---------|
 | `--port N` | `4400` | HTTP listen port |
 | `--host H` | `127.0.0.1` | Listen address. The Docker image uses `0.0.0.0` inside the container and publishes on host loopback. |
-| `--store <path>` | `~/.claude/agent-runs` | Run store root |
+| `--store <path>` | `%LOCALAPPDATA%\Albert\agent-runs` when it exists, else `~/.claude/agent-runs` | Run store root (`ALBERT_STORE_ROOT` also sets it) |
 | `--agents <path>` | `~/.claude/agents` | Agent definitions dir (`loop-*.md`) |
 | `--projects <path>` | `~/.claude/projects` | Claude Code transcripts to tail |
-| `--workspace <path>` | `~/.claude/albert-workspace` | Customers, projects and boards |
+| `--workspace <path>` | `albert-workspace` next to the store | Customers, projects and boards |
 | `--runtime <path>` | the store, else `../harness/runtime` | Where `_workspace.mjs` and `_trace.mjs` are loaded from |
 | `--world <path>` | `console/world` | The Godot web export served at `/world/` |
 | `--allow-board-writes` | off | Lets the BOARD tab add cards and move them among backlog, ready and blocked |

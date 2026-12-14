@@ -28,7 +28,15 @@ function argValue(flag, fallback) {
 // --port 0 asks the OS for a free port (tests); the port actually bound is printed on start.
 const PORT_ARG = Number(argValue('--port', '4400'));
 const PORT = Number.isInteger(PORT_ARG) && PORT_ARG >= 0 ? PORT_ARG : 4400;
-const STORE_ROOT = path.resolve(argValue('--store', path.join(os.homedir(), '.claude', 'agent-runs')));
+// The run store: --store, else ALBERT_STORE_ROOT, else the installer's default outside .claude
+// (%LOCALAPPDATA%\Albert\agent-runs on Windows) when it exists, else the pre-3.1 location.
+function defaultStoreRoot() {
+  if (process.env.ALBERT_STORE_ROOT) return process.env.ALBERT_STORE_ROOT;
+  const local = process.platform === 'win32' && process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Albert', 'agent-runs') : null;
+  if (local && fs.existsSync(local)) return local;
+  return path.join(os.homedir(), '.claude', 'agent-runs');
+}
+const STORE_ROOT = path.resolve(argValue('--store', defaultStoreRoot()));
 const AGENTS_DIR = path.resolve(argValue('--agents', path.join(os.homedir(), '.claude', 'agents')));
 const PROJECTS_ROOT = path.resolve(argValue('--projects', path.join(os.homedir(), '.claude', 'projects')));
 const HOST = argValue('--host', '127.0.0.1');

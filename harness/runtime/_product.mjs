@@ -37,15 +37,16 @@ import { spendBlock } from "./_costs.mjs";
 import { openPoMessages, patchPo, readInstructions } from "./_instruct.mjs";
 import { detectLimit, readLimitRecord, writeLimitRecord } from "./_limits.mjs";
 import * as W from "./_workspace.mjs";
+import { claudeDir } from "./_store.mjs";
 import { routed } from "./_llm.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 export const MAX_CARDS = 10;
 
 function agentPrompt() {
-  // Installed, the runtime is ~/.claude/agent-runs and the agents ~/.claude/agents; in a
-  // checkout, harness/runtime and harness/agents: one folder up either way.
-  for (const p of [join(HERE, "..", "agents", "loop-product-owner.md")]) {
+  // Installed, the agents are in Claude Code's config dir (<claude-dir>/agents); in a checkout,
+  // harness/agents beside harness/runtime.
+  for (const p of [join(claudeDir(), "agents", "loop-product-owner.md"), join(HERE, "..", "agents", "loop-product-owner.md")]) {
     if (existsSync(p)) return readFileSync(p, "utf8").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").replaceAll("{{WORKSPACE_ROOT}}", W.root()).trim();
   }
   return "You are the Product Owner on a project. You turn what a person wants into a prioritized backlog of small, testable cards.";
