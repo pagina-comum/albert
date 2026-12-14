@@ -46,7 +46,7 @@ function agentPrompt() {
   // Installed, the runtime is ~/.claude/agent-runs and the agents ~/.claude/agents; in a
   // checkout, harness/runtime and harness/agents: one folder up either way.
   for (const p of [join(HERE, "..", "agents", "loop-product-owner.md")]) {
-    if (existsSync(p)) return readFileSync(p, "utf8").replace(/^---[\s\S]*?\n---\n/, "").replaceAll("{{WORKSPACE_ROOT}}", W.root()).trim();
+    if (existsSync(p)) return readFileSync(p, "utf8").replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n/, "").replaceAll("{{WORKSPACE_ROOT}}", W.root()).trim();
   }
   return "You are the Product Owner on a project. You turn what a person wants into a prioritized backlog of small, testable cards.";
 }
@@ -235,7 +235,7 @@ export function stopHelpers() {
 /** Run claude headless for one message; resolves { code, stdout, stderr }. */
 function defaultRun({ prompt, cwd, config }) {
   const args = [
-    "-p", prompt,
+    "-p",
     "--output-format", "json",
     "--model", config.poModel,
     "--permission-mode", "default",
@@ -243,9 +243,13 @@ function defaultRun({ prompt, cwd, config }) {
     "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,Agent",
   ];
   return new Promise((resolve) => {
-    runHelper(config.claudeBin, args, { cwd, timeout: config.poTimeoutMs, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ALBERT_DRIVER: "product-owner" } }, (err, stdout, stderr) => {
+    // The prompt goes on stdin, never as an argument: text that starts with "-" would be read
+    // as an option by the CLI and fail before anything runs.
+    const child = runHelper(config.claudeBin, args, { cwd, timeout: config.poTimeoutMs, maxBuffer: 8 * 1024 * 1024, env: { ...process.env, ALBERT_DRIVER: "product-owner" } }, (err, stdout, stderr) => {
       resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout: String(stdout || ""), stderr: String(stderr || err?.message || "") });
     });
+    child.stdin.on("error", () => {});
+    child.stdin.end(prompt);
   });
 }
 

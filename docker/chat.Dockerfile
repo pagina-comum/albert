@@ -20,7 +20,7 @@ COPY --chown=albert:albert harness/runtime /app/harness/runtime
 # The product owner and project manager take their prompts from their roster files.
 COPY --chown=albert:albert harness/agents /app/harness/agents
 COPY --chown=albert:albert docker/chat-entrypoint.sh /app/docker/chat-entrypoint.sh
-RUN chmod +x /app/docker/chat-entrypoint.sh
+RUN sed -i 's/\r$//' /app/docker/chat-entrypoint.sh && chmod +x /app/docker/chat-entrypoint.sh
 
 USER albert
 WORKDIR /app/chat

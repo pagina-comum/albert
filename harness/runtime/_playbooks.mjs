@@ -176,7 +176,7 @@ export function parseDraft(text) {
 
 function defaultRun({ prompt, cwd, config }) {
   const args = [
-    "-p", prompt,
+    "-p",
     "--output-format", "json",
     "--model", config.model,
     "--permission-mode", "default",
@@ -184,9 +184,13 @@ function defaultRun({ prompt, cwd, config }) {
     "--disallowedTools", "Bash,Edit,Write,NotebookEdit,WebFetch,WebSearch,Task,Agent",
   ];
   return new Promise((resolve) => {
-    runHelper(config.claudeBin, args, { cwd, timeout: config.timeoutMs, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, ALBERT_DRIVER: "playbooks" } }, (err, stdout, stderr) => {
+    // The prompt goes on stdin, never as an argument: text that starts with "-" would be read
+    // as an option by the CLI and fail before anything runs.
+    const child = runHelper(config.claudeBin, args, { cwd, timeout: config.timeoutMs, maxBuffer: 4 * 1024 * 1024, env: { ...process.env, ALBERT_DRIVER: "playbooks" } }, (err, stdout, stderr) => {
       resolve({ code: err ? (typeof err.code === "number" ? err.code : 1) : 0, stdout: String(stdout || ""), stderr: String(stderr || err?.message || "") });
     });
+    child.stdin.on("error", () => {});
+    child.stdin.end(prompt);
   });
 }
 

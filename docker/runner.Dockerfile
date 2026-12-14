@@ -36,7 +36,8 @@ RUN if [ "$WITH_BROWSER" = "1" ]; then \
     fi
 
 COPY --chown=albert:albert . /opt/albert
-RUN chmod +x /opt/albert/install.sh /opt/albert/docker/runner-entrypoint.sh \
+RUN sed -i 's/\r$//' /opt/albert/install.sh /opt/albert/docker/*.sh \
+ && chmod +x /opt/albert/install.sh /opt/albert/docker/runner-entrypoint.sh \
  && printf '#!/bin/sh\nexec node /home/albert/.claude/agent-runs/_cli.mjs "$@"\n' > /usr/local/bin/albert \
  && chmod 755 /usr/local/bin/albert
 
