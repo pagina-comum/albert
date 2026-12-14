@@ -229,6 +229,10 @@ for the events and how replies work.
   survive restarts.
 - The runner sees only `/projects`, the read-only `/host-claude`, and its own volumes. It
   has no Docker socket and no access to the rest of your disk.
+- The run store and the workspace are mounted at `/data/agent-runs` and `/data/workspace`,
+  outside `~/.claude`. Claude Code treats every `.claude` folder as a protected path and
+  refuses the Write tool there in unattended modes, and a run has to write its own
+  `progress.json`. The same named volumes are used, so nothing moves when you update.
 - The console mounts the store read-only and holds no credentials. It answers only to
   `localhost`, `127.0.0.1` and `[::1]` (plus `ALBERT_CONSOLE_ALLOWED_HOSTS`), which stops
   DNS-rebinding pages from reaching it.

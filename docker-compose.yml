@@ -126,8 +126,10 @@ services:
       - ${ALBERT_PROJECTS_HOST_DIR:?set ALBERT_PROJECTS_HOST_DIR in .env}:/projects
       - ${CLAUDE_HOST_DIR:-~/.claude}:/host-claude:ro
       - albert-home:/home/albert
-      - albert-store:/home/albert/.claude/agent-runs
-      - albert-workspace:/home/albert/.claude/albert-workspace
+      # Outside ~/.claude on purpose: Claude Code refuses the Write tool under any .claude
+      # folder in unattended modes, and runs write their progress there.
+      - albert-store:/data/agent-runs
+      - albert-workspace:/data/workspace
       - albert-transcripts:/home/albert/.claude/projects
 
   chat:

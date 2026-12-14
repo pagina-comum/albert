@@ -38,17 +38,22 @@ RUN if [ "$WITH_BROWSER" = "1" ]; then \
 COPY --chown=albert:albert . /opt/albert
 RUN sed -i 's/\r$//' /opt/albert/install.sh /opt/albert/docker/*.sh \
  && chmod +x /opt/albert/install.sh /opt/albert/docker/runner-entrypoint.sh \
- && printf '#!/bin/sh\nexec node /home/albert/.claude/agent-runs/_cli.mjs "$@"\n' > /usr/local/bin/albert \
+ && printf '#!/bin/sh\nexec node /data/agent-runs/_cli.mjs "$@"\n' > /usr/local/bin/albert \
  && chmod 755 /usr/local/bin/albert
+
+# The run store and workspace live outside ~/.claude: Claude Code treats every .claude folder
+# as a protected path and refuses the Write tool there in unattended modes, and runs must
+# write progress.json and friends. The mount points are created as albert, so the named
+# volumes initialise with albert's ownership.
+RUN mkdir -p /data/agent-runs /data/workspace && chown -R albert:albert /data
 
 USER albert
 WORKDIR /home/albert
-# Create the mount points as albert, so named volumes initialise with albert's ownership.
-RUN mkdir -p /home/albert/.claude/agent-runs /home/albert/.claude/albert-workspace /home/albert/.claude/projects
+RUN mkdir -p /home/albert/.claude/projects
 
 ENV ALBERT_PROJECTS_DIR=/projects \
-    ALBERT_STORE_ROOT=/home/albert/.claude/agent-runs \
-    ALBERT_WORKSPACE_ROOT=/home/albert/.claude/albert-workspace \
+    ALBERT_STORE_ROOT=/data/agent-runs \
+    ALBERT_WORKSPACE_ROOT=/data/workspace \
     ALBERT_HOOK_HOST=0.0.0.0 \
     ALBERT_HOOK_PORT=4402 \
     DISABLE_AUTOUPDATER=1

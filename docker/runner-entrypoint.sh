@@ -34,7 +34,8 @@ if [ ! -f "${HOME}/.claude.json" ]; then
   echo '{"hasCompletedOnboarding": true}' > "${HOME}/.claude.json"
 fi
 
-/opt/albert/install.sh --claude-dir "$CLAUDE_DIR" --projects-dir "${ALBERT_PROJECTS_DIR:-/projects}" --with-hooks
+STORE_ROOT="${ALBERT_STORE_ROOT:-/data/agent-runs}"
+/opt/albert/install.sh --claude-dir "$CLAUDE_DIR" --projects-dir "${ALBERT_PROJECTS_DIR:-/projects}" --store-dir "$STORE_ROOT" --with-hooks
 node /opt/albert/docker/runner-settings.mjs "$CLAUDE_DIR/settings.json"
 
 # Bind-mounted repositories are owned by the host user; git refuses them without this.
@@ -53,4 +54,4 @@ fi
 if [ $# -gt 0 ]; then
   exec "$@"
 fi
-exec node "$CLAUDE_DIR/agent-runs/_dispatch.mjs" run
+exec node "$STORE_ROOT/_dispatch.mjs" run
